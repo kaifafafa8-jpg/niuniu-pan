@@ -1,0 +1,317 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+// Acceptance tests run against a real MySQL. TEST_MYSQL_DSN points at a server where the
+// test may drop and recreate the niuniu_test database, e.g. root:test@tcp(127.0.0.1:3306)/
+// There is no skip: without a database these tests fail.
+
+const (
+	driveHost    = "drive.test"
+	discoverHost = "discover.test"
+)
+
+var testDB *sql.DB
+
+func TestMain(m *testing.M) {
+	dsn := os.Getenv("TEST_MYSQL_DSN")
+	if dsn == "" {
+		fmt.Fprintln(os.Stderr, "TEST_MYSQL_DSN is required (see README)")
+		os.Exit(1)
+	}
+	root, err := sql.Open("mysql", dsn)
+	if err == nil {
+		_, err = root.Exec("DROP DATABASE IF EXISTS niuniu_test")
+	}
+	if err == nil {
+		_, err = root.Exec("CREATE DATABASE niuniu_test CHARACTER SET utf8mb4")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	cfg.DBName = "niuniu_test"
+	if testDB, err = openDB(cfg.FormatDSN()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// env is one server instance with its own fake clock and fresh rate limiters.
+type env struct {
+	t   *testing.T
+	now time.Time
+	h   http.Handler
+}
+
+func newEnv(t *testing.T) *env {
+	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	e.h = newServer(testDB, driveHost, bytes.Repeat([]byte{7}, 32), func() time.Time { return e.now })
+	return e
+}
+
+type call struct {
+	host, method, path, token, origin, ip string
+	body                                  any
+}
+
+func (e *env) do(c call) (int, map[string]any) {
+	e.t.Helper()
+	if c.host == "" {
+		c.host = driveHost
+	}
+	if c.ip == "" {
+		c.ip = "10.0.0.1"
+	}
+	var body io.Reader
+	if c.body != nil {
+		b, _ := json.Marshal(c.body)
+		body = bytes.NewReader(b)
+	}
+	r := httptest.NewRequest(c.method, "http://"+c.host+c.path, body)
+	r.Header.Set("X-Real-IP", c.ip)
+	if c.token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.origin != "" {
+		r.Header.Set("Origin", c.origin)
+	}
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		e.t.Fatalf("%s %s: non-JSON body %q", c.method, c.path, w.Body.String())
+	}
+	return w.Code, out
+}
+
+type account struct {
+	id, code, token string
+}
+
+func (e *env) createUser() account {
+	e.t.Helper()
+	st, out := e.do(call{method: "POST", path: "/api/v1/users"})
+	if st != http.StatusCreated {
+		e.t.Fatalf("POST /users = %d %v", st, out)
+	}
+	return account{
+		id:    out["me"].(map[string]any)["id"].(string),
+		code:  out["recovery_code"].(string),
+		token: out["session_token"].(string),
+	}
+}
+
+func (e *env) me(token string) (int, map[string]any) {
+	e.t.Helper()
+	return e.do(call{method: "GET", path: "/api/v1/me", token: token})
+}
+
+func (e *env) login(code string) (int, map[string]any) {
+	e.t.Helper()
+	return e.do(call{method: "POST", path: "/api/v1/sessions", body: map[string]string{"recovery_code": code}})
+}
+
+func errCode(out map[string]any) string {
+	if e, ok := out["error"].(map[string]any); ok {
+		return e["code"].(string)
+	}
+	return ""
+}
+
+func expectErr(t *testing.T, st int, out map[string]any, wantStatus int, wantCode string) {
+	t.Helper()
+	if st != wantStatus || errCode(out) != wantCode {
+		t.Fatalf("got %d %v, want %d %s", st, out, wantStatus, wantCode)
+	}
+}
+
+func TestAC01_FirstOpenCreatesUserAndLogsIn(t *testing.T) {
+	e := newEnv(t)
+	st, out := e.do(call{method: "POST", path: "/api/v1/users"})
+	if st != http.StatusCreated {
+		t.Fatalf("status %d", st)
+	}
+	me := out["me"].(map[string]any)
+	if me["is_member"] != false || me["member_days_left"] != 0.0 || me["member_expires_at"] != nil {
+		t.Fatalf("new user must not be a member: %v", me)
+	}
+	id := me["id"].(string)
+	if !strings.HasPrefix(me["discover_token"].(string), id+".") {
+		t.Fatalf("discover_token %v must be uid.signature", me["discover_token"])
+	}
+	st, got := e.me(out["session_token"].(string))
+	if st != http.StatusOK || got["id"] != id {
+		t.Fatalf("GET /me with new token = %d %v, want id %s", st, got, id)
+	}
+}
+
+func TestAC04_SwitchUserWithRecoveryCode(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.createUser(), e.createUser()
+
+	// Typed sloppily: lower case, spaces instead of dashes.
+	sloppy := strings.ToLower(strings.ReplaceAll(a.code, "-", " "))
+	st, out := e.login(sloppy)
+	if st != http.StatusOK || out["me"].(map[string]any)["id"] != a.id {
+		t.Fatalf("login with A's code = %d %v", st, out)
+	}
+	if st, got := e.me(out["session_token"].(string)); st != http.StatusOK || got["id"] != a.id {
+		t.Fatalf("new token must resolve to A, got %d %v", st, got)
+	}
+
+	st, out = e.login("0000-0000-0000-0000")
+	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+	if st, got := e.me(b.token); st != http.StatusOK || got["id"] != b.id {
+		t.Fatalf("failed switch must leave B's session intact, got %d %v", st, got)
+	}
+}
+
+func TestAC05_BannedUserIsRejectedEverywhere(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	if _, err := testDB.Exec("UPDATE users SET status = 2 WHERE id = ?", u.id); err != nil {
+		t.Fatal(err)
+	}
+	st, out := e.me(u.token)
+	expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+	st, out = e.login(u.code)
+	expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+	// A banned login must not rotate the session either.
+	st, out = e.me(u.token)
+	expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+}
+
+func TestAC12_MembershipComesFromExpiryAndServerTime(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	setExpiry := func(at time.Time) {
+		if _, err := testDB.Exec("UPDATE users SET member_expires_at = ? WHERE id = ?", at, u.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(wantMember bool, wantDays float64) {
+		t.Helper()
+		st, out := e.me(u.token)
+		if st != http.StatusOK || out["is_member"] != wantMember || out["member_days_left"] != wantDays {
+			t.Fatalf("got %d %v, want member=%v days=%v", st, out, wantMember, wantDays)
+		}
+	}
+
+	exp := e.now.Add(36 * time.Hour)
+	setExpiry(exp)
+	check(true, 2)
+	st, out := e.me(u.token)
+	if st != http.StatusOK || out["member_expires_at"] != exp.Format(time.RFC3339) {
+		t.Fatalf("member_expires_at = %v, want %s", out["member_expires_at"], exp.Format(time.RFC3339))
+	}
+
+	e.now = e.now.Add(13 * time.Hour) // 23h left
+	check(true, 1)
+	e.now = exp // expiry reached exactly: no longer a member
+	check(false, 0)
+}
+
+func TestAC26_DriveAPIRejectsForeignOrigin(t *testing.T) {
+	e := newEnv(t)
+	st, out := e.do(call{method: "POST", path: "/api/v1/users", origin: "https://" + discoverHost})
+	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+
+	u := e.createUser()
+	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + discoverHost})
+	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+
+	if st, _ := e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + driveHost}); st != http.StatusOK {
+		t.Fatalf("same-origin request got %d", st)
+	}
+}
+
+func TestRule_SingleSession(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	st, out := e.login(u.code)
+	if st != http.StatusOK {
+		t.Fatalf("login %d %v", st, out)
+	}
+	newToken := out["session_token"].(string)
+
+	st, out = e.me(u.token)
+	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+	if st, _ := e.me(newToken); st != http.StatusOK {
+		t.Fatalf("latest token got %d", st)
+	}
+	// The m3u8/key half of this rule (old sid -> SIGNATURE_INVALID) is tested with /play in M3.
+}
+
+func TestRule_HostWhitelist(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	for _, c := range []call{
+		{host: discoverHost, method: "GET", path: "/api/v1/me", token: u.token},
+		{host: discoverHost, method: "POST", path: "/api/v1/users"},
+		{host: "evil.test", method: "GET", path: "/api/v1/me", token: u.token},
+		{method: "GET", path: "/api/v1/nope", token: u.token},
+		{method: "GET", path: "/api/v1/users"},
+	} {
+		st, out := e.do(c)
+		if st != http.StatusNotFound || errCode(out) != "NOT_FOUND" {
+			t.Fatalf("%s %s%s = %d %v, want 404", c.method, c.host, c.path, st, out)
+		}
+	}
+}
+
+func TestRule_RateLimitFailedAuthPerIP(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	for i := range 30 {
+		st, out := e.me(fmt.Sprintf("bogus-%d", i))
+		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+	}
+	st, out := e.me("bogus")
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	st, out = e.login(u.code) // even a correct recovery code is blocked from this IP
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	if st, _ := e.me(u.token); st != http.StatusOK {
+		t.Fatalf("a valid token must never be rate limited, got %d", st)
+	}
+	if st, _ := e.do(call{method: "GET", path: "/api/v1/me", token: "bogus", ip: "10.0.0.2"}); st != http.StatusUnauthorized {
+		t.Fatalf("another IP must not be affected, got %d", st)
+	}
+
+	e.now = e.now.Add(time.Minute)
+	if st, _ := e.login(u.code); st != http.StatusOK {
+		t.Fatalf("limit must reset after the window, got %d", st)
+	}
+}
+
+func TestRule_RateLimitCreateUserPerIP(t *testing.T) {
+	e := newEnv(t)
+	for range 200 {
+		e.createUser()
+	}
+	st, out := e.do(call{method: "POST", path: "/api/v1/users"})
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	if st, _ := e.do(call{method: "POST", path: "/api/v1/users", ip: "10.0.0.2"}); st != http.StatusCreated {
+		t.Fatalf("another IP must not be affected, got %d", st)
+	}
+}
