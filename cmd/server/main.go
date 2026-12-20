@@ -17,6 +17,7 @@ import (
 	migratemysql "github.com/golang-migrate/migrate/v4/database/mysql"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/drive"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
@@ -31,26 +32,28 @@ const listenAddr = "127.0.0.1:8080"
 
 // config is everything read from the environment; secrets never live in the repository.
 type config struct {
-	driveHost, staticHost string
+	driveHost, discoverHost, staticHost string
 	// cdnHost is domain3 (paid HLS segments); cdnKey is its type-A auth key (shape unverified until T9).
 	cdnHost, cdnKey string
 	signMaster      []byte
 	contentKey      []byte // opens videos.enc_key
-	// videos is the private COS bucket; the API only deletes from it (segments of deleted videos).
-	videos media.Bucket
+	// videos is the private COS bucket, public the public one; the API only deletes from them (segments
+	// of deleted videos, media of deleted posts).
+	videos, public media.Bucket
 }
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	cfg := config{
-		driveHost:  strings.ToLower(os.Getenv("DRIVE_HOST")),
-		staticHost: strings.ToLower(os.Getenv("STATIC_HOST")),
-		cdnHost:    strings.ToLower(os.Getenv("CDN_HOST")),
-		cdnKey:     os.Getenv("CDN_AUTH_KEY"),
+		driveHost:    strings.ToLower(os.Getenv("DRIVE_HOST")),
+		discoverHost: strings.ToLower(os.Getenv("DISCOVER_HOST")),
+		staticHost:   strings.ToLower(os.Getenv("STATIC_HOST")),
+		cdnHost:      strings.ToLower(os.Getenv("CDN_HOST")),
+		cdnKey:       os.Getenv("CDN_AUTH_KEY"),
 	}
-	for _, v := range [][2]string{{"DRIVE_HOST", cfg.driveHost}, {"STATIC_HOST", cfg.staticHost},
+	for _, v := range [][2]string{{"DRIVE_HOST", cfg.driveHost}, {"DISCOVER_HOST", cfg.discoverHost}, {"STATIC_HOST", cfg.staticHost},
 		{"CDN_HOST", cfg.cdnHost}, {"CDN_AUTH_KEY", cfg.cdnKey}, {"COS_VIDEO_BUCKET", os.Getenv("COS_VIDEO_BUCKET")},
-		{"COS_SECRET_ID", os.Getenv("COS_SECRET_ID")}, {"COS_SECRET_KEY", os.Getenv("COS_SECRET_KEY")}} {
+		{"COS_PUBLIC_BUCKET", os.Getenv("COS_PUBLIC_BUCKET")}, {"COS_SECRET_ID", os.Getenv("COS_SECRET_ID")}, {"COS_SECRET_KEY", os.Getenv("COS_SECRET_KEY")}} {
 		if v[1] == "" {
 			log.Fatal(v[0] + " is required")
 		}
@@ -64,6 +67,9 @@ func main() {
 	}
 	if cfg.videos, err = media.NewCOS(os.Getenv("COS_VIDEO_BUCKET"), os.Getenv("COS_SECRET_ID"), os.Getenv("COS_SECRET_KEY")); err != nil {
 		log.Fatal("COS_VIDEO_BUCKET: ", err)
+	}
+	if cfg.public, err = media.NewCOS(os.Getenv("COS_PUBLIC_BUCKET"), os.Getenv("COS_SECRET_ID"), os.Getenv("COS_SECRET_KEY")); err != nil {
+		log.Fatal("COS_PUBLIC_BUCKET: ", err)
 	}
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err != nil {
@@ -97,6 +103,8 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		AuthFails:  authFails,
 		LoginFails: httpx.NewLimiter(5, 10*time.Minute, now),
 		Videos:     cfg.videos,
+		Public:     cfg.public,
+		PostDirKey: sign.Key(cfg.signMaster, "post-dir"),
 	}
 	drives := &drive.Handler{
 		Store:      &drive.Store{DB: db},
@@ -109,6 +117,15 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		M3u8Key:    sign.Key(cfg.signMaster, "m3u8"),
 		KeyKey:     sign.Key(cfg.signMaster, "key"),
 		ContentKey: cfg.contentKey,
+	}
+	discovers := &discover.Handler{
+		Store:       &discover.Store{DB: db},
+		Users:       userStore,
+		Now:         now,
+		StaticHost:  cfg.staticHost,
+		PostDirKey:  sign.Key(cfg.signMaster, "post-dir"),
+		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
+		AuthFails:   authFails,
 	}
 	driveHost := cfg.driveHost
 	origin := "https://" + driveHost
@@ -138,6 +155,16 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("POST "+driveHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.CreateVideo))
 	mux.Handle("PATCH "+driveHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.RenameVideo))
 	mux.Handle("DELETE "+driveHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.DeleteVideo))
+	mux.Handle("GET "+driveHost+"/api/v1/kol/posts", kolAuthed(kols.ListPosts))
+	mux.Handle("POST "+driveHost+"/api/v1/kol/posts", kolAuthed(kols.CreatePost))
+	mux.Handle("PUT "+driveHost+"/api/v1/kol/posts/{post_id}/hidden", kolAuthed(kols.SetPostHidden))
+	mux.Handle("DELETE "+driveHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.DeletePost))
+	// The discover domain is same-origin with its iframe page: no Origin check and no CORS (contract).
+	discoverHost := cfg.discoverHost
+	mux.HandleFunc("GET "+discoverHost+"/api/v1/feed", discovers.Feed)
+	mux.HandleFunc("GET "+discoverHost+"/api/v1/kols/{kol_id}", discovers.GetKol)
+	mux.HandleFunc("PUT "+discoverHost+"/api/v1/kols/{kol_id}/follow", discovers.Follow)
+	mux.HandleFunc("DELETE "+discoverHost+"/api/v1/kols/{kol_id}/follow", discovers.Unfollow)
 	mux.HandleFunc("/", httpx.NotFound)
 	return httpx.Log(httpx.CanonicalPath(mux))
 }

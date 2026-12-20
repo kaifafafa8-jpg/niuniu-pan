@@ -61,9 +61,10 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	WriteJSON(w, ae.Status, map[string]any{"error": body})
 }
 
-// DecodeJSON reads a small JSON body; request bodies in this API are never more than a few fields.
+// DecodeJSON reads a small JSON body. The largest is a post: 2000 characters of text, which JSON may
+// escape to 12 bytes each (a \uXXXX surrogate pair), so 32KB.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(v); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(v); err != nil {
 		return InvalidArgument("body")
 	}
 	return nil

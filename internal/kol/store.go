@@ -1,4 +1,4 @@
-// Package kol is M4, the KOL back office: login, profile, folders and their videos.
+// Package kol is the KOL back office: login, profile, folders and their videos (M4), and posts (M5).
 package kol
 
 import (
@@ -9,6 +9,9 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 )
 
 const bcryptCost = 12
@@ -368,4 +371,115 @@ func (s *Store) DeleteVideo(ctx context.Context, kolID, videoID uint64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+var ErrInvalidState = errors.New("post status does not allow this")
+
+// Posts lists this KOL's posts in every status by id descending; beforeID 0 means the first page.
+func (s *Store) Posts(ctx context.Context, kolID, beforeID uint64, limit int) ([]discover.PostRow, error) {
+	if beforeID == 0 {
+		beforeID = 1<<64 - 1
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+discover.PostColumns+discover.PostFrom+
+		`WHERE p.kol_id = ? AND p.id < ? ORDER BY p.id DESC LIMIT ?`, kolID, beforeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []discover.PostRow{}
+	for rows.Next() {
+		p, err := discover.ScanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) post(ctx context.Context, q queryer, kolID, postID uint64) (discover.PostRow, error) {
+	p, err := discover.ScanPost(q.QueryRowContext(ctx, `SELECT `+discover.PostColumns+discover.PostFrom+
+		`WHERE p.id = ? AND p.kol_id = ?`, postID, kolID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+type newPost struct {
+	FolderID              uint64
+	Text                  string
+	MediaType, MediaCount int
+}
+
+// CreatePost locks the folder first (concurrency rule 2), so a concurrent folder delete either sees the
+// post or has already removed the folder; uk_folder makes a second post of the folder impossible even
+// so. A text post has no media to wait for and is published at once; any other starts uploading.
+func (s *Store) CreatePost(ctx context.Context, kolID uint64, np newPost, now time.Time) (discover.PostRow, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return discover.PostRow{}, err
+	}
+	defer tx.Rollback()
+	if err := s.ownsFolder(ctx, tx, kolID, np.FolderID, "FOR UPDATE"); err != nil {
+		return discover.PostRow{}, err
+	}
+	status, published := discover.StatusUploading, (*time.Time)(nil)
+	if np.MediaType == media.PostText {
+		status, published = discover.StatusPublished, &now
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, published_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, kolID, np.FolderID, np.Text, np.MediaType, np.MediaCount, status, published, now)
+	var me *mysql.MySQLError
+	if errors.As(err, &me) && me.Number == 1062 {
+		return discover.PostRow{}, ErrFolderHasPost
+	}
+	if err != nil {
+		return discover.PostRow{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return discover.PostRow{}, err
+	}
+	p, err := s.post(ctx, tx, kolID, uint64(id))
+	if err != nil {
+		return p, err
+	}
+	return p, tx.Commit()
+}
+
+// SetHidden switches a post between published (5) and hidden (6) only; published_at keeps the first
+// publication. The condition sits in the UPDATE, so a post still processing is never touched. The UPDATE
+// takes the post's row lock, which a save holds FOR SHARE while it checks the status: no save lands after
+// a hide committed.
+func (s *Store) SetHidden(ctx context.Context, kolID, postID uint64, hidden bool) (discover.PostRow, error) {
+	to := discover.StatusPublished
+	if hidden {
+		to = discover.StatusHidden
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE posts SET status = ? WHERE id = ? AND kol_id = ? AND status IN (?, ?)`,
+		to, postID, kolID, discover.StatusPublished, discover.StatusHidden)
+	if err != nil {
+		return discover.PostRow{}, err
+	}
+	p, err := s.post(ctx, s.DB, kolID, postID)
+	if err == nil && p.Status != to {
+		err = ErrInvalidState
+	}
+	return p, err
+}
+
+// DeletePost removes the post in any status (D8). The folder and its savers are untouched; for savers it
+// is the same as hiding. A transcode or image still in flight finds the row gone at its conditional
+// update and removes what it stored (concurrency rule 1).
+func (s *Store) DeletePost(ctx context.Context, kolID, postID uint64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM posts WHERE id = ? AND kol_id = ?`, postID, kolID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	return ErrNotFound
 }

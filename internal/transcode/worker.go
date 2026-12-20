@@ -1,5 +1,6 @@
-// Package transcode is the transcoder process: the tus upload entry, the video queue (ffmpeg to AES-128
-// HLS, upload to COS, database writes), avatars (vips to webp) and the daily cleanup.
+// Package transcode is the transcoder process: the tus upload entry, the video queue (folder videos:
+// ffmpeg to AES-128 HLS in the private bucket; video posts: ffmpeg to a public faststart mp4), images
+// (avatars and post images: vips to webp) and the daily cleanup.
 package transcode
 
 import (
@@ -31,12 +32,14 @@ const (
 
 type Worker struct {
 	DB *sql.DB
-	// Videos is the private bucket (paid HLS); Public holds avatars.
+	// Videos is the private bucket (paid HLS); Public holds avatars and post media.
 	Videos, Public media.Bucket
-	// ContentKey seals each video's HLS key into videos.enc_key; UploadKey verifies upload tokens.
-	ContentKey, UploadKey []byte
+	// ContentKey seals each video's HLS key into videos.enc_key; UploadKey verifies upload tokens;
+	// PostDirKey derives posts' public directory names.
+	ContentKey, UploadKey, PostDirKey []byte
 	// Dir is the data disk: tus/ (partial uploads), originals/ (complete files waiting for ffmpeg),
-	// work/ (one directory per running job), starts/ (per-video start counters).
+	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
+	// job.name: "123" for video 123, "p123" for post 123.
 	Dir string
 	// Origin is the only origin the tus entry allows (https://<domain2>).
 	Origin string
@@ -49,7 +52,7 @@ type Worker struct {
 	st      *store
 	box     sandbox
 	mu      sync.Mutex
-	running map[uint64]bool
+	running map[job]bool
 	kick    chan struct{}
 	// current is the one live tus upload per slot (see preCreate); guarded by mu.
 	current map[string]string
@@ -84,8 +87,56 @@ func (w *Worker) lockSlot(key string) func() {
 	}
 }
 
-// videoSlot is the slot key of a video's file.
-func videoSlot(id uint64) string { return sign.KindVideo + "|" + strconv.FormatUint(id, 10) + "|0" }
+// job is one entry of the queue: a folder video, or the video of a video post.
+type job struct {
+	post bool
+	id   uint64
+}
+
+func (j job) name() string {
+	if j.post {
+		return "p" + strconv.FormatUint(j.id, 10)
+	}
+	return strconv.FormatUint(j.id, 10)
+}
+
+// slot is the upload slot the job's file arrived through.
+func (j job) slot() string {
+	kind := sign.KindVideo
+	if j.post {
+		kind = sign.KindPost
+	}
+	return kind + "|" + strconv.FormatUint(j.id, 10) + "|0"
+}
+
+// parseJob reverses job.name.
+func parseJob(name string) (job, bool) {
+	rest, post := strings.CutPrefix(name, "p")
+	id, ok := parseID(rest)
+	return job{post: post, id: id}, ok
+}
+
+// Statuses of a job's row: both tables use 1 uploading and 2 queued; they differ in done and failed.
+func (j job) table() string {
+	if j.post {
+		return "posts"
+	}
+	return "videos"
+}
+
+func (j job) done() int {
+	if j.post {
+		return postPublished
+	}
+	return videoPlayable
+}
+
+func (j job) failed() int {
+	if j.post {
+		return postFailed
+	}
+	return videoFailed
+}
 
 // Init creates the data directories and, with a sandbox user, proves the sandbox holds. The directories
 // are traversable but not listable by the sandbox user, which only gets the files handed to it.
@@ -93,7 +144,7 @@ func (w *Worker) Init() error {
 	w.st, w.box = &store{db: w.DB}, sandbox{user: w.Sandbox, tmp: filepath.Join(w.Dir, "work")}
 	// Outputs the sandbox user writes must stay readable to the worker, whatever umask the service got.
 	syscall.Umask(0o022)
-	w.running, w.kick, w.current = map[uint64]bool{}, make(chan struct{}, 1), map[string]string{}
+	w.running, w.kick, w.current = map[job]bool{}, make(chan struct{}, 1), map[string]string{}
 	w.slotLocks = map[string]*slotLock{}
 	for _, d := range []string{"", "tus", "originals", "work", "starts"} {
 		if err := os.MkdirAll(filepath.Join(w.Dir, d), 0o711); err != nil {
@@ -111,15 +162,9 @@ func (w *Worker) Init() error {
 	return w.loadCurrent()
 }
 
-func (w *Worker) original(id uint64) string {
-	return filepath.Join(w.Dir, "originals", strconv.FormatUint(id, 10))
-}
-func (w *Worker) workDir(id uint64) string {
-	return filepath.Join(w.Dir, "work", strconv.FormatUint(id, 10))
-}
-func (w *Worker) startsFile(id uint64) string {
-	return filepath.Join(w.Dir, "starts", strconv.FormatUint(id, 10))
-}
+func (w *Worker) original(j job) string   { return filepath.Join(w.Dir, "originals", j.name()) }
+func (w *Worker) workDir(j job) string    { return filepath.Join(w.Dir, "work", j.name()) }
+func (w *Worker) startsFile(j job) string { return filepath.Join(w.Dir, "starts", j.name()) }
 
 // Kick asks the queue to look for work now instead of at the next poll.
 func (w *Worker) Kick() {
@@ -129,8 +174,8 @@ func (w *Worker) Kick() {
 	}
 }
 
-// RunQueue is the video queue. The queue is the database: every video in status 2. A restart therefore
-// resumes on its own, and so does a crash in the middle of a job.
+// RunQueue is the video queue. The queue is the database: every video and video post in status 2. A
+// restart therefore resumes on its own, and so does a crash in the middle of a job.
 func (w *Worker) RunQueue(ctx context.Context) {
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
@@ -150,26 +195,26 @@ func (w *Worker) RunQueue(ctx context.Context) {
 }
 
 func (w *Worker) fill(ctx context.Context, wg *sync.WaitGroup) error {
-	ids, err := w.st.queued(ctx)
+	jobs, err := w.st.queued(ctx)
 	if err != nil {
 		return err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, id := range ids {
+	for _, j := range jobs {
 		if len(w.running) >= maxJobs {
 			return nil
 		}
-		if w.running[id] {
+		if w.running[j] {
 			continue
 		}
-		w.running[id] = true
+		w.running[j] = true
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w.Process(ctx, id)
+			w.process(ctx, j)
 			w.mu.Lock()
-			delete(w.running, id)
+			delete(w.running, j)
 			w.mu.Unlock()
 			w.Kick()
 		}()
@@ -177,50 +222,60 @@ func (w *Worker) fill(ctx context.Context, wg *sync.WaitGroup) error {
 	return nil
 }
 
-func (w *Worker) isRunning(id uint64) bool {
+func (w *Worker) isRunning(j job) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.running[id]
+	return w.running[j]
 }
 
-// Process turns one queued video into encrypted HLS. Every outcome ends in exactly one of: status 3 with
-// its segments stored; status 4 with nothing stored; the row gone or changed, with what this run stored
-// removed again (concurrency rule 1); or a shutdown, which leaves status 2 for the next start.
-func (w *Worker) Process(ctx context.Context, id uint64) {
-	log := slog.With("video_id", id)
-	starts, err := w.countStart(id)
+// Process runs the queued folder video id; ProcessPost the queued video post id.
+func (w *Worker) Process(ctx context.Context, id uint64)     { w.process(ctx, job{id: id}) }
+func (w *Worker) ProcessPost(ctx context.Context, id uint64) { w.process(ctx, job{post: true, id: id}) }
+
+// process turns one queued job into its output: encrypted HLS for a folder video, a public mp4 for a
+// video post. Every outcome ends in exactly one of: the done status with its objects stored; the failed
+// status with nothing stored; the row gone or changed, with what this run stored removed again
+// (concurrency rule 1); or a shutdown, which leaves status 2 for the next start.
+func (w *Worker) process(ctx context.Context, j job) {
+	log := slog.With("job", j.name())
+	starts, err := w.countStart(j)
 	if err != nil {
 		log.Error("start counter", "err", err.Error())
 		return
 	}
 	if starts > maxStarts {
 		log.Error("too many starts, giving up", "starts", starts-1)
-		w.fail(ctx, id)
+		w.fail(ctx, j)
 		return
 	}
-	if _, err := os.Stat(w.original(id)); err != nil {
+	if _, err := os.Stat(w.original(j)); err != nil {
 		log.Error("original missing", "err", err.Error())
-		w.fail(ctx, id)
+		w.fail(ctx, j)
 		return
 	}
-	err = w.encode(ctx, id)
+	if j.post {
+		err = w.encodePost(ctx, j)
+	} else {
+		err = w.encode(ctx, j)
+	}
 	if ctx.Err() != nil {
 		// Shutting down: this start was not a crash, so it does not count against the file.
-		w.uncountStart(id, starts)
-		w.box.removeTree(w.workDir(id))
+		w.uncountStart(j, starts)
+		w.box.removeTree(w.workDir(j))
 		return
 	}
 	if err != nil {
 		log.Error("transcode failed", "err", err.Error())
-		w.fail(ctx, id)
+		w.fail(ctx, j)
 		return
 	}
-	w.cleanLocal(id)
+	w.cleanLocal(j)
 }
 
-// encode runs ffmpeg, stores the segments and commits status 3.
-func (w *Worker) encode(ctx context.Context, id uint64) error {
-	dir := w.workDir(id)
+// encode runs ffmpeg on a folder video, stores the segments and commits status 3.
+func (w *Worker) encode(ctx context.Context, j job) error {
+	id := j.id
+	dir := w.workDir(j)
 	w.box.removeTree(dir) // leftovers of a crashed start
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
@@ -230,11 +285,11 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 	if _, err := rand.Read(key); err != nil {
 		return err
 	}
-	if err := w.box.giveFile(w.original(id)); err != nil {
+	if err := w.box.giveFile(w.original(j)); err != nil {
 		return err
 	}
-	err := w.box.transcodeHLS(ctx, w.original(id), dir, key)
-	if terr := w.box.takeFile(w.original(id)); err == nil {
+	err := w.box.transcodeHLS(ctx, w.original(j), dir, key)
+	if terr := w.box.takeFile(w.original(j)); err == nil {
 		err = terr
 	}
 	if err != nil {
@@ -260,7 +315,7 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 	if err := w.putSegments(ctx, id, root, segs); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, id, videoQueued, videoPlayable,
+	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoPlayable,
 		`, duration_sec = ?, enc_key = ?, playlist = ?`, duration, sealed, string(pl))
 	if err != nil {
 		return err
@@ -268,9 +323,56 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 	if !ok {
 		// Deleted (or changed) while transcoding: take back what this run stored.
 		slog.Info("video gone before commit, removing its segments", "video_id", id)
-		w.removeObjects(id)
+		w.removeObjects(j)
 	}
 	return nil
+}
+
+// encodePost runs ffmpeg on a video post, stores the faststart mp4 and publishes the post (2 -> 5).
+func (w *Worker) encodePost(ctx context.Context, j job) error {
+	dir := w.workDir(j)
+	w.box.removeTree(dir) // leftovers of a crashed start
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	defer w.box.removeTree(dir)
+	if err := w.box.giveFile(w.original(j)); err != nil {
+		return err
+	}
+	if err := w.box.giveDir(dir); err != nil {
+		return err
+	}
+	err := w.box.transcodeMP4(ctx, w.original(j), filepath.Join(dir, "video.mp4"))
+	if terr := w.box.takeFile(w.original(j)); err == nil {
+		err = terr
+	}
+	if terr := w.box.takeDir(dir); err == nil {
+		err = terr
+	}
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(w.postPrefix(j.id)), root, "video.mp4", "video/mp4"); err != nil {
+		return err
+	}
+	ok, err := w.st.transition(ctx, j.table(), j.id, postProcessing, postPublished, `, published_at = ?`, w.Now().UTC().Truncate(time.Second))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		slog.Info("post gone before commit, removing its video", "post_id", j.id)
+		w.removeObjects(j)
+	}
+	return nil
+}
+
+func (w *Worker) postPrefix(postID uint64) string {
+	return media.PostPrefix(postID, sign.PostDir(w.PostDirKey, postID))
 }
 
 // putSegments uploads n.ts as videos/{id}/{n}.ts with a few connections in parallel.
@@ -312,46 +414,51 @@ feed:
 	}
 }
 
-// fail marks the video failed if it is still queued, then removes whatever this video stored.
-func (w *Worker) fail(ctx context.Context, id uint64) {
-	if _, err := w.st.transition(ctx, id, videoQueued, videoFailed, ""); err != nil {
-		slog.Error("mark failed", "video_id", id, "err", err.Error())
+// fail marks the job failed if it is still queued, then removes whatever it stored.
+func (w *Worker) fail(ctx context.Context, j job) {
+	if _, err := w.st.transition(ctx, j.table(), j.id, videoQueued, j.failed(), ""); err != nil {
+		slog.Error("mark failed", "job", j.name(), "err", err.Error())
 		return // stays queued; the next start retries and counts against maxStarts
 	}
-	w.removeObjects(id)
-	w.cleanLocal(id)
+	w.removeObjects(j)
+	w.cleanLocal(j)
 }
 
-func (w *Worker) removeObjects(id uint64) {
+// removeObjects deletes every stored object of a folder video (its segments) or of a post (all media).
+func (w *Worker) removeObjects(j job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := media.DeletePrefix(ctx, w.Videos, media.VideoPrefix(id)); err != nil {
-		slog.Error("remove segments (the daily sweep retries)", "video_id", id, "err", err.Error())
+	b, prefix := w.Videos, media.VideoPrefix(j.id)
+	if j.post {
+		b, prefix = w.Public, w.postPrefix(j.id)
+	}
+	if err := media.DeletePrefix(ctx, b, prefix); err != nil {
+		slog.Error("remove objects (the daily sweep retries)", "job", j.name(), "err", err.Error())
 	}
 }
 
-func (w *Worker) cleanLocal(id uint64) {
-	os.Remove(w.original(id))
-	if err := w.box.removeTree(w.workDir(id)); err != nil {
-		slog.Error("remove job directory", "video_id", id, "err", err.Error())
+func (w *Worker) cleanLocal(j job) {
+	os.Remove(w.original(j))
+	if err := w.box.removeTree(w.workDir(j)); err != nil {
+		slog.Error("remove job directory", "job", j.name(), "err", err.Error())
 	}
-	os.Remove(w.startsFile(id))
+	os.Remove(w.startsFile(j))
 }
 
-// countStart records one more start of this video on disk, before ffmpeg runs, so a crash still counts.
-func (w *Worker) countStart(id uint64) (int, error) {
-	b, err := os.ReadFile(w.startsFile(id))
+// countStart records one more start of this job on disk, before ffmpeg runs, so a crash still counts.
+func (w *Worker) countStart(j job) (int, error) {
+	b, err := os.ReadFile(w.startsFile(j))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}
 	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	n++
-	return n, writeFileSync(w.startsFile(id), []byte(strconv.Itoa(n)))
+	return n, writeFileSync(w.startsFile(j), []byte(strconv.Itoa(n)))
 }
 
-func (w *Worker) uncountStart(id uint64, starts int) {
-	if err := writeFileSync(w.startsFile(id), []byte(strconv.Itoa(starts-1))); err != nil {
-		slog.Error("start counter", "video_id", id, "err", err.Error())
+func (w *Worker) uncountStart(j job, starts int) {
+	if err := writeFileSync(w.startsFile(j), []byte(strconv.Itoa(starts-1))); err != nil {
+		slog.Error("start counter", "job", j.name(), "err", err.Error())
 	}
 }
 
