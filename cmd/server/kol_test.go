@@ -1,8 +1,11 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -388,4 +391,84 @@ func (e *env) waitNoObjects(prefix string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	e.t.Fatalf("objects under %s were not deleted: %v", prefix, e.videos.Keys(prefix))
+}
+
+// Concurrency rule 2: creating a video, posting and deleting a folder each lock the folder row first. Each
+// case holds that lock in a transaction of its own, as the competing operation would: the request must
+// wait for it, then see the folder as that transaction left it.
+func TestRule_FolderLockedFirst(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	race := func(folderID string, c call, competitor func(tx *sql.Tx)) (int, map[string]any) {
+		t.Helper()
+		tx, err := testDB.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var id uint64
+		if err := tx.QueryRow(`SELECT id FROM folders WHERE id = ? FOR UPDATE`, folderID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- e.raw(c) }()
+		select {
+		case w := <-done:
+			t.Fatalf("%s %s finished with %d while the folder was locked", c.method, c.path, w.Code)
+		case <-time.After(300 * time.Millisecond):
+		}
+		competitor(tx)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		w := <-done
+		var out map[string]any
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	deleteFolder := func(id string) func(tx *sql.Tx) {
+		return func(tx *sql.Tx) {
+			if _, err := tx.Exec(`DELETE FROM folders WHERE id = ?`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	count := func(query, id string) int {
+		var n int
+		if err := testDB.QueryRow(query, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// A video created while its folder is being deleted: the folder is gone once the request may look.
+	f := e.kolFolder(k, "video")
+	st, out := race(f, call{method: "POST", path: "/api/v1/kol/folders/" + f + "/videos", token: k.token,
+		body: map[string]any{"title": "t", "size_bytes": 1}}, deleteFolder(f))
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	if n := count(`SELECT COUNT(*) FROM videos WHERE folder_id = ?`, f); n != 0 {
+		t.Fatalf("%d videos in a deleted folder", n)
+	}
+
+	// A post created while its folder is being deleted: the same.
+	f = e.kolFolder(k, "post")
+	st, out = race(f, call{method: "POST", path: "/api/v1/kol/posts", token: k.token,
+		body: map[string]any{"folder_id": f, "text": "t", "media_type": 0, "media_count": 0}}, deleteFolder(f))
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	if n := count(`SELECT COUNT(*) FROM posts WHERE folder_id = ?`, f); n != 0 {
+		t.Fatalf("%d posts on a deleted folder", n)
+	}
+
+	// A folder deleted while a post is being created on it: the delete sees the post (D1).
+	f = e.kolFolder(k, "delete")
+	st, out = race(f, call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token}, func(tx *sql.Tx) {
+		if _, err := tx.Exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
+			VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, e.now); err != nil {
+			t.Fatal(err)
+		}
+	})
+	expectErr(t, st, out, http.StatusConflict, "FOLDER_HAS_POST")
+	if n := count(`SELECT COUNT(*) FROM folders WHERE id = ?`, f); n != 1 {
+		t.Fatal("folder deleted under its post")
+	}
 }

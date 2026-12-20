@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
 // M4/transcoder do not exist yet, so a transcoded video is written straight into the table: a stored
@@ -152,14 +153,27 @@ func TestAC13_MemberPlaysFullVideo(t *testing.T) {
 		t.Fatalf("/play Cache-Control = %q", w.Header().Get("Cache-Control"))
 	}
 	st, out := e.play(u.token, v)
-	if st != http.StatusOK || out["mode"] != "full" || out["expires_at"] != e.now.Add(6*time.Hour).Format(time.RFC3339) {
+	exp := e.now.Add(6 * time.Hour)
+	if st != http.StatusOK || out["mode"] != "full" || out["expires_at"] != exp.Format(time.RFC3339) {
 		t.Fatalf("play = %d %v", st, out)
 	}
-	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(out["url"].(string)), 30))
+	m3u8 := expectM3u8(t, e.fetch(out["url"].(string)), 30)
+	keyURL := keyURLOf(t, m3u8)
 	expectKey(t, e.fetch(keyURL))
+	if got := mustQuery(t, keyURL, "exp"); got != strconv.FormatInt(exp.Unix(), 10) {
+		t.Fatalf("key URL exp %s, want the play window's %d", got, exp.Unix())
+	}
+
+	// Fetching the m3u8 again later renews nothing (v1.2): the key URL and every CDN signature keep the
+	// window /play issued.
+	start := e.now
+	e.now = start.Add(5 * time.Hour)
+	if again := expectM3u8(t, e.fetch(out["url"].(string)), 30); again != m3u8 {
+		t.Fatalf("m3u8 fetched 5h later differs:\n%s\nfirst:\n%s", again, m3u8)
+	}
 
 	// One second before expiry everything still works; at expiry nothing does.
-	e.now = e.now.Add(6*time.Hour - time.Second)
+	e.now = start.Add(6*time.Hour - time.Second)
 	expectM3u8(t, e.fetch(out["url"].(string)), 30)
 	expectKey(t, e.fetch(keyURL))
 	e.now = e.now.Add(time.Second)
@@ -270,40 +284,50 @@ func TestRule_HLSSignature(t *testing.T) {
 	m3u8URL := e.playURL(u.token, v, "preview")
 	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 5))
 
-	tamper := func(raw, key, val string) string {
-		p, _ := url.Parse(raw)
-		q := p.Query()
-		if val == "" {
-			q.Del(key)
-		} else {
-			q.Set(key, val)
-		}
-		p.RawQuery = q.Encode()
-		return p.String()
-	}
 	otherID := e.addPlayableVideo(fmt.Sprint(e.folderOf(v)), 3)
 	otherVideo := strings.Replace(m3u8URL, "/hls/"+v+".m3u8", "/hls/"+otherID+".m3u8", 1)
 	for name, bad := range map[string]string{
-		"mode":        tamper(m3u8URL, "mode", "full"),
-		"uid":         tamper(m3u8URL, "uid", other.id),
-		"exp":         tamper(m3u8URL, "exp", strconv.FormatInt(e.now.Add(48*time.Hour).Unix(), 10)),
-		"sid":         tamper(m3u8URL, "sid", "0000000000000000"),
-		"no sig":      tamper(m3u8URL, "sig", ""),
-		"no uid":      tamper(m3u8URL, "uid", ""),
+		"mode":        setQuery(m3u8URL, "mode", "full"),
+		"uid":         setQuery(m3u8URL, "uid", other.id),
+		"exp":         setQuery(m3u8URL, "exp", strconv.FormatInt(e.now.Add(48*time.Hour).Unix(), 10)),
+		"sid":         setQuery(m3u8URL, "sid", "0000000000000000"),
+		"no sig":      setQuery(m3u8URL, "sig", ""),
+		"no uid":      setQuery(m3u8URL, "uid", ""),
 		"other video": otherVideo,
 		// A key URL signature does not open the m3u8 of the same video, nor the reverse.
-		"key sig on m3u8": tamper(m3u8URL, "sig", mustQuery(t, keyURL, "sig")),
-		"key uid":         tamper(keyURL, "uid", other.id),
-		"key exp":         tamper(keyURL, "exp", strconv.FormatInt(e.now.Add(48*time.Hour).Unix(), 10)),
-		"m3u8 sig on key": tamper(keyURL, "sig", mustQuery(t, m3u8URL, "sig")),
-		"key no sid":      tamper(keyURL, "sid", ""),
+		"key sig on m3u8": setQuery(m3u8URL, "sig", mustQuery(t, keyURL, "sig")),
+		"key uid":         setQuery(keyURL, "uid", other.id),
+		"key exp":         setQuery(keyURL, "exp", strconv.FormatInt(e.now.Add(48*time.Hour).Unix(), 10)),
+		"m3u8 sig on key": setQuery(keyURL, "sig", mustQuery(t, m3u8URL, "sig")),
+		"key no sid":      setQuery(keyURL, "sid", ""),
 		"key other video": strings.Replace(keyURL, "/hls/"+v+".key", "/hls/"+otherID+".key", 1),
 	} {
 		t.Run(name, func(t *testing.T) { expectHLSErr(t, e.fetch(bad), http.StatusForbidden, "SIGNATURE_INVALID") })
 	}
+	// Correctly signed for a uid that does not exist: SIGNATURE_INVALID as well, not NOT_FOUND (contract).
+	ghost, sid, exp := "999999999", mustQuery(t, m3u8URL, "sid"), mustQuery(t, m3u8URL, "exp")
+	q := url.Values{"mode": {"preview"}, "uid": {ghost}, "sid": {sid}, "exp": {exp},
+		"sig": {sign.Sign(sign.Key(testSignMaster, "m3u8"), v, "preview", ghost, sid, exp)}}
+	expectHLSErr(t, e.fetch("https://"+driveHost+"/api/v1/hls/"+v+".m3u8?"+q.Encode()), http.StatusForbidden, "SIGNATURE_INVALID")
+	q = url.Values{"uid": {ghost}, "sid": {sid}, "exp": {exp}, "sig": {sign.Sign(sign.Key(testSignMaster, "key"), v, ghost, sid, exp)}}
+	expectHLSErr(t, e.fetch("https://"+driveHost+"/api/v1/hls/"+v+".key?"+q.Encode()), http.StatusForbidden, "SIGNATURE_INVALID")
+
 	for _, p := range []string{"/api/v1/hls/" + v, "/api/v1/hls/" + v + ".ts", "/api/v1/hls/" + v + ".m3u8x"} {
 		expectHLSErr(t, e.fetch("https://"+driveHost+p), http.StatusNotFound, "NOT_FOUND")
 	}
+}
+
+// setQuery returns raw with one query parameter replaced, or removed when val is "".
+func setQuery(raw, key, val string) string {
+	p, _ := url.Parse(raw)
+	q := p.Query()
+	if val == "" {
+		q.Del(key)
+	} else {
+		q.Set(key, val)
+	}
+	p.RawQuery = q.Encode()
+	return p.String()
 }
 
 func mustQuery(t *testing.T, raw, key string) string {

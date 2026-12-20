@@ -379,37 +379,55 @@ func makeSample(t *testing.T, src, seconds string) []byte {
 	return b
 }
 
-// Concurrency rule 1: a video deleted while it transcodes leaves nothing behind once the run ends.
+// Concurrency rule 1: a row deleted while the transcoder stores its output makes the conditional update
+// affect 0 rows, and the transcoder removes what it stored. The rows are deleted with SQL, not through the
+// API, whose own after-commit delete would otherwise do the cleanup and hide a transcoder that does not.
 func TestRule_ConditionalUpdate(t *testing.T) {
 	we := newWorkerEnv(t)
-	mp4, _ := samples(t)
+	mp4, png := samples(t)
 	k := we.newKol()
-	vid, up := we.kolVideo(k, we.kolFolder(k, "f"), int64(len(mp4)))
+	deleteOnFirstPut := func(b *mediatest.Bucket, table, id string) *bool {
+		var once sync.Once
+		deleted := new(bool)
+		b.OnPut = func(string) {
+			once.Do(func() {
+				we.exec(`DELETE FROM `+table+` WHERE id = ?`, id)
+				*deleted = true
+			})
+		}
+		return deleted
+	}
+
+	// A folder video: deleted after its first segment is stored.
+	vid, up := we.kolVideo(k, we.kolFolder(k, "video"), int64(len(mp4)))
 	if w := we.upload(up["token"].(string), mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
-	id := we.parseUint(vid)
-	// The KOL deletes the video through the API once ffmpeg is done and segments are being stored; the
-	// API's own after-commit delete then races the uploader.
-	var once sync.Once
-	deleted := false
-	we.videos.OnPut = func(key string) {
-		once.Do(func() {
-			st, out := we.do(call{method: "DELETE", path: "/api/v1/kol/videos/" + vid, token: k.token})
-			if st != http.StatusNoContent {
-				t.Errorf("delete = %d %v", st, out)
-			}
-			deleted = true
-		})
+	deleted := deleteOnFirstPut(we.videos, "videos", vid)
+	we.w.Process(context.Background(), we.parseUint(vid))
+	if keys := we.videos.Keys(media.VideoPrefix(we.parseUint(vid))); !*deleted || len(keys) != 0 {
+		t.Fatalf("video deleted %v, segments left %v", *deleted, keys)
 	}
-	we.w.Process(context.Background(), id)
-	if !deleted {
-		t.Fatal("no segment was stored")
+
+	// A video post: deleted once its mp4 is stored.
+	post, tokens := we.kolPost(k, we.kolFolder(k, "video post"), "", 2, 1)
+	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
-	we.waitNoObjects(media.VideoPrefix(id))
-	time.Sleep(50 * time.Millisecond)
-	if keys := we.videos.Keys(media.VideoPrefix(id)); len(keys) != 0 {
-		t.Fatalf("segments left after the video was deleted: %v", keys)
+	id := post["id"].(string)
+	deleted = deleteOnFirstPut(we.public, "posts", id)
+	we.w.ProcessPost(context.Background(), we.parseUint(id))
+	if keys := we.public.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
+		t.Fatalf("post deleted %v, objects left %v", *deleted, keys)
+	}
+
+	// An image post: deleted once the image is stored, before it is counted.
+	post, tokens = we.kolPost(k, we.kolFolder(k, "image post"), "", 1, 2)
+	id = post["id"].(string)
+	deleted = deleteOnFirstPut(we.public, "posts", id)
+	expectTusErr(t, we.upload(tokens[0], png), http.StatusNotFound, "NOT_FOUND")
+	if keys := we.public.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
+		t.Fatalf("post deleted %v, objects left %v", *deleted, keys)
 	}
 }
 

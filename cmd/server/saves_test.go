@@ -80,7 +80,9 @@ func expectSaved(t *testing.T, st int, out map[string]any, folderID string, alre
 func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
-	kolID, f := e.folderWithPost(5)
+	k := e.newKol()
+	f := e.kolFolder(k, "folder")
+	e.kolPost(k, f, "t", 0, 0)
 	st, out := e.save(u.token, f)
 	expectSaved(t, st, out, f, false)
 
@@ -89,17 +91,22 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 		items[0]["saved_at"] != e.now.Format(time.RFC3339) {
 		t.Fatalf("saves = %v", items)
 	}
-	if k := items[0]["kol"].(map[string]any); k["id"] != kolID || k["avatar_url"] != nil {
-		t.Fatalf("kol = %v, want id %s and no avatar yet", k, kolID)
+	if kb := items[0]["kol"].(map[string]any); kb["id"] != k.id || kb["name"] != "KOL "+k.account || kb["avatar_url"] != nil {
+		t.Fatalf("kol = %v, want id %s and no avatar yet", kb, k.id)
 	}
 
-	e.exec(`UPDATE folders SET name = '新名字' WHERE id = ?`, f)
-	e.exec(`UPDATE kols SET name = '新KOL', avatar_key = 'a1' WHERE id = ?`, kolID)
+	// The KOL renames the folder and itself in the back office; the avatar key is the transcoder's (AC17).
+	e.kolDo(k, "PATCH", "/folders/"+f, map[string]string{"name": "新名字"}, http.StatusOK)
+	e.kolDo(k, "PATCH", "/me", map[string]string{"name": "新KOL"}, http.StatusOK)
+	e.exec(`UPDATE kols SET avatar_key = 'a1' WHERE id = ?`, k.id)
 	items = e.list(u.token, "/api/v1/saves")
-	k := items[0]["kol"].(map[string]any)
-	if items[0]["name"] != "新名字" || k["name"] != "新KOL" ||
-		k["avatar_url"] != "https://"+staticHost+"/kols/"+kolID+"/a1.webp" {
+	kb := items[0]["kol"].(map[string]any)
+	if items[0]["name"] != "新名字" || kb["name"] != "新KOL" ||
+		kb["avatar_url"] != "https://"+staticHost+"/kols/"+k.id+"/a1.webp" {
 		t.Fatalf("rename must show at once, got %v", items[0])
+	}
+	if folders := e.list(k.token, "/api/v1/kol/folders"); folders[0]["name"] != "新名字" {
+		t.Fatalf("back office folders = %v", folders)
 	}
 }
 
@@ -172,16 +179,22 @@ func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.createUser(), e.createUser()
 	_, f := e.folderWithPost(5)
-	v := e.addVideo(f, "v", 3)
+	v := e.addPlayableVideo(f, 3)
 	e.save(a.token, f)
 	e.exec(`UPDATE posts SET status = 6 WHERE folder_id = ?`, f)
 
-	if got := ids(e.list(a.token, "/api/v1/saves"), "folder_id"); got != f {
-		t.Fatalf("saver must still see the folder, got %s", got)
+	// The saver keeps the folder, its videos and playback.
+	saverKeeps := func() {
+		t.Helper()
+		if got := ids(e.list(a.token, "/api/v1/saves"), "folder_id"); got != f {
+			t.Fatalf("saver must still see the folder, got %s", got)
+		}
+		if got := ids(e.list(a.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v {
+			t.Fatalf("saver must still see the videos, got %s", got)
+		}
+		expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(e.playURL(a.token, v, "preview")), 3))))
 	}
-	if got := ids(e.list(a.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v {
-		t.Fatalf("saver must still see the videos, got %s", got)
-	}
+	saverKeeps()
 	st, out := e.save(a.token, f)
 	expectSaved(t, st, out, f, true)
 	st, out = e.save(b.token, f)
@@ -206,6 +219,14 @@ func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 	}
 	st, out = e.do(call{method: "POST", path: "/api/v1/saves", token: b.token, body: map[string]int{"folder_id": 1}})
 	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+
+	// A deleted post is the same as a hidden one for savers (D8); the folder cannot be saved anew.
+	e.exec(`DELETE FROM posts WHERE folder_id = ?`, f)
+	saverKeeps()
+	st, out = e.save(a.token, f)
+	expectSaved(t, st, out, f, true)
+	st, out = e.save(b.token, f)
+	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 }
 
 func TestAC10_NewVideosShowForSavers(t *testing.T) {
