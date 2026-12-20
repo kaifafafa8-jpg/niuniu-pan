@@ -47,7 +47,7 @@ func (s sandbox) as(name string, args ...string) (string, []string) {
 const maxToolStdout = 1 << 20
 
 func (s sandbox) run(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
 	defer cancel()
 	// Output goes to files, not pipes: Wait then returns when the tool exits, even if something it forked
 	// still holds the descriptors (that straggler is killed with the group right after).
@@ -85,7 +85,7 @@ func (s sandbox) run(ctx context.Context, timeout time.Duration, name string, ar
 		s.killGroup(cmd.Process.Pid)
 	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("%s: %w", name, ctx.Err())
+		return nil, fmt.Errorf("%s: %w", name, context.Cause(ctx))
 	}
 	if err != nil {
 		msg, _ := readHead(stderr, 4<<10)
@@ -133,7 +133,7 @@ func readHead(f *os.File, max int64) ([]byte, error) {
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err == nil && int64(len(b)) > max {
-		err = errors.New("tool output too large")
+		err = fmt.Errorf("%w: larger than %d bytes", errOutput, max)
 	}
 	return b, err
 }
@@ -148,6 +148,27 @@ func (e *toolError) Unwrap() error { return e.err }
 func refused(err error) bool {
 	var te *toolError
 	return errors.As(err, &te)
+}
+
+var (
+	// errToolTimeout is a tool overrunning its own time limit (not the caller's cancellation).
+	errToolTimeout = errors.New("tool time limit exceeded")
+	// errOutput is tool output the worker will not read: not a plain file of the tool's, or too large.
+	errOutput = errors.New("unacceptable tool output")
+)
+
+// verdict reports whether a job's error is a verdict on its file, which fails the job: the tool refused
+// it, overran the job's time limit (contract: 3 hours, then failed), or produced output that is not what
+// the worker accepts. Any other error is the machine, the storage or the database failing.
+func verdict(err error) bool {
+	return refused(err) || errors.Is(err, errToolTimeout) || errors.Is(err, errPlaylist) || errors.Is(err, errOutput)
+}
+
+// crashed reports whether a tool died by a signal: a crash on this file, or the machine (the OOM killer).
+// The job is retried, but the start counts, so a file that crashes the tool fails after maxStarts.
+func crashed(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == -1
 }
 
 // checkSandbox refuses to start the worker unless a sandboxed process is really the sandbox user with no
@@ -294,7 +315,7 @@ func (s sandbox) takeDir(dir string) error {
 func (s sandbox) openOutput(root *os.Root, name string) (*os.File, error) {
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errOutput, err)
 	}
 	fi, err := f.Stat()
 	ok := err == nil && fi.Mode().IsRegular()
@@ -303,7 +324,7 @@ func (s sandbox) openOutput(root *os.Root, name string) (*os.File, error) {
 	}
 	if !ok {
 		f.Close()
-		return nil, fmt.Errorf("%s is not a plain file written by the tool", name)
+		return nil, fmt.Errorf("%w: %s is not a plain file written by the tool", errOutput, name)
 	}
 	return f, nil
 }

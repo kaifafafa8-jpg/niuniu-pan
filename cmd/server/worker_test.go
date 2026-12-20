@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,13 +36,15 @@ type workerEnv struct {
 	w      *transcode.Worker
 	h      http.Handler
 	public *mediatest.Bucket
+	db     *faultDB // the transcoder's pool, for injecting database failures
 }
 
 func newWorkerEnv(t *testing.T) *workerEnv {
 	e := newEnv(t)
 	public := e.public
+	db := newFaultDB(t)
 	w := &transcode.Worker{
-		DB: testDB, Videos: e.videos, Public: public, ContentKey: testContentKey,
+		DB: db.DB, Videos: e.videos, Public: public, ContentKey: testContentKey,
 		UploadKey: sign.Key(testSignMaster, "upload"), PostDirKey: sign.Key(testSignMaster, "post-dir"),
 		Dir: t.TempDir(), DriveHost: driveHost,
 		DeleteOrphans: true, Now: func() time.Time { return e.now },
@@ -52,7 +56,56 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &workerEnv{env: e, w: w, h: h, public: public}
+	return &workerEnv{env: e, w: w, h: h, public: public, db: db}
+}
+
+// restart starts a second transcoder on the same data directory, as after a crash or a deploy.
+func (we *workerEnv) restart() *transcode.Worker {
+	we.t.Helper()
+	old := we.w
+	w := &transcode.Worker{
+		DB: old.DB, Videos: old.Videos, Public: old.Public, ContentKey: old.ContentKey, UploadKey: old.UploadKey,
+		PostDirKey: old.PostDirKey, Dir: old.Dir, DriveHost: old.DriveHost, DeleteOrphans: old.DeleteOrphans, Now: old.Now,
+	}
+	if err := w.Init(); err != nil {
+		we.t.Fatal(err)
+	}
+	return w
+}
+
+// runQueue runs w's queue until done reports true, then stops it; it fails the test after a minute.
+func (we *workerEnv) runQueue(w *transcode.Worker, done func() bool) {
+	we.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { w.RunQueue(ctx); close(stopped) }()
+	for deadline := time.Now().Add(time.Minute); !done() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-stopped
+	if !done() {
+		we.t.Fatal("the queue did not get there within a minute")
+	}
+}
+
+// objects returns the objects under prefix with their bytes.
+func objects(b *mediatest.Bucket, prefix string) map[string]string {
+	out := map[string]string{}
+	for _, k := range b.Keys(prefix) {
+		out[k] = string(b.Get(k))
+	}
+	return out
+}
+
+// expectLocalEmpty checks that no job left local files behind.
+func (we *workerEnv) expectLocalEmpty(dirs ...string) {
+	we.t.Helper()
+	for _, d := range dirs {
+		if left, _ := os.ReadDir(filepath.Join(we.w.Dir, d)); len(left) != 0 {
+			we.t.Fatalf("%s/ still holds %v", d, left)
+		}
+	}
 }
 
 func (we *workerEnv) tus(method, path string, hdr map[string]string, body []byte) *httptest.ResponseRecorder {
@@ -582,4 +635,286 @@ func TestRule_DailyCleanup(t *testing.T) {
 	if got := len(we.videos.Keys(media.VideoPrefix(998_000_000))); got != 1001 {
 		t.Fatalf("sweep over the cap deleted %d objects", 1001-got)
 	}
+}
+
+// queuedVideo uploads the sample to a new video of folder f and returns it queued (status 2).
+func (we *workerEnv) queuedVideo(k kolAccount, f string) (string, uint64) {
+	we.t.Helper()
+	mp4, _ := samples(we.t)
+	vid, up := we.kolVideo(k, f, int64(len(mp4)))
+	if w := we.upload(up["token"].(string), mp4); w.Code != http.StatusNoContent {
+		we.t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	return vid, we.parseUint(vid)
+}
+
+// expectRetried checks that a job interrupted by a failure that says nothing about its file is still
+// queued with its original, and that the interrupted start did not count against the file.
+func (we *workerEnv) expectRetried(vid string) {
+	we.t.Helper()
+	if st := we.videoStatus(vid); st != 2 {
+		we.t.Fatalf("status %d, want 2 (queued for a retry)", st)
+	}
+	if _, err := os.Stat(filepath.Join(we.w.Dir, "originals", vid)); err != nil {
+		we.t.Fatalf("original gone: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(we.w.Dir, "starts", vid)); string(b) != "0" {
+		we.t.Fatalf("start counter %q, want 0", b)
+	}
+}
+
+// B1: the queue reads its list before it marks a job running, so it can start a job again just after the
+// job settled. That second start must leave the finished video and the published post as they were.
+func TestRule_SettledJobSurvivesRerun(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
+	k := we.newKol()
+	vid, id := we.queuedVideo(k, we.kolFolder(k, "f"))
+	we.w.Process(context.Background(), id)
+	stored := objects(we.videos, media.VideoPrefix(id))
+	we.w.Process(context.Background(), id)
+	if st := we.videoStatus(vid); st != 3 || len(stored) != 7 || fmt.Sprint(objects(we.videos, media.VideoPrefix(id))) != fmt.Sprint(stored) {
+		t.Fatalf("after a second start: status %d, %d segments before, %d now or changed", st, len(stored), len(we.videos.Keys(media.VideoPrefix(id))))
+	}
+
+	post, tokens := we.kolPost(k, we.kolFolder(k, "g"), "看视频", 2, 1)
+	pid := post["id"].(string)
+	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	we.w.ProcessPost(context.Background(), we.parseUint(pid))
+	stored = objects(we.public, we.postPrefix(pid))
+	we.w.ProcessPost(context.Background(), we.parseUint(pid))
+	if st := we.postStatus(pid); st != 5 || len(stored) != 1 || fmt.Sprint(objects(we.public, we.postPrefix(pid))) != fmt.Sprint(stored) {
+		t.Fatalf("after a second start: post status %d, %d objects before, %d now or changed", st, len(stored), len(we.public.Keys(we.postPrefix(pid))))
+	}
+	we.expectLocalEmpty("originals", "work", "starts")
+}
+
+// B1: the 2 -> 3 commits but its answer is lost on the way back. The video is playable: nothing of it may
+// be deleted, and the next start only tidies up the local files.
+func TestRule_LostCommitAnswerKeepsVideo(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	vid, id := we.queuedVideo(k, we.kolFolder(k, "f"))
+	we.db.setFault(failOnce(statusUpdate("videos", 3), true))
+	we.w.Process(context.Background(), id)
+	we.db.setFault(nil)
+	stored := objects(we.videos, media.VideoPrefix(id))
+	if st := we.videoStatus(vid); st != 3 || len(stored) != 7 {
+		t.Fatalf("status %d with %d segments, want 3 with 7", st, len(stored))
+	}
+	we.w.Process(context.Background(), id)
+	if st := we.videoStatus(vid); st != 3 || fmt.Sprint(objects(we.videos, media.VideoPrefix(id))) != fmt.Sprint(stored) {
+		t.Fatalf("after the next start: status %d, segments changed", st)
+	}
+	we.expectLocalEmpty("originals", "work", "starts")
+}
+
+// Concurrency rule 1 at the 2 -> 3: when the update finds the row changed, what this run stored goes only
+// if the row is gone (or failed); a row settled meanwhile keeps its objects. The row is changed with SQL,
+// so the API's own after-commit delete plays no part.
+func TestRule_CommitFindsRowChanged(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	f := we.kolFolder(k, "f")
+	for _, c := range []struct {
+		change string
+		left   int
+	}{
+		{"UPDATE videos SET status = 3 WHERE id = ?", 7},
+		{"DELETE FROM videos WHERE id = ?", 0},
+	} {
+		_, id := we.queuedVideo(k, f)
+		var once sync.Once
+		we.videos.OnPut = func(string) {
+			once.Do(func() {
+				if _, err := testDB.Exec(c.change, id); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		we.w.Process(context.Background(), id)
+		we.videos.OnPut = nil
+		if got := len(we.videos.Keys(media.VideoPrefix(id))); got != c.left {
+			t.Fatalf("%s during the run: %d segments left, want %d", c.change, got, c.left)
+		}
+	}
+}
+
+// A tool that dies by a signal is a crash: the job is retried, but every crash counts, so a file that
+// crashes the tool fails after the first run and the two re-runs (contract) instead of looping forever.
+func TestRule_ToolCrashCountsAgainstRestarts(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	vid, id := we.queuedVideo(k, we.kolFolder(k, "f"))
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte("#!/bin/sh\nkill -KILL $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for n := 1; n <= 3; n++ {
+		we.w.Process(context.Background(), id)
+		b, _ := os.ReadFile(filepath.Join(we.w.Dir, "starts", vid))
+		if st := we.videoStatus(vid); st != 2 || string(b) != strconv.Itoa(n) {
+			t.Fatalf("crash %d: status %d, start counter %q", n, st, b)
+		}
+	}
+	we.w.Process(context.Background(), id)
+	if st := we.videoStatus(vid); st != 4 {
+		t.Fatalf("fourth start: status %d, want 4", st)
+	}
+}
+
+// A failed storage upload or database write says nothing about the file: the video stays queued with its
+// original, the start does not count against the file, and the next start finishes the job.
+func TestRule_TransientFailureRetriesJob(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	f := we.kolFolder(k, "f")
+
+	vid, id := we.queuedVideo(k, f)
+	var failed atomic.Bool
+	we.videos.PutErr = func(key string) error {
+		if key == media.SegmentObject(id, 3) && failed.CompareAndSwap(false, true) {
+			return errors.New("cos: request timed out")
+		}
+		return nil
+	}
+	we.w.Process(context.Background(), id)
+	we.expectRetried(vid)
+	we.w.Process(context.Background(), id)
+	if st := we.videoStatus(vid); st != 3 || len(we.videos.Keys(media.VideoPrefix(id))) != 7 {
+		t.Fatalf("retry: status %d, %d segments", st, len(we.videos.Keys(media.VideoPrefix(id))))
+	}
+
+	vid, id = we.queuedVideo(k, f)
+	we.db.setFault(failOnce(statusUpdate("videos", 3), false))
+	we.w.Process(context.Background(), id)
+	we.db.setFault(nil)
+	we.expectRetried(vid)
+	we.w.Process(context.Background(), id)
+	if st := we.videoStatus(vid); st != 3 {
+		t.Fatalf("retry: status %d, want 3", st)
+	}
+}
+
+// A job interrupted by a lasting outage waits for the next poll instead of starting again at once, so the
+// outage does not spin the queue; once storage is back the job finishes.
+func TestRule_QueueRetriesAtNextPoll(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	vid, id := we.queuedVideo(k, we.kolFolder(k, "f"))
+	var attempts atomic.Int32
+	var down atomic.Bool
+	down.Store(true)
+	we.videos.PutErr = func(key string) error {
+		if key == media.SegmentObject(id, 0) {
+			attempts.Add(1)
+		}
+		if down.Load() {
+			return errors.New("cos: connection refused")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { we.w.RunQueue(ctx); close(stopped) }()
+	defer func() { cancel(); <-stopped }()
+	for deadline := time.Now().Add(time.Minute); attempts.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(2 * time.Second) // an immediate restart would encode again and retry within this
+	if n := attempts.Load(); n != 1 {
+		t.Fatalf("%d attempts before the next poll, want 1", n)
+	}
+	we.expectRetried(vid)
+	down.Store(false)
+	we.w.Kick()
+	for deadline := time.Now().Add(time.Minute); we.videoStatus(vid) != 3 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := we.videoStatus(vid); st != 3 {
+		t.Fatalf("after storage came back: status %d, want 3", st)
+	}
+}
+
+// A database failure while an upload finishes must not lose the uploaded file: the client is told to try
+// again, its resume finds the upload complete, and the transcoder finishes it later, after a restart too.
+func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
+	k := we.newKol()
+	f := we.kolFolder(k, "f")
+
+	// The 1 -> 2 commits and its answer is lost, but the re-read sees it: the upload is done.
+	vid, up := we.kolVideo(k, f, int64(len(mp4)))
+	we.db.setFault(failOnce(statusUpdate("videos", 2), true))
+	if w := we.upload(up["token"].(string), mp4); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	we.db.setFault(nil)
+	if st := we.videoStatus(vid); st != 2 {
+		t.Fatalf("status %d, want 2", st)
+	}
+	we.expectLocalEmpty("tus")
+
+	// The 1 -> 2 commits, but its answer and the re-read both fail: the queue must find the original.
+	vid, up = we.kolVideo(k, f, int64(len(mp4)))
+	we.db.setFault(faults(failOnce(statusUpdate("videos", 2), true), failOnce(statusRead("videos"), false)))
+	expectTusErr(t, we.upload(up["token"].(string), mp4), http.StatusInternalServerError, "INTERNAL")
+	we.db.setFault(nil)
+	if st := we.videoStatus(vid); st != 2 {
+		t.Fatalf("status %d, want 2", st)
+	}
+	we.w.Process(context.Background(), we.parseUint(vid))
+	if st := we.videoStatus(vid); st != 3 {
+		t.Fatalf("after transcode: status %d, want 3", st)
+	}
+	// The kept upload is cleared at the next poll, once the queue sees its video is past uploading.
+	we.runQueue(we.w, func() bool { left, _ := os.ReadDir(filepath.Join(we.w.Dir, "tus")); return len(left) == 0 })
+
+	// The 1 -> 2 never reaches the database.
+	vid, up = we.kolVideo(k, f, int64(len(mp4)))
+	c := we.create(up["token"].(string), len(mp4))
+	if c.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", c.Code, c.Body)
+	}
+	loc := c.Header().Get("Location")
+	we.db.setFault(failOnce(statusUpdate("videos", 2), false))
+	expectTusErr(t, we.patch(loc, 0, mp4), http.StatusInternalServerError, "INTERNAL")
+	we.db.setFault(nil)
+	if h := we.tus("HEAD", mustPath(t, loc), nil, nil); h.Code != http.StatusOK || h.Header().Get("Upload-Offset") != strconv.Itoa(len(mp4)) {
+		t.Fatalf("resume = %d offset %q, want the upload complete", h.Code, h.Header().Get("Upload-Offset"))
+	}
+	if st := we.videoStatus(vid); st != 1 {
+		t.Fatalf("status %d, want 1", st)
+	}
+	// The transcoder restarts before its next poll; the new one finishes the upload and transcodes it.
+	w2 := we.restart()
+	we.runQueue(w2, func() bool { return we.videoStatus(vid) == 3 })
+	we.expectLocalEmpty("tus", "originals", "work", "starts")
+}
+
+// A post image whose storage upload failed is finished later as well: the client's resume finds the upload
+// complete, so nobody else would.
+func TestRule_ImageFinishRetriedAfterStorageFailure(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看图", 1, 1)
+	pid := post["id"].(string)
+	var failed atomic.Bool
+	we.public.PutErr = func(string) error {
+		if failed.CompareAndSwap(false, true) {
+			return errors.New("cos: request timed out")
+		}
+		return nil
+	}
+	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
+	if st := we.postStatus(pid); st != 1 {
+		t.Fatalf("status %d, want 1", st)
+	}
+	we.runQueue(we.w, func() bool { return we.postStatus(pid) == 5 })
+	we.expectLocalEmpty("tus")
 }

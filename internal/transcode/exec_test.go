@@ -145,3 +145,43 @@ func TestIDAfter(t *testing.T) {
 		}
 	}
 }
+
+// The queue fails a job only on a verdict about its file; a tool crash is retried and counted; anything
+// else (a tool that cannot start, storage, database, a shutdown) is retried without counting.
+func TestJobErrorClasses(t *testing.T) {
+	ctx := context.Background()
+	run := func(timeout time.Duration, name string, args ...string) error {
+		_, err := sandbox{}.run(ctx, timeout, name, args...)
+		return err
+	}
+	dir := t.TempDir()
+	os.Symlink("/etc/passwd", dir+"/link")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	_, planted := sandbox{}.openOutput(root, "link")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, shutdown := sandbox{}.run(cancelled, time.Minute, "/bin/sh", "-c", "sleep 30")
+	for _, c := range []struct {
+		name             string
+		err              error
+		verdict, crashed bool
+	}{
+		{"exit 1", run(time.Minute, "/bin/sh", "-c", "exit 1"), true, false},
+		{"over its time limit", run(100*time.Millisecond, "/bin/sh", "-c", "sleep 30"), true, false},
+		{"bad playlist", fmt.Errorf("x: %w", errPlaylist), true, false},
+		{"planted symlink", planted, true, false},
+		{"killed by a signal", run(time.Minute, "/bin/sh", "-c", "kill -KILL $$"), false, true},
+		{"exit 127", run(time.Minute, "/bin/sh", "-c", "exit 127"), false, false},
+		{"not installed", run(time.Minute, "/nonexistent/ffmpeg"), false, false},
+		{"shutdown", shutdown, false, false},
+		{"storage", fmt.Errorf("cos: %w", context.DeadlineExceeded), false, false},
+	} {
+		if c.err == nil || verdict(c.err) != c.verdict || crashed(c.err) != c.crashed {
+			t.Errorf("%s: %v: verdict %v crashed %v, want %v %v", c.name, c.err, verdict(c.err), crashed(c.err), c.verdict, c.crashed)
+		}
+	}
+}
