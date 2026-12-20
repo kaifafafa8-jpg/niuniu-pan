@@ -50,7 +50,7 @@ func (w *Worker) Cleanup(ctx context.Context) {
 	if n, err := w.st.expireUploads(ctx, cutoff.UTC().Truncate(time.Second)); err != nil {
 		slog.Error("cleanup expire uploads", "err", err.Error())
 	} else if n > 0 {
-		slog.Info("cleanup expired uploads", "videos", n)
+		slog.Info("cleanup expired uploads", "videos_and_posts", n)
 	}
 	if err := w.removeLocalLeftovers(ctx); err != nil {
 		slog.Error("cleanup local", "err", err.Error())
@@ -99,18 +99,21 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 		}
 		for _, id := range ids {
 			j := job{post: post, id: id}
-			if statuses[id] == videoQueued || w.isRunning(j) {
+			if statuses[id] == rowQueued || w.isRunning(j) {
 				continue
 			}
 			unlock := w.lockSlot(j.slot()) // not between an upload's move to originals/ and its 1 -> 2
-			if st, err := w.st.statuses(ctx, table, []uint64{id}); err == nil && st[id] != videoQueued {
+			if st, err := w.st.statuses(ctx, table, []uint64{id}); err == nil && st[id] != rowQueued {
 				w.cleanLocal(j)
 			}
 			unlock()
 		}
 	}
-	// Image job directories are removed when the upload finishes; these are left by a crash.
+	// Image job directories are removed when the upload finishes; these are left by a crash. "avatar-*"
+	// is the name M4 used; kept so directories left before the rename are removed too.
 	dirs, _ := filepath.Glob(filepath.Join(w.Dir, "work", "image-*"))
+	old, _ := filepath.Glob(filepath.Join(w.Dir, "work", "avatar-*"))
+	dirs = append(dirs, old...)
 	for _, d := range dirs {
 		if fi, err := os.Stat(d); err == nil && w.Now().Sub(fi.ModTime()) > time.Hour {
 			w.box.removeTree(d)
@@ -155,37 +158,67 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	return media.DeleteKeys(ctx, w.Public, publicKeys)
 }
 
-// orphanPosts lists old post media whose post is gone or failed, or that sit in a directory that is not
-// the post's (posts/{id}-{dir}/). Posts still uploading or processing keep theirs: they may be in use.
+// orphanPosts lists old post media whose post is gone or failed. Posts uploading, processing, published
+// or hidden keep theirs. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
+// not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
+// media. Like orphanSegments it resolves statuses page by page and stops past the cap.
 func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
 	var out []string
-	byPost := map[uint64][]string{}
-	err := w.Public.List(ctx, "posts/", func(o media.Object) error {
-		if !o.Modified.Before(cutoff) {
-			return nil
+	var page []media.Object
+	flush := func() error {
+		var ids []uint64
+		for _, o := range page {
+			if id, ok := postIDOf(o.Key); ok {
+				ids = append(ids, id)
+			}
 		}
-		rest, _ := strings.CutPrefix(o.Key, "posts/")
-		idStr, _, _ := strings.Cut(rest, "-")
-		if id, ok := parseID(idStr); ok && strings.HasPrefix(o.Key, w.postPrefix(id)) {
-			byPost[id] = append(byPost[id], o.Key)
-		} else {
-			out = append(out, o.Key)
+		statuses, err := w.st.statuses(ctx, "posts", ids)
+		if err != nil {
+			return err
+		}
+		for _, o := range page {
+			id, ok := postIDOf(o.Key)
+			st, live := statuses[id]
+			live = ok && live && st != postFailed
+			switch {
+			case !live:
+				out = append(out, o.Key)
+			case !strings.HasPrefix(o.Key, w.postPrefix(id)):
+				slog.Error("ALERT post object outside its post's directory, not deleted: check POST_DIR_SIGN_KEY", "key", o.Key)
+			}
+		}
+		page = page[:0]
+		if len(out) > maxOrphans {
+			return errTooMany
+		}
+		return nil
+	}
+	err := w.Public.List(ctx, "posts/", func(o media.Object) error {
+		if o.Modified.Before(cutoff) {
+			page = append(page, o)
+		}
+		if len(page) >= 1000 {
+			return flush()
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = flush()
 	}
-	statuses, err := w.st.statuses(ctx, "posts", mapKeys(byPost))
-	if err != nil {
-		return nil, err
+	if errors.Is(err, errTooMany) {
+		err = nil
 	}
-	for id, keys := range byPost {
-		if st, ok := statuses[id]; !ok || st == postFailed {
-			out = append(out, keys...)
-		}
+	return out, err
+}
+
+// postIDOf parses the id in "posts/{id}-{dir}/...".
+func postIDOf(key string) (uint64, bool) {
+	rest, _ := strings.CutPrefix(key, "posts/")
+	s, _, ok := strings.Cut(rest, "-")
+	if !ok {
+		return 0, false
 	}
-	return out, nil
+	return parseID(s)
 }
 
 // errTooMany stops a listing once the sweep is over its cap anyway.

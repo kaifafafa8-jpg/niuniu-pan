@@ -458,16 +458,26 @@ func (s *Store) SetHidden(ctx context.Context, kolID, postID uint64, hidden bool
 	if hidden {
 		to = discover.StatusHidden
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE posts SET status = ? WHERE id = ? AND kol_id = ? AND status IN (?, ?)`,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return discover.PostRow{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ? WHERE id = ? AND kol_id = ? AND status IN (?, ?)`,
 		to, postID, kolID, discover.StatusPublished, discover.StatusHidden)
 	if err != nil {
 		return discover.PostRow{}, err
 	}
-	p, err := s.post(ctx, s.DB, kolID, postID)
+	// Read back inside the transaction, which still holds the row lock the UPDATE took: a concurrent
+	// opposite toggle cannot slip in between and turn this success into INVALID_STATE.
+	p, err := s.post(ctx, tx, kolID, postID)
 	if err == nil && p.Status != to {
 		err = ErrInvalidState
 	}
-	return p, err
+	if err != nil {
+		return p, err
+	}
+	return p, tx.Commit()
 }
 
 // DeletePost removes the post in any status (D8). The folder and its savers are untouched; for savers it

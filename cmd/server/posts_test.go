@@ -231,13 +231,38 @@ func TestAC23_VideoPostPublishesAfterTranscode(t *testing.T) {
 	}
 }
 
+// publishLog makes every write of status 5 to a post observable, including a redundant one over an
+// already published row: a test-only trigger records each.
+func (e *env) publishLog() {
+	e.t.Helper()
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS test_publish_log (post_id BIGINT UNSIGNED NOT NULL)`,
+		`DROP TRIGGER IF EXISTS test_publish_log`,
+		`CREATE TRIGGER test_publish_log AFTER UPDATE ON posts FOR EACH ROW
+		 INSERT INTO test_publish_log SELECT NEW.id FROM DUAL WHERE NEW.status = 5`,
+	} {
+		if _, err := testDB.Exec(q); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
 // TestRule_PostComplete: images finishing at the same time publish the post exactly once.
 func TestRule_PostComplete(t *testing.T) {
 	we := newWorkerEnv(t)
+	we.publishLog()
 	_, png := samples(t)
 	k := we.newKol()
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 6)
 	id := post["id"].(string)
+	// Hold every image after it is stored until all six are, so all six then count a complete set at
+	// once: only the row lock and the conditional UPDATE stand between them and six publishes.
+	var stored sync.WaitGroup
+	stored.Add(len(tokens))
+	we.public.OnPut = func(string) {
+		stored.Done()
+		stored.Wait()
+	}
 	var wg sync.WaitGroup
 	codes := make([]int, len(tokens))
 	for i, tok := range tokens {
@@ -258,6 +283,94 @@ func TestRule_PostComplete(t *testing.T) {
 	}
 	if n := len(we.public.Keys(we.postPrefix(id) + "img/")); n != 6 {
 		t.Fatalf("%d images stored", n)
+	}
+	var publishes int
+	if err := testDB.QueryRow(`SELECT COUNT(*) FROM test_publish_log WHERE post_id = ?`, id).Scan(&publishes); err != nil || publishes != 1 {
+		t.Fatalf("post entered 5 %d times (%v), want once", publishes, err)
+	}
+}
+
+// A re-upload of a slot that finishes after the post was published and hidden keeps the slot's file:
+// deleting it would leave the post without that image once it is shown again.
+func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 2)
+	id := post["id"].(string)
+	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
+		t.Fatalf("image 0 = %d", w.Code)
+	}
+	var once sync.Once
+	we.public.OnPut = func(key string) {
+		once.Do(func() { // image 0 again is stored; meanwhile image 1 publishes and the KOL hides
+			we.public.OnPut = nil
+			if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent {
+				t.Errorf("image 1 = %d", w.Code)
+			}
+			we.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+		})
+	}
+	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
+		t.Fatalf("late re-upload = %d %s", w.Code, w.Body)
+	}
+	if n := len(we.public.Keys(we.postPrefix(id) + "img/")); n != 2 || we.postStatus(id) != 6 {
+		t.Fatalf("%d images, status %d; want 2 and 6", n, we.postStatus(id))
+	}
+}
+
+// A video post whose transcode fails ends failed (2 -> 3) with nothing stored or left on disk.
+func TestRule_VideoPostTranscodeFails(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
+	k := we.newKol()
+	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
+	id := post["id"].(string)
+	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d", w.Code)
+	}
+	os.Remove(filepath.Join(we.w.Dir, "originals", "p"+id)) // e.g. lost with the disk
+	we.public.Seed(we.postPrefix(id)+"video.mp4", []byte("partial"), we.now)
+	we.w.ProcessPost(context.Background(), we.parseUint(id))
+	if st := we.postStatus(id); st != 3 {
+		t.Fatalf("status %d, want 3", st)
+	}
+	if keys := we.public.Keys(we.postPrefix(id)); len(keys) != 0 {
+		t.Fatalf("objects of a failed post kept: %v", keys)
+	}
+	if left, _ := os.ReadDir(filepath.Join(we.w.Dir, "starts")); len(left) != 0 {
+		t.Fatalf("start counters left: %v", left)
+	}
+}
+
+// Concurrency rule 2: two posts racing for one folder end with exactly one.
+func TestRule_ConcurrentPostsOnOneFolder(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	f := e.kolFolder(k, "f")
+	var wg sync.WaitGroup
+	codes := make([]int, 8)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i], _ = e.do(call{method: "POST", path: "/api/v1/kol/posts", token: k.token,
+				body: map[string]any{"folder_id": f, "text": "t", "media_type": 0, "media_count": 0}})
+		}()
+	}
+	wg.Wait()
+	created := 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusCreated:
+			created++
+		case http.StatusConflict:
+		default:
+			t.Fatalf("codes %v", codes)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("codes %v, want exactly one 201", codes)
 	}
 }
 
@@ -431,7 +544,9 @@ func TestRule_DailyCleanupPosts(t *testing.T) {
 	we.public.Seed(we.postPrefix(liveID)+"img/0.webp", []byte("x"), old)
 	we.public.Seed(we.postPrefix(queuedID)+"video.mp4", []byte("x"), old)
 	we.public.Seed("posts/999000001-0123456789abcdef/img/0.webp", []byte("no row"), old)
-	we.public.Seed("posts/"+liveID+"-0000000000000000/img/0.webp", []byte("wrong dir"), old)
+	// Outside its live post's directory: a wrong POST_DIR_SIGN_KEY, so alerted and kept, never deleted.
+	wrongDir := "posts/" + liveID + "-0000000000000000/img/0.webp"
+	we.public.Seed(wrongDir, []byte("wrong dir"), old)
 	we.public.Seed("posts/junk", []byte("x"), old)
 	// Local leftovers of a video post that is no longer queued are removed; a queued one's are kept.
 	os.WriteFile(filepath.Join(we.w.Dir, "originals", "p999000002"), []byte("x"), 0o600)
@@ -448,7 +563,7 @@ func TestRule_DailyCleanupPosts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(we.w.Dir, "originals", "p"+queuedID)); err != nil {
 		t.Fatal("original of a queued post removed")
 	}
-	want := []string{we.postPrefix(liveID) + "img/0.webp", we.postPrefix(queuedID) + "video.mp4"}
+	want := []string{we.postPrefix(liveID) + "img/0.webp", we.postPrefix(queuedID) + "video.mp4", wrongDir}
 	if got := we.public.Keys("posts/"); strings.Join(got, " ") != strings.Join(sortedCopy(want), " ") {
 		t.Fatalf("post media after sweep: %v, want %v", got, sortedCopy(want))
 	}

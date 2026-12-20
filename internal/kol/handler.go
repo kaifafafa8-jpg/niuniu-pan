@@ -539,7 +539,7 @@ func (h *Handler) CreatePost(w http.ResponseWriter, r *http.Request) {
 		MediaType  *int   `json:"media_type"`
 		MediaCount *int   `json:"media_count"`
 	}
-	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+	if err := httpx.DecodePostJSON(w, r, &req); err != nil {
 		writeError(w, r, err)
 		return
 	}

@@ -353,7 +353,7 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 			return err
 		}
 		slog.Info("video rejected", "job", j.name(), "err", err.Error())
-		if _, terr := w.st.transition(ctx, j.table(), id, videoUploading, j.failed(), ""); terr != nil {
+		if _, terr := w.st.transition(ctx, j.table(), id, rowUploading, j.failed(), ""); terr != nil {
 			return terr
 		}
 		return err
@@ -361,10 +361,10 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 	if err := os.Rename(path, w.original(j)); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, j.table(), id, videoUploading, videoQueued, set, args...)
+	ok, err := w.st.transition(ctx, j.table(), id, rowUploading, rowQueued, set, args...)
 	if err != nil {
 		// The UPDATE may have committed before the connection failed: keep the file if it did.
-		if st, serr := w.st.statuses(ctx, j.table(), []uint64{id}); serr != nil || st[id] != videoQueued {
+		if st, serr := w.st.statuses(ctx, j.table(), []uint64{id}); serr != nil || st[id] != rowQueued {
 			os.Remove(w.original(j))
 		}
 		return err
@@ -405,15 +405,19 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, p
 	if err := w.putImage(ctx, dir, key); err != nil {
 		return err
 	}
-	status, err := w.st.completeImage(ctx, postID, func(count int) (int, error) {
-		return w.storedImages(ctx, prefix, count)
+	status, _, err := w.st.completeImage(ctx, postID, func(count int) (int, error) {
+		// The post's row lock is held meanwhile, blocking hide, delete and saves of it: keep it short.
+		lctx, cancel := context.WithTimeout(ctx, listTimeout)
+		defer cancel()
+		return w.storedImages(lctx, prefix, count)
 	}, w.Now().UTC().Truncate(time.Second))
 	if err != nil {
 		return err // the post stays uploading; the client retries this slot
 	}
 	switch status {
-	case postUploading, postPublished:
-		// Published: a re-upload of this slot raced the post's last image; the newer file stands.
+	case postUploading, postPublished, postHidden:
+		// Published or hidden: a re-upload of this slot raced the post's last image. The newer file
+		// stands; deleting it would delete the slot's only image (hiding must stay undoable).
 		return nil
 	case 0:
 		err = errNotFound
@@ -425,6 +429,9 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, p
 	}
 	return err
 }
+
+// listTimeout bounds the COS listing done under a post's row lock.
+const listTimeout = 10 * time.Second
 
 // storedImages counts the images 0..count-1 of a post that are in the bucket. COS is the fact: the image
 // files themselves say which slots are done.

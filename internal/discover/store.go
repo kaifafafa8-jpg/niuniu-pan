@@ -8,13 +8,12 @@ import (
 	"time"
 )
 
-// Post statuses (contract table posts); 4 is reserved for alpha 2.0's manual review.
+// Post statuses this API sets or filters on (contract table posts: 2 processing and 3 failed are the
+// transcoder's; 4 is reserved for alpha 2.0's manual review).
 const (
-	StatusUploading  = 1
-	StatusProcessing = 2
-	StatusFailed     = 3
-	StatusPublished  = 5
-	StatusHidden     = 6
+	StatusUploading = 1
+	StatusPublished = 5
+	StatusHidden    = 6
 )
 
 var ErrNotFound = errors.New("not found")

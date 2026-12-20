@@ -23,6 +23,13 @@ const (
 	postProcessing = 2
 	postFailed     = 3
 	postPublished  = 5
+	postHidden     = 6
+)
+
+// rowUploading and rowQueued are the statuses both tables share, for code that handles either (a job).
+const (
+	rowUploading = 1
+	rowQueued    = 2
 )
 
 // store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos, posts and kols
@@ -210,30 +217,35 @@ func parseID(s string) (uint64, bool) {
 
 // completeImage decides, under the post's row lock, whether the image just stored was the last one: it
 // counts the stored images with stored(media_count) and publishes the post (1 -> 5) when all are there.
-// The lock serialises images finishing together, so the post is published exactly once (rule
-// TestRule_PostComplete). It returns the status it found, 0 when the post is gone.
-func (s *store) completeImage(ctx context.Context, id uint64, stored func(mediaCount int) (int, error), now time.Time) (int, error) {
+// The lock serialises images finishing together, so exactly one of them publishes (rule
+// TestRule_PostComplete); the UPDATE is conditional as well (concurrency rule 1). It returns the status
+// it found (0 when the post is gone) and whether this call published.
+func (s *store) completeImage(ctx context.Context, id uint64, stored func(mediaCount int) (int, error), now time.Time) (int, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	var status, count int
 	err = tx.QueryRowContext(ctx, `SELECT status, media_count FROM posts WHERE id = ? FOR UPDATE`, id).Scan(&status, &count)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil || status != postUploading {
-		return status, err
+		return status, false, err
 	}
 	n, err := stored(count)
+	if err != nil || n != count {
+		return status, false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE posts SET status = ?, published_at = ? WHERE id = ? AND status = ?`,
+		postPublished, now, id, postUploading)
 	if err != nil {
-		return status, err
+		return status, false, err
 	}
-	if n == count {
-		if _, err := tx.ExecContext(ctx, `UPDATE posts SET status = ?, published_at = ? WHERE id = ?`, postPublished, now, id); err != nil {
-			return status, err
-		}
+	published, err := res.RowsAffected()
+	if err != nil {
+		return status, false, err
 	}
-	return status, tx.Commit()
+	return status, published == 1, tx.Commit()
 }

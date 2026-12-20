@@ -116,7 +116,7 @@ func parseJob(name string) (job, bool) {
 	return job{post: post, id: id}, ok
 }
 
-// Statuses of a job's row: both tables use 1 uploading and 2 queued; they differ in done and failed.
+// Statuses of a job's row: both tables use rowUploading and rowQueued; they differ in done and failed.
 func (j job) table() string {
 	if j.post {
 		return "posts"
@@ -416,7 +416,7 @@ feed:
 
 // fail marks the job failed if it is still queued, then removes whatever it stored.
 func (w *Worker) fail(ctx context.Context, j job) {
-	if _, err := w.st.transition(ctx, j.table(), j.id, videoQueued, j.failed(), ""); err != nil {
+	if _, err := w.st.transition(ctx, j.table(), j.id, rowQueued, j.failed(), ""); err != nil {
 		slog.Error("mark failed", "job", j.name(), "err", err.Error())
 		return // stays queued; the next start retries and counts against maxStarts
 	}
