@@ -20,23 +20,38 @@ func TestRule_RequestBodyLimits(t *testing.T) {
 			t.Fatalf("%s %s: %v, want field body", c.method, c.path, out)
 		}
 	}
-	// 4KB on the user API and the KOL API alike; the largest valid profile edit, every character
-	// \u-escaped (about 3.2KB), fits.
-	pad := strings.Repeat("A", 4200)
-	overLimit(call{method: "POST", path: "/api/v1/sessions", body: map[string]string{"recovery_code": pad}})
-	overLimit(call{method: "POST", path: "/api/v1/kol/folders", token: k.token, body: map[string]string{"name": pad}})
-	esc := func(s string, n int) string { return strings.Repeat(s, n) }
-	e.kolDo(k, "PATCH", "/me", json.RawMessage(`{"name":"`+esc(`\u4e2d`, 32)+`","bio":"`+esc(`\u4e2d`, 500)+`"}`), http.StatusOK)
+	// 4KB on every route but POST /kol/posts, user API and KOL API alike.
+	u := e.createUser()
+	f := e.kolFolder(k, "f")
+	v, _ := e.kolVideo(k, f, 1)
+	p, _ := e.kolPost(k, e.kolFolder(k, "p"), "t", 0, 0)
+	pad := map[string]string{"name": strings.Repeat("A", 4200)}
+	for _, c := range []call{
+		{method: "POST", path: "/api/v1/sessions"},
+		{method: "POST", path: "/api/v1/saves", token: u.token},
+		{method: "POST", path: "/api/v1/kol/login"},
+		{method: "PATCH", path: "/api/v1/kol/me", token: k.token},
+		{method: "POST", path: "/api/v1/kol/folders", token: k.token},
+		{method: "PATCH", path: "/api/v1/kol/folders/" + f, token: k.token},
+		{method: "POST", path: "/api/v1/kol/folders/" + f + "/videos", token: k.token},
+		{method: "PATCH", path: "/api/v1/kol/videos/" + v, token: k.token},
+		{method: "PUT", path: "/api/v1/kol/posts/" + p["id"].(string) + "/hidden", token: k.token},
+	} {
+		c.body = pad
+		overLimit(c)
+	}
+	// The largest valid profile edit, every character \u-escaped (about 3.2KB), fits.
+	e.kolDo(k, "PATCH", "/me", json.RawMessage(`{"name":"`+strings.Repeat(`\u4e2d`, 32)+`","bio":"`+strings.Repeat(`\u4e2d`, 500)+`"}`), http.StatusOK)
 
 	newPost := func(folderID, escapedText string) call {
 		return call{method: "POST", path: "/api/v1/kol/posts", token: k.token, body: json.RawMessage(
 			`{"folder_id":"` + folderID + `","text":"` + escapedText + `","media_type":0,"media_count":0}`)}
 	}
-	st, out := e.do(newPost(e.kolFolder(k, "big"), esc(`\ud83d\ude00`, 2000))) // 24000 bytes of text
-	if st != http.StatusCreated || out["post"].(map[string]any)["text"] != esc("😀", 2000) {
+	st, out := e.do(newPost(e.kolFolder(k, "big"), strings.Repeat(`\ud83d\ude00`, 2000))) // 24000 bytes of text
+	if st != http.StatusCreated || out["post"].(map[string]any)["text"] != strings.Repeat("😀", 2000) {
 		t.Fatalf("2000 escaped characters = %d %v", st, out)
 	}
-	overLimit(newPost(e.kolFolder(k, "too big"), esc("a", 32<<10)))
+	overLimit(newPost(e.kolFolder(k, "too big"), strings.Repeat("a", 32<<10)))
 }
 
 // Bad KOL tokens spend the IP's 401 budget shared with the user API. Successful logins spend neither that

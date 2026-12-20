@@ -280,14 +280,15 @@ func TestAC12_MembershipComesFromExpiryAndServerTime(t *testing.T) {
 // registration is a line of main.go that registers a route; routeLine parses one into method, host
 // variable and path pattern.
 var (
-	registration = regexp.MustCompile(`(?m)^\s*mux\.Handle(?:Func)?\(`)
-	routeLine    = regexp.MustCompile(`(?m)^\s*mux\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
+	registration = regexp.MustCompile(`\.Handle(?:Func)?\(`)
+	routeLine    = regexp.MustCompile(`(?m)^\s*\w+\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
 	pathParam    = regexp.MustCompile(`\{\w+\}`)
 )
 
 // AC26 for every route at once: the cases come from the registrations in main.go, so a route added later
-// is covered without touching this test. The price is coupling to how main.go registers routes: if that
-// changes, the count check below fails loudly and this parser must follow; it never skips a route quietly. Every route of domain2 and kol.domain2 except /hls/ answers
+// is covered without touching this test. The price is coupling to how main.go registers routes: a
+// .Handle/.HandleFunc call this parser cannot read fails the count check below. A route registered some
+// other way (outside main.go, or through a helper) is not seen at all. Every route of domain2 and kol.domain2 except /hls/ answers
 // FORBIDDEN_ORIGIN to any other origin, before the (bogus) token is looked at, and not to its own origin.
 func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 	src, err := os.ReadFile("main.go")

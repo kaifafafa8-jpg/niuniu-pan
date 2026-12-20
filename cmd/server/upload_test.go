@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ func TestRule_UploadCreationWithDataRefused(t *testing.T) {
 	}, png), http.StatusBadRequest, "INVALID_ARGUMENT")
 }
 
-// v1.2-5: a new upload for the same target replaces the unfinished one, which then answers 404.
+// v1.2-5: a new upload for the same target replaces the unfinished one at once: the old one answers 404
+// to a query and to a chunk that would not finish it, while the new one is still under way.
 func TestRule_NewUploadReplacesOld(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
@@ -39,10 +41,17 @@ func TestRule_NewUploadReplacesOld(t *testing.T) {
 	if w := we.patch(old, 0, png[:10]); w.Code != http.StatusNoContent {
 		t.Fatalf("old upload = %d %s", w.Code, w.Body)
 	}
-	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
+	c := we.create(tokens[0], len(png))
+	if c.Code != http.StatusCreated {
+		t.Fatalf("new upload = %d %s", c.Code, c.Body)
+	}
+	if h := we.tus("HEAD", mustPath(t, old), nil, nil); h.Code != http.StatusNotFound {
+		t.Fatalf("HEAD old upload = %d, want 404", h.Code)
+	}
+	expectTusErr(t, we.patch(old, 10, png[10:20]), http.StatusNotFound, "NOT_FOUND")
+	if w := we.patch(c.Header().Get("Location"), 0, png); w.Code != http.StatusNoContent {
 		t.Fatalf("new upload = %d %s", w.Code, w.Body)
 	}
-	expectTusErr(t, we.patch(old, 10, png[10:]), http.StatusNotFound, "NOT_FOUND")
 	if st := we.postStatus(post["id"].(string)); st != 5 {
 		t.Fatalf("post status %d, want 5", st)
 	}
@@ -57,16 +66,28 @@ func TestRule_ImagesCountedUnderPostLock(t *testing.T) {
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 2)
 	id := post["id"].(string)
 	loc := we.create(tokens[1], len(png)).Header().Get("Location")
-	tx, err := testDB.Begin() // image 0 finishing: holds the lock, stores its file, commits
+	// Image 0 finishing: holds the post row (FOR SHARE is enough to block FOR UPDATE, and also catches a
+	// FOR SHARE in its place), stores its file, commits.
+	tx, err := testDB.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`SELECT id FROM posts WHERE id = ? FOR UPDATE`, id); err != nil {
+	var locked uint64
+	if err := tx.QueryRow(`SELECT id FROM posts WHERE id = ? FOR SHARE`, id).Scan(&locked); err != nil {
 		t.Fatal(err)
 	}
+	stored := make(chan struct{})
+	var once sync.Once
+	we.public.OnPut = func(string) { once.Do(func() { close(stored) }) }
 	done := make(chan int, 1)
 	go func() { done <- we.patch(loc, 0, png).Code }()
+	// Image 1 is converted and stored before the lock is taken; only the wait after that is the lock's.
+	select {
+	case <-stored:
+	case code := <-done:
+		t.Fatalf("image 1 = %d before it was stored", code)
+	}
 	select {
 	case code := <-done:
 		t.Fatalf("image 1 finished with %d while the post was locked", code)
@@ -99,7 +120,7 @@ func TestRule_ImagesResizedAndStripped(t *testing.T) {
 	prefix := we.postPrefix(post["id"].(string))
 	stored := func(n int) []byte { return we.public.Get(media.PostImageObject(prefix, n)) }
 	if w, h := imageSize(t, stored(0)); w != 2048 || h < 682 || h > 683 {
-		t.Fatalf("3000x1000 stored as %dx%d, want 2048x683", w, h)
+		t.Fatalf("3000x1000 stored as %dx%d, want 2048 wide", w, h)
 	}
 	if bytes.Contains(stored(1), []byte("GPS-SECRET")) {
 		t.Fatal("stored image keeps the source's EXIF")
@@ -115,7 +136,7 @@ func TestRule_ImagesResizedAndStripped(t *testing.T) {
 	url := we.kolDo(k, "GET", "/me", nil, http.StatusOK)["avatar_url"].(string)
 	img := we.public.Get(strings.TrimPrefix(url, "https://"+staticHost+"/"))
 	if w, h := imageSize(t, img); w != 512 || h < 307 || h > 308 {
-		t.Fatalf("1000x600 avatar stored as %dx%d, want 512x307", w, h)
+		t.Fatalf("1000x600 avatar stored as %dx%d, want 512 wide", w, h)
 	}
 	if bytes.Contains(img, []byte("GPS-SECRET")) {
 		t.Fatal("stored avatar keeps the source's EXIF")
@@ -123,7 +144,7 @@ func TestRule_ImagesResizedAndStripped(t *testing.T) {
 }
 
 // Images over 50 megapixels (422) and formats outside jpg/png/webp/heic (415) are refused, failing the post;
-// one just under 50 megapixels goes through.
+// one of exactly 50 megapixels goes through.
 func TestRule_ImageLimits(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
@@ -132,9 +153,9 @@ func TestRule_ImageLimits(t *testing.T) {
 		img    []byte
 		status int
 	}{
-		{"huge.png", makeImage(t, "huge.png", 7072, 7071), http.StatusUnprocessableEntity}, // 50,006,112 px
+		{"huge.png", makeImage(t, "huge.png", 10000, 5001), http.StatusUnprocessableEntity},
 		{"tiny.tif", makeImage(t, "tiny.tif", 16, 16), http.StatusUnsupportedMediaType},
-		{"big.png", makeImage(t, "big.png", 7071, 7071), http.StatusNoContent}, // 49,999,041 px
+		{"limit.png", makeImage(t, "limit.png", 10000, 5000), http.StatusNoContent}, // exactly 50 million
 	} {
 		post, tokens := we.kolPost(k, we.kolFolder(k, c.name), "", 1, 1)
 		w, want := we.upload(tokens[0], c.img), 3
