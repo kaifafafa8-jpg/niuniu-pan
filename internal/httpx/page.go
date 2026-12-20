@@ -14,7 +14,7 @@ type Page struct {
 	Limit  int
 }
 
-// ParsePage reads ?cursor=&limit=. limit defaults to 20 and is capped at 50; below 1 or not a number is
+// ParsePage reads ?cursor=&limit=. limit defaults to 20 and is capped at 100; below 1 or not a number is
 // INVALID_ARGUMENT. want is the number of fields a cursor of this list carries.
 func ParsePage(r *http.Request, want int) (Page, error) {
 	p := Page{Limit: 20}
@@ -24,7 +24,7 @@ func ParsePage(r *http.Request, want int) (Page, error) {
 		if err != nil && !errors.Is(err, strconv.ErrRange) || n < 1 {
 			return p, InvalidArgument("limit")
 		}
-		p.Limit = int(min(n, 50)) // an overflowing number is still "over 50"
+		p.Limit = int(min(n, 100)) // an overflowing number is still "over 100"
 	}
 	if s := q.Get("cursor"); s != "" {
 		b, err := base64.RawURLEncoding.DecodeString(s)

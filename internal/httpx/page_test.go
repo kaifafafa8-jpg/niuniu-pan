@@ -11,7 +11,7 @@ func TestParsePage(t *testing.T) {
 		return ParsePage(httptest.NewRequest("GET", "/x?"+query, nil), want)
 	}
 	for query, limit := range map[string]int{
-		"": 20, "limit=1": 1, "limit=50": 50, "limit=51": 50, "limit=99999999999999999999999": 50,
+		"": 20, "limit=1": 1, "limit=100": 100, "limit=101": 100, "limit=99999999999999999999999": 100,
 	} {
 		if p, err := parse(query, 1); err != nil || p.Limit != limit || p.Cursor != nil {
 			t.Errorf("%q: %+v %v, want limit %d", query, p, err, limit)
