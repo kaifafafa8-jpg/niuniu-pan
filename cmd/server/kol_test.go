@@ -399,7 +399,9 @@ func (e *env) waitNoObjects(prefix string) {
 func TestRule_FolderLockedFirst(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
-	race := func(folderID string, c call, competitor func(tx *sql.Tx)) (int, map[string]any) {
+	// race holds the folder row with lock, checks that c waits for it, runs competitor (if any) in the same
+	// transaction, commits and returns c's response.
+	race := func(folderID, lock string, c call, competitor func(tx *sql.Tx)) (int, map[string]any) {
 		t.Helper()
 		tx, err := testDB.Begin()
 		if err != nil {
@@ -407,7 +409,7 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 		}
 		defer tx.Rollback()
 		var id uint64
-		if err := tx.QueryRow(`SELECT id FROM folders WHERE id = ? FOR UPDATE`, folderID).Scan(&id); err != nil {
+		if err := tx.QueryRow(`SELECT id FROM folders WHERE id = ? `+lock, folderID).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		done := make(chan *httptest.ResponseRecorder, 1)
@@ -417,7 +419,9 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 			t.Fatalf("%s %s finished with %d while the folder was locked", c.method, c.path, w.Code)
 		case <-time.After(300 * time.Millisecond):
 		}
-		competitor(tx)
+		if competitor != nil {
+			competitor(tx)
+		}
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
@@ -441,10 +445,32 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 		return n
 	}
 
+	newVideo := func(f string) call {
+		return call{method: "POST", path: "/api/v1/kol/folders/" + f + "/videos", token: k.token,
+			body: map[string]any{"title": "t", "size_bytes": 1}}
+	}
+	newPost := func(f string) call {
+		return call{method: "POST", path: "/api/v1/kol/posts", token: k.token,
+			body: map[string]any{"folder_id": f, "text": "t", "media_type": 0, "media_count": 0}}
+	}
+	delFolder := func(f string) call {
+		return call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token}
+	}
+
+	// FOR UPDATE, not FOR SHARE: all three wait for a save, which holds the folder FOR SHARE.
+	for _, c := range []struct {
+		call func(string) call
+		want int
+	}{{newVideo, http.StatusCreated}, {newPost, http.StatusCreated}, {delFolder, http.StatusNoContent}} {
+		f := e.kolFolder(k, "share")
+		if st, out := race(f, "FOR SHARE", c.call(f), nil); st != c.want {
+			t.Fatalf("%s %s = %d %v, want %d", c.call(f).method, c.call(f).path, st, out, c.want)
+		}
+	}
+
 	// A video created while its folder is being deleted: the folder is gone once the request may look.
 	f := e.kolFolder(k, "video")
-	st, out := race(f, call{method: "POST", path: "/api/v1/kol/folders/" + f + "/videos", token: k.token,
-		body: map[string]any{"title": "t", "size_bytes": 1}}, deleteFolder(f))
+	st, out := race(f, "FOR UPDATE", newVideo(f), deleteFolder(f))
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	if n := count(`SELECT COUNT(*) FROM videos WHERE folder_id = ?`, f); n != 0 {
 		t.Fatalf("%d videos in a deleted folder", n)
@@ -452,8 +478,7 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 
 	// A post created while its folder is being deleted: the same.
 	f = e.kolFolder(k, "post")
-	st, out = race(f, call{method: "POST", path: "/api/v1/kol/posts", token: k.token,
-		body: map[string]any{"folder_id": f, "text": "t", "media_type": 0, "media_count": 0}}, deleteFolder(f))
+	st, out = race(f, "FOR UPDATE", newPost(f), deleteFolder(f))
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	if n := count(`SELECT COUNT(*) FROM posts WHERE folder_id = ?`, f); n != 0 {
 		t.Fatalf("%d posts on a deleted folder", n)
@@ -461,7 +486,7 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 
 	// A folder deleted while a post is being created on it: the delete sees the post (D1).
 	f = e.kolFolder(k, "delete")
-	st, out = race(f, call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token}, func(tx *sql.Tx) {
+	st, out = race(f, "FOR UPDATE", delFolder(f), func(tx *sql.Tx) {
 		if _, err := tx.Exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
 			VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, e.now); err != nil {
 			t.Fatal(err)

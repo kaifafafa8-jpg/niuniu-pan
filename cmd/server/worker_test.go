@@ -390,9 +390,12 @@ func TestRule_ConditionalUpdate(t *testing.T) {
 		var once sync.Once
 		deleted := new(bool)
 		b.OnPut = func(string) {
-			once.Do(func() {
-				we.exec(`DELETE FROM `+table+` WHERE id = ?`, id)
-				*deleted = true
+			once.Do(func() { // on an uploader goroutine: no t.Fatal here
+				_, err := testDB.Exec(`DELETE FROM `+table+` WHERE id = ?`, id)
+				*deleted = err == nil
+				if err != nil {
+					t.Error(err)
+				}
 			})
 		}
 		return deleted

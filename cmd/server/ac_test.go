@@ -277,14 +277,17 @@ func TestAC12_MembershipComesFromExpiryAndServerTime(t *testing.T) {
 	check(false, 0)
 }
 
-// routeLine is one route registration in main.go: method, host variable and path pattern.
+// registration is a line of main.go that registers a route; routeLine parses one into method, host
+// variable and path pattern.
 var (
-	routeLine = regexp.MustCompile(`mux\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
-	pathParam = regexp.MustCompile(`\{\w+\}`)
+	registration = regexp.MustCompile(`(?m)^\s*mux\.Handle(?:Func)?\(`)
+	routeLine    = regexp.MustCompile(`(?m)^\s*mux\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
+	pathParam    = regexp.MustCompile(`\{\w+\}`)
 )
 
 // AC26 for every route at once: the cases come from the registrations in main.go, so a route added later
-// is covered without touching this test. Every route of domain2 and kol.domain2 except /hls/ answers
+// is covered without touching this test. The price is coupling to how main.go registers routes: if that
+// changes, the count check below fails loudly and this parser must follow; it never skips a route quietly. Every route of domain2 and kol.domain2 except /hls/ answers
 // FORBIDDEN_ORIGIN to any other origin, before the (bogus) token is looked at, and not to its own origin.
 func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 	src, err := os.ReadFile("main.go")
@@ -293,7 +296,7 @@ func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 	}
 	routes := routeLine.FindAllStringSubmatch(string(src), -1)
 	// All registrations but the catch-all "/" must have been parsed, or a route would go untested.
-	if n := strings.Count(string(src), "mux.Handle") - 1; n < 1 || len(routes) != n {
+	if n := len(registration.FindAllIndex(src, -1)) - 1; n < 1 || len(routes) != n {
 		t.Fatalf("parsed %d routes of %d registrations in main.go", len(routes), n)
 	}
 	e := newEnv(t)
@@ -303,11 +306,12 @@ func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 		switch {
 		case host == "":
 			t.Fatalf("route %q on unknown host variable %s", r[0], r[2])
-		case host == discoverHost || strings.HasPrefix(path, "/api/v1/hls/"):
+		case host == discoverHost || host == driveHost && strings.HasPrefix(path, "/api/v1/hls/"):
 			continue // no Origin check on the discover domain (same origin as its page) nor on /hls/ (rule 13)
 		}
 		own := "https://" + host
-		for _, origin := range []string{"https://" + discoverHost, "https://" + driveHost, "https://" + kolHost, "http://" + host, "null"} {
+		for _, origin := range []string{"https://" + discoverHost, "https://" + driveHost, "https://" + kolHost,
+			"http://" + host, own + ".evil.test", "null"} {
 			if origin == own {
 				continue
 			}

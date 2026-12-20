@@ -306,10 +306,16 @@ func TestRule_HLSSignature(t *testing.T) {
 	}
 	// Correctly signed for a uid that does not exist: SIGNATURE_INVALID as well, not NOT_FOUND (contract).
 	ghost, sid, exp := "999999999", mustQuery(t, m3u8URL, "sid"), mustQuery(t, m3u8URL, "exp")
+	m3u8Key, keyKey := sign.Key(testSignMaster, "m3u8"), sign.Key(testSignMaster, "key")
+	// Signed the server's way, or the two checks below would pass on a bad signature alone.
+	if uid := mustQuery(t, m3u8URL, "uid"); sign.Sign(m3u8Key, v, "preview", uid, sid, exp) != mustQuery(t, m3u8URL, "sig") ||
+		sign.Sign(keyKey, v, uid, sid, exp) != mustQuery(t, keyURL, "sig") {
+		t.Fatal("the test signs HLS URLs differently from the server")
+	}
 	q := url.Values{"mode": {"preview"}, "uid": {ghost}, "sid": {sid}, "exp": {exp},
-		"sig": {sign.Sign(sign.Key(testSignMaster, "m3u8"), v, "preview", ghost, sid, exp)}}
+		"sig": {sign.Sign(m3u8Key, v, "preview", ghost, sid, exp)}}
 	expectHLSErr(t, e.fetch("https://"+driveHost+"/api/v1/hls/"+v+".m3u8?"+q.Encode()), http.StatusForbidden, "SIGNATURE_INVALID")
-	q = url.Values{"uid": {ghost}, "sid": {sid}, "exp": {exp}, "sig": {sign.Sign(sign.Key(testSignMaster, "key"), v, ghost, sid, exp)}}
+	q = url.Values{"uid": {ghost}, "sid": {sid}, "exp": {exp}, "sig": {sign.Sign(keyKey, v, ghost, sid, exp)}}
 	expectHLSErr(t, e.fetch("https://"+driveHost+"/api/v1/hls/"+v+".key?"+q.Encode()), http.StatusForbidden, "SIGNATURE_INVALID")
 
 	for _, p := range []string{"/api/v1/hls/" + v, "/api/v1/hls/" + v + ".ts", "/api/v1/hls/" + v + ".m3u8x"} {
