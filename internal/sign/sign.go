@@ -6,6 +6,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"strconv"
 	"strings"
 )
 
@@ -32,3 +34,11 @@ func Verify(key []byte, sig string, fields ...string) bool {
 
 // Equal compares two secrets-derived strings in constant time.
 func Equal(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
+
+// PostDir is the public directory name of a post: the first 16 hex digits of HMAC-SHA256(post-dir key,
+// post id). Without the key, ids cannot be turned into URLs of posts still processing or hidden.
+func PostDir(key []byte, postID uint64) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(strconv.FormatUint(postID, 10)))
+	return hex.EncodeToString(m.Sum(nil))[:16]
+}

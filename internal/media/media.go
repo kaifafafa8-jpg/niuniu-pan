@@ -27,6 +27,40 @@ func AvatarObject(kolID uint64, avatarKey string) string {
 	return "kols/" + strconv.FormatUint(kolID, 10) + "/" + avatarKey + ".webp"
 }
 
+// Post media types (posts.media_type).
+const (
+	PostText   = 0
+	PostImages = 1
+	PostVideo  = 2
+)
+
+// PostPrefix holds every public object of one post; dir is sign.PostDir of the post id.
+func PostPrefix(postID uint64, dir string) string {
+	return "posts/" + strconv.FormatUint(postID, 10) + "-" + dir + "/"
+}
+
+// PostImageObject is image n (0-based, the upload slot) of a post.
+func PostImageObject(prefix string, n int) string { return prefix + "img/" + strconv.Itoa(n) + ".webp" }
+
+// PostVideoObject is the faststart mp4 of a video post.
+func PostVideoObject(prefix string) string { return prefix + "video.mp4" }
+
+// PostURLs derives the public URLs of a post's media; images is empty, never nil, when there are none.
+func PostURLs(staticHost, prefix string, mediaType, count int) (images []string, video *string) {
+	images = []string{}
+	base := "https://" + staticHost + "/"
+	switch mediaType {
+	case PostImages:
+		for n := range count {
+			images = append(images, base+PostImageObject(prefix, n))
+		}
+	case PostVideo:
+		v := base + PostVideoObject(prefix)
+		video = &v
+	}
+	return images, video
+}
+
 // VideoPrefix holds every object of one paid video.
 func VideoPrefix(videoID uint64) string { return "videos/" + strconv.FormatUint(videoID, 10) + "/" }
 

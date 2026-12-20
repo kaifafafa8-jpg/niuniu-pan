@@ -159,35 +159,47 @@ func slotKey(c sign.UploadClaims) string {
 	return c.Kind + "|" + c.TargetID + "|" + strconv.Itoa(c.Slot)
 }
 
-// target checks that what the token names still exists and is waiting for a file.
-func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, error) {
+// target checks that what the token names still exists and is waiting for a file. For a post it also
+// returns the post, and the slot must be one of its media files.
+func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, postInfo, error) {
 	id, ok := parseID(c.TargetID)
-	if !ok || c.Slot != 0 {
-		return 0, errNotFound
+	if !ok || c.Slot != 0 && c.Kind != sign.KindPost {
+		return 0, postInfo{}, errNotFound
 	}
 	switch c.Kind {
 	case sign.KindVideo:
 		st, err := w.st.videoStatus(ctx, id)
 		switch {
 		case err != nil:
-			return 0, err
+			return 0, postInfo{}, err
 		case st == 0:
-			return 0, errNotFound
+			return 0, postInfo{}, errNotFound
 		case st != videoUploading:
-			return 0, errState
+			return 0, postInfo{}, errState
 		}
 	case sign.KindAvatar:
 		exists, _, err := w.st.avatarKey(ctx, id)
 		if err != nil {
-			return 0, err
+			return 0, postInfo{}, err
 		}
 		if !exists {
-			return 0, errNotFound
+			return 0, postInfo{}, errNotFound
 		}
+	case sign.KindPost:
+		p, err := w.st.post(ctx, id)
+		switch {
+		case err != nil:
+			return 0, p, err
+		case p.status == 0 || p.mediaType == media.PostText || c.Slot < 0 || c.Slot >= p.mediaCount:
+			return 0, p, errNotFound
+		case p.status != postUploading:
+			return 0, p, errState
+		}
+		return id, p, nil
 	default:
-		return 0, errNotFound // posts arrive with M5
+		return 0, postInfo{}, errNotFound
 	}
-	return id, nil
+	return id, postInfo{}, nil
 }
 
 // preCreate validates the token and the target, then makes the new upload the only one of its slot: under
@@ -207,7 +219,7 @@ func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInf
 	}
 	key := slotKey(c)
 	defer w.lockSlot(key)()
-	if _, err := w.target(hook.Context, c); err != nil {
+	if _, _, err := w.target(hook.Context, c); err != nil {
 		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
 	}
 	b := make([]byte, 16)
@@ -287,7 +299,7 @@ func (w *Worker) loadCurrent() error {
 }
 
 // preFinish runs when the last byte arrived, before the client gets its response. Whatever happens, the
-// tus copy is gone afterwards: moved to originals/ for a video, or deleted.
+// tus copy is gone afterwards: moved to originals/ for a video (folder video or video post), or deleted.
 //
 // It runs without the request's cancellation (a client that disconnects after the last byte must not
 // turn a good upload into a failed video) and under the slot's lock, which serialises it against a new
@@ -307,22 +319,28 @@ func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 		return tusd.HTTPResponse{}, errNotFound // replaced by a newer upload of the same slot
 	}
 	defer w.dropCurrent(key, hook.Upload.ID)
-	id, err := w.target(ctx, c)
+	id, p, err := w.target(ctx, c)
 	if err == nil {
-		if c.Kind == sign.KindVideo {
-			err = w.finishVideo(ctx, id, path, hook.Upload.Size)
-		} else {
+		switch {
+		case c.Kind == sign.KindVideo:
+			err = w.finishVideo(ctx, job{id: id}, path, `, size_bytes = ?`, hook.Upload.Size)
+		case c.Kind == sign.KindAvatar:
 			err = w.finishAvatar(ctx, id, path)
+		case p.mediaType == media.PostVideo:
+			err = w.finishVideo(ctx, job{post: true, id: id}, path, "")
+		default:
+			err = w.finishPostImage(ctx, id, c.Slot, path)
 		}
 	}
 	return tusd.HTTPResponse{}, tusErr(err)
 }
 
-// finishVideo checks the format (415/422, which fail the video: the KOL deletes it and uploads again),
-// then moves the file to originals/ and queues it with a conditional 1 -> 2. The caller holds the slot's
-// lock and has just seen status 1. A probe that could not run (timeout, tool missing) is INTERNAL and
-// leaves the video uploading.
-func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size int64) error {
+// finishVideo checks the format (415/422, which fail the video or post: the KOL deletes it and uploads
+// again), then moves the file to originals/ and queues the job with a conditional 1 -> 2, which also
+// applies set. The caller holds the slot's lock and has just seen status 1. A probe that could not run
+// (timeout, tool missing) is INTERNAL and leaves the row uploading.
+func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args ...any) error {
+	id := j.id
 	if err := w.box.giveFile(path); err != nil {
 		return err
 	}
@@ -334,64 +352,151 @@ func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size i
 		if !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) {
 			return err
 		}
-		slog.Info("video rejected", "video_id", id, "err", err.Error())
-		if _, terr := w.st.transition(ctx, id, videoUploading, videoFailed, ""); terr != nil {
+		slog.Info("video rejected", "job", j.name(), "err", err.Error())
+		if _, terr := w.st.transition(ctx, j.table(), id, rowUploading, j.failed(), ""); terr != nil {
 			return terr
 		}
 		return err
 	}
-	if err := os.Rename(path, w.original(id)); err != nil {
+	if err := os.Rename(path, w.original(j)); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, id, videoUploading, videoQueued, `, size_bytes = ?`, size)
+	ok, err := w.st.transition(ctx, j.table(), id, rowUploading, rowQueued, set, args...)
 	if err != nil {
 		// The UPDATE may have committed before the connection failed: keep the file if it did.
-		if st, serr := w.st.videoStatus(ctx, id); serr != nil || st != videoQueued {
-			os.Remove(w.original(id))
+		if st, serr := w.st.statuses(ctx, j.table(), []uint64{id}); serr != nil || st[id] != rowQueued {
+			os.Remove(w.original(j))
 		}
 		return err
 	}
 	if !ok {
-		os.Remove(w.original(id)) // deleted since target() checked
+		os.Remove(w.original(j)) // deleted since target() checked
 		return errNotFound
 	}
 	w.Kick()
 	return nil
 }
 
-// finishAvatar converts synchronously; on failure the avatar stays as it was. The old file is removed
-// after the switch (data rule 4); if that fails, the orphan sweep removes it.
-func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) error {
-	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "avatar-")
+// finishPostImage converts one image of a post to webp synchronously and stores it as image slot, then
+// publishes the post if this was the last missing image. A rejected image (415/422) fails the post at
+// once (1 -> 3) and removes its stored images. If the post was deleted or failed meanwhile, the image
+// just stored is removed again (concurrency rule 1).
+func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, path string) error {
+	dir, err := w.convertImage(ctx, path, postImageSide)
+	if dir != "" {
+		defer w.box.removeTree(dir)
+	}
+	if errors.Is(err, errMediaType) || errors.Is(err, errMediaInvalid) {
+		slog.Info("post image rejected", "post_id", postID, "slot", slot, "err", err.Error())
+		ok, terr := w.st.transition(ctx, "posts", postID, postUploading, postFailed, "")
+		if terr != nil {
+			return terr
+		}
+		if ok {
+			w.removeObjects(job{post: true, id: postID})
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
-	defer w.box.removeTree(dir)
-	if err := w.box.giveFile(path); err != nil {
+	prefix := w.postPrefix(postID)
+	key := media.PostImageObject(prefix, slot)
+	if err := w.putImage(ctx, dir, key); err != nil {
 		return err
+	}
+	status, _, err := w.st.completeImage(ctx, postID, func(count int) (int, error) {
+		// The post's row lock is held meanwhile, blocking hide, delete and saves of it: keep it short.
+		lctx, cancel := context.WithTimeout(ctx, listTimeout)
+		defer cancel()
+		return w.storedImages(lctx, prefix, count)
+	}, w.Now().UTC().Truncate(time.Second))
+	if err != nil {
+		return err // the post stays uploading; the client retries this slot
+	}
+	switch status {
+	case postUploading, postPublished, postHidden:
+		// Published or hidden: a re-upload of this slot raced the post's last image. The newer file
+		// stands; deleting it would delete the slot's only image (hiding must stay undoable).
+		return nil
+	case 0:
+		err = errNotFound
+	default:
+		err = errState
+	}
+	if derr := w.Public.Delete(ctx, []string{key}); derr != nil {
+		slog.Error("remove image of a gone post (the daily sweep retries)", "post_id", postID, "err", derr.Error())
+	}
+	return err
+}
+
+// listTimeout bounds the COS listing done under a post's row lock.
+const listTimeout = 10 * time.Second
+
+// storedImages counts the images 0..count-1 of a post that are in the bucket. COS is the fact: the image
+// files themselves say which slots are done.
+func (w *Worker) storedImages(ctx context.Context, prefix string, count int) (int, error) {
+	want := map[string]bool{}
+	for n := range count {
+		want[media.PostImageObject(prefix, n)] = true
+	}
+	n := 0
+	err := w.Public.List(ctx, prefix+"img/", func(o media.Object) error {
+		if want[o.Key] {
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// convertImage checks an uploaded image and converts it to out.webp (at most side pixels per side) in a
+// new job directory, which it returns ("" if none was made) for the caller to read and remove.
+func (w *Worker) convertImage(ctx context.Context, path string, side int) (string, error) {
+	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "image-")
+	if err != nil {
+		return "", err
+	}
+	if err := w.box.giveFile(path); err != nil {
+		return dir, err
 	}
 	if err := w.box.giveDir(dir); err != nil {
-		return err
+		return dir, err
 	}
-	err = w.box.avatarWebp(ctx, path, filepath.Join(dir, "avatar.webp"))
+	err = w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), side)
 	if terr := w.box.takeDir(dir); err == nil {
 		err = terr
 	}
-	if err != nil {
-		slog.Info("avatar rejected", "kol_id", kolID, "err", err.Error())
-		return err
-	}
+	return dir, err
+}
+
+// putImage stores dir/out.webp, as written by convertImage, under key in the public bucket.
+func (w *Worker) putImage(ctx context.Context, dir, key string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	return w.putOutput(ctx, w.Public, key, root, "out.webp", "image/webp")
+}
+
+// finishAvatar converts synchronously; on failure the avatar stays as it was. The old file is removed
+// after the switch (data rule 4); if that fails, the orphan sweep removes it.
+func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) error {
+	dir, err := w.convertImage(ctx, path, avatarSide)
+	if dir != "" {
+		defer w.box.removeTree(dir)
+	}
+	if err != nil {
+		slog.Info("avatar rejected", "kol_id", kolID, "err", err.Error())
+		return err
+	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return err
 	}
 	key := hex.EncodeToString(b) // a new name per upload, so the CDN never serves a cached old avatar
-	if err := w.putOutput(ctx, w.Public, media.AvatarObject(kolID, key), root, "avatar.webp", "image/webp"); err != nil {
+	if err := w.putImage(ctx, dir, media.AvatarObject(kolID, key)); err != nil {
 		return err
 	}
 	_, old, err := w.st.avatarKey(ctx, kolID)

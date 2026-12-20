@@ -1,6 +1,7 @@
 // Command worker is the transcoder on upload.<domain2>: the tus upload entry, the video queue and the
 // daily cleanup. It connects straight to the database; there is no internal API between it and the
-// API service. It holds only the "upload" signing sub-key, never the master key (contract "签名").
+// API service. It holds only the "upload" and "post-dir" signing sub-keys, never the master key
+// (contract "签名").
 package main
 
 import (
@@ -46,6 +47,10 @@ func main() {
 	if err != nil || len(uploadKey) != 32 {
 		log.Fatal("UPLOAD_SIGN_KEY must be the 32-byte hex \"upload\" sub-key (see README)")
 	}
+	postDirKey, err := hex.DecodeString(env("POST_DIR_SIGN_KEY"))
+	if err != nil || len(postDirKey) != 32 {
+		log.Fatal("POST_DIR_SIGN_KEY must be the 32-byte hex \"post-dir\" sub-key (see README)")
+	}
 	contentKey, err := hex.DecodeString(env("CONTENT_MASTER_KEY"))
 	if err != nil || len(contentKey) != 32 {
 		log.Fatal("CONTENT_MASTER_KEY must be exactly 32 bytes, hex encoded")
@@ -67,7 +72,7 @@ func main() {
 		log.Fatal(err)
 	}
 	w := &transcode.Worker{
-		DB: db, Videos: videos, Public: public, ContentKey: contentKey, UploadKey: uploadKey,
+		DB: db, Videos: videos, Public: public, ContentKey: contentKey, UploadKey: uploadKey, PostDirKey: postDirKey,
 		Dir: dataDir, Origin: "https://" + strings.ToLower(env("DRIVE_HOST")), Sandbox: sandbox,
 		DeleteOrphans: os.Getenv("ORPHAN_DELETE") == "1", Now: time.Now,
 	}

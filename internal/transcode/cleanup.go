@@ -50,7 +50,7 @@ func (w *Worker) Cleanup(ctx context.Context) {
 	if n, err := w.st.expireUploads(ctx, cutoff.UTC().Truncate(time.Second)); err != nil {
 		slog.Error("cleanup expire uploads", "err", err.Error())
 	} else if n > 0 {
-		slog.Info("cleanup expired uploads", "videos", n)
+		slog.Info("cleanup expired uploads", "videos_and_posts", n)
 	}
 	if err := w.removeLocalLeftovers(ctx); err != nil {
 		slog.Error("cleanup local", "err", err.Error())
@@ -75,40 +75,45 @@ func (w *Worker) removeStaleTus(cutoff time.Time) error {
 	return nil
 }
 
-// removeLocalLeftovers deletes originals, job directories and start counters of videos no longer queued,
+// removeLocalLeftovers deletes originals, job directories and start counters of jobs no longer queued,
 // e.g. deleted while waiting. Running jobs are left alone.
 func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
-	seen := map[uint64]bool{}
+	seen := map[bool]map[uint64]bool{false: {}, true: {}} // post? -> ids
 	for _, sub := range []string{"originals", "work", "starts"} {
 		entries, err := os.ReadDir(filepath.Join(w.Dir, sub))
 		if err != nil {
 			return err
 		}
 		for _, e := range entries {
-			if id, ok := parseID(e.Name()); ok {
-				seen[id] = true
+			if j, ok := parseJob(e.Name()); ok {
+				seen[j.post][j.id] = true
 			}
 		}
 	}
-	ids := make([]uint64, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	statuses, err := w.st.videoStatuses(ctx, ids)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if statuses[id] != videoQueued && !w.isRunning(id) {
-			unlock := w.lockSlot(videoSlot(id)) // not between an upload's move to originals/ and its 1 -> 2
-			if st, err := w.st.videoStatus(ctx, id); err == nil && st != videoQueued {
-				w.cleanLocal(id)
+	for _, post := range []bool{false, true} {
+		ids := mapKeys(seen[post])
+		table := job{post: post}.table()
+		statuses, err := w.st.statuses(ctx, table, ids)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			j := job{post: post, id: id}
+			if statuses[id] == rowQueued || w.isRunning(j) {
+				continue
+			}
+			unlock := w.lockSlot(j.slot()) // not between an upload's move to originals/ and its 1 -> 2
+			if st, err := w.st.statuses(ctx, table, []uint64{id}); err == nil && st[id] != rowQueued {
+				w.cleanLocal(j)
 			}
 			unlock()
 		}
 	}
-	// Avatar job directories are removed when the upload finishes; these are left by a crash.
-	dirs, _ := filepath.Glob(filepath.Join(w.Dir, "work", "avatar-*"))
+	// Image job directories are removed when the upload finishes; these are left by a crash. "avatar-*"
+	// is the name M4 used; kept so directories left before the rename are removed too.
+	dirs, _ := filepath.Glob(filepath.Join(w.Dir, "work", "image-*"))
+	old, _ := filepath.Glob(filepath.Join(w.Dir, "work", "avatar-*"))
+	dirs = append(dirs, old...)
 	for _, d := range dirs {
 		if fi, err := os.Stat(d); err == nil && w.Now().Sub(fi.ModTime()) > time.Hour {
 			w.box.removeTree(d)
@@ -118,7 +123,8 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 }
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
-// video that is gone or never became playable, and avatar files that are not the KOL's current one.
+// video that is gone or never became playable, avatar files that are not the KOL's current one, and
+// media of posts that are gone or failed.
 // Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
 // alert is logged; with DeleteOrphans off it only logs what it would delete.
 func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
@@ -130,12 +136,17 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	if err != nil {
 		return err
 	}
-	if n := len(videoKeys) + len(avatarKeys); n > maxOrphans {
+	postKeys, err := w.orphanPosts(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	publicKeys := append(avatarKeys, postKeys...)
+	if n := len(videoKeys) + len(publicKeys); n > maxOrphans {
 		slog.Error("ALERT orphan sweep aborted: too many orphan objects, check for a bug before deleting anything",
-			"segments", len(videoKeys), "avatars", len(avatarKeys), "cap", maxOrphans)
+			"segments", len(videoKeys), "avatars", len(avatarKeys), "post_media", len(postKeys), "cap", maxOrphans)
 		return nil
 	}
-	for _, key := range append(append([]string{}, videoKeys...), avatarKeys...) {
+	for _, key := range append(append([]string{}, videoKeys...), publicKeys...) {
 		slog.Info("orphan object", "key", key, "deleting", w.DeleteOrphans)
 	}
 	if !w.DeleteOrphans {
@@ -144,7 +155,70 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	if err := media.DeleteKeys(ctx, w.Videos, videoKeys); err != nil {
 		return err
 	}
-	return media.DeleteKeys(ctx, w.Public, avatarKeys)
+	return media.DeleteKeys(ctx, w.Public, publicKeys)
+}
+
+// orphanPosts lists old post media whose post is gone or failed. Posts uploading, processing, published
+// or hidden keep theirs. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
+// not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
+// media. Like orphanSegments it resolves statuses page by page and stops past the cap.
+func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
+	var out []string
+	var page []media.Object
+	flush := func() error {
+		var ids []uint64
+		for _, o := range page {
+			if id, ok := postIDOf(o.Key); ok {
+				ids = append(ids, id)
+			}
+		}
+		statuses, err := w.st.statuses(ctx, "posts", ids)
+		if err != nil {
+			return err
+		}
+		for _, o := range page {
+			id, ok := postIDOf(o.Key)
+			st, live := statuses[id]
+			live = ok && live && st != postFailed
+			switch {
+			case !live:
+				out = append(out, o.Key)
+			case !strings.HasPrefix(o.Key, w.postPrefix(id)):
+				slog.Error("ALERT post object outside its post's directory, not deleted: check POST_DIR_SIGN_KEY", "key", o.Key)
+			}
+		}
+		page = page[:0]
+		if len(out) > maxOrphans {
+			return errTooMany
+		}
+		return nil
+	}
+	err := w.Public.List(ctx, "posts/", func(o media.Object) error {
+		if o.Modified.Before(cutoff) {
+			page = append(page, o)
+		}
+		if len(page) >= 1000 {
+			return flush()
+		}
+		return nil
+	})
+	if err == nil {
+		err = flush()
+	}
+	if errors.Is(err, errTooMany) {
+		err = nil
+	}
+	return out, err
+}
+
+// postIDOf parses the id in "posts/{id}-{dir}/...".
+func postIDOf(key string) (uint64, bool) {
+	rest, _ := strings.CutPrefix(key, "posts/")
+	s, _, ok := strings.Cut(rest, "-")
+	if !ok {
+		return 0, false
+	}
+	return parseID(s)
 }
 
 // errTooMany stops a listing once the sweep is over its cap anyway.
@@ -165,7 +239,7 @@ func (w *Worker) orphanSegments(ctx context.Context, cutoff time.Time) ([]string
 				known[id] = false
 			}
 		}
-		statuses, err := w.st.videoStatuses(ctx, ids)
+		statuses, err := w.st.statuses(ctx, "videos", ids)
 		if err != nil {
 			return err
 		}

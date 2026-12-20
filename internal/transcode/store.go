@@ -17,6 +17,21 @@ const (
 	videoFailed    = 4
 )
 
+// Post statuses (contract table posts).
+const (
+	postUploading  = 1
+	postProcessing = 2
+	postFailed     = 3
+	postPublished  = 5
+	postHidden     = 6
+)
+
+// rowUploading and rowQueued are the statuses both tables share, for code that handles either (a job).
+const (
+	rowUploading = 1
+	rowQueued    = 2
+)
+
 // store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos, posts and kols
 // (contract "转码机安全" 5), so nothing here inserts or deletes.
 type store struct{ db *sql.DB }
@@ -33,8 +48,9 @@ func (s *store) videoStatus(ctx context.Context, id uint64) (int, error) {
 
 // transition is the conditional update every transcoder state write goes through (concurrency rule 1):
 // false means the row was deleted or its status changed, and the caller must undo its side effects.
-func (s *store) transition(ctx context.Context, id uint64, from, to int, set string, args ...any) (bool, error) {
-	q := `UPDATE videos SET status = ?` + set + ` WHERE id = ? AND status = ?`
+// table is "videos" or "posts", never input.
+func (s *store) transition(ctx context.Context, table string, id uint64, from, to int, set string, args ...any) (bool, error) {
+	q := `UPDATE ` + table + ` SET status = ?` + set + ` WHERE id = ? AND status = ?`
 	res, err := s.db.ExecContext(ctx, q, append(append([]any{to}, args...), id, from)...)
 	if err != nil {
 		return false, err
@@ -43,8 +59,39 @@ func (s *store) transition(ctx context.Context, id uint64, from, to int, set str
 	return n == 1, err
 }
 
-func (s *store) queued(ctx context.Context) ([]uint64, error) {
-	return s.ids(ctx, `SELECT id FROM videos WHERE status = ? ORDER BY id LIMIT 100`, videoQueued)
+// queued lists the queue: folder videos and video posts in status 2 (only video posts ever are).
+func (s *store) queued(ctx context.Context) ([]job, error) {
+	videos, err := s.ids(ctx, `SELECT id FROM videos WHERE status = ? ORDER BY id LIMIT 100`, videoQueued)
+	if err != nil {
+		return nil, err
+	}
+	posts, err := s.ids(ctx, `SELECT id FROM posts WHERE status = ? ORDER BY id LIMIT 100`, postProcessing)
+	if err != nil {
+		return nil, err
+	}
+	var out []job
+	for _, id := range posts {
+		out = append(out, job{post: true, id: id}) // first: a post's video is at most 50MB
+	}
+	for _, id := range videos {
+		out = append(out, job{id: id})
+	}
+	return out, nil
+}
+
+// postInfo is what an upload to a post needs; status 0 means the post does not exist.
+type postInfo struct {
+	status, mediaType, mediaCount int
+}
+
+func (s *store) post(ctx context.Context, id uint64) (postInfo, error) {
+	var p postInfo
+	err := s.db.QueryRowContext(ctx, `SELECT status, media_type, media_count FROM posts WHERE id = ?`, id).
+		Scan(&p.status, &p.mediaType, &p.mediaCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return postInfo{}, nil
+	}
+	return p, err
 }
 
 func (s *store) ids(ctx context.Context, q string, args ...any) ([]uint64, error) {
@@ -79,22 +126,34 @@ func (s *store) setAvatarKey(ctx context.Context, kolID uint64, key string) erro
 	return err
 }
 
-// expireUploads fails videos still waiting for their file after the token lifetime.
+// expireUploads fails videos and posts still waiting for their files after the token lifetime.
 func (s *store) expireUploads(ctx context.Context, before time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE videos SET status = ? WHERE status = ? AND created_at < ?`,
-		videoFailed, videoUploading, before)
-	if err != nil {
-		return 0, err
+	var total int64
+	for _, q := range []struct {
+		table             string
+		uploading, failed int
+	}{{"videos", videoUploading, videoFailed}, {"posts", postUploading, postFailed}} {
+		res, err := s.db.ExecContext(ctx, `UPDATE `+q.table+` SET status = ? WHERE status = ? AND created_at < ?`,
+			q.failed, q.uploading, before)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
 	}
-	return res.RowsAffected()
+	return total, nil
 }
 
-// videoStatuses returns the status of each existing id; absent ids are missing from the map.
-func (s *store) videoStatuses(ctx context.Context, ids []uint64) (map[uint64]int, error) {
+// statuses returns the status of each existing id of table ("videos" or "posts"); absent ids are missing
+// from the map.
+func (s *store) statuses(ctx context.Context, table string, ids []uint64) (map[uint64]int, error) {
 	out := map[uint64]int{}
 	for len(ids) > 0 {
 		n := min(len(ids), 500)
-		rows, err := s.db.QueryContext(ctx, `SELECT id, status FROM videos WHERE id IN (`+placeholders(n)+`)`, anys(ids[:n])...)
+		rows, err := s.db.QueryContext(ctx, `SELECT id, status FROM `+table+` WHERE id IN (`+placeholders(n)+`)`, anys(ids[:n])...)
 		if err != nil {
 			return nil, err
 		}
@@ -154,4 +213,39 @@ func anys(ids []uint64) []any {
 func parseID(s string) (uint64, bool) {
 	id, err := strconv.ParseUint(s, 10, 64)
 	return id, err == nil && id > 0
+}
+
+// completeImage decides, under the post's row lock, whether the image just stored was the last one: it
+// counts the stored images with stored(media_count) and publishes the post (1 -> 5) when all are there.
+// The lock serialises images finishing together, so exactly one of them publishes (rule
+// TestRule_PostComplete); the UPDATE is conditional as well (concurrency rule 1). It returns the status
+// it found (0 when the post is gone) and whether this call published.
+func (s *store) completeImage(ctx context.Context, id uint64, stored func(mediaCount int) (int, error), now time.Time) (int, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	var status, count int
+	err = tx.QueryRowContext(ctx, `SELECT status, media_count FROM posts WHERE id = ? FOR UPDATE`, id).Scan(&status, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil || status != postUploading {
+		return status, false, err
+	}
+	n, err := stored(count)
+	if err != nil || n != count {
+		return status, false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE posts SET status = ?, published_at = ? WHERE id = ? AND status = ?`,
+		postPublished, now, id, postUploading)
+	if err != nil {
+		return status, false, err
+	}
+	published, err := res.RowsAffected()
+	if err != nil {
+		return status, false, err
+	}
+	return status, published == 1, tx.Commit()
 }

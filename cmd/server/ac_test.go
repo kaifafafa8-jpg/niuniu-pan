@@ -76,13 +76,16 @@ type env struct {
 	now    time.Time
 	h      http.Handler
 	videos *mediatest.Bucket // the private bucket, as the API sees it
+	public *mediatest.Bucket // the public bucket (avatars, post media), shared with the transcoder
 }
 
 func newEnv(t *testing.T) *env {
-	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket()}
+	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket(), public: mediatest.NewBucket()}
 	e.videos.Now = func() time.Time { return e.now }
-	e.h = newServer(testDB, config{driveHost: driveHost, staticHost: staticHost, cdnHost: cdnHost, cdnKey: "cdnkey",
-		signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos}, func() time.Time { return e.now })
+	e.public.Now = func() time.Time { return e.now }
+	e.h = newServer(testDB, config{driveHost: driveHost, discoverHost: discoverHost, staticHost: staticHost, cdnHost: cdnHost,
+		cdnKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, public: e.public},
+		func() time.Time { return e.now })
 	return e
 }
 
@@ -346,6 +349,20 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{method: "GET", path: "/api/v1//me", token: u.token},
 		{method: "GET", path: "/api/v1/me/", token: u.token},
 		{method: "GET", path: "/api/v1/x/../me", token: u.token},
+		// M5: discover routes exist only on the discover domain, and only they do.
+		{method: "GET", path: "/api/v1/feed"},
+		{method: "GET", path: "/api/v1/kols/1"},
+		{method: "PUT", path: "/api/v1/kols/1/follow"},
+		{host: discoverHost, method: "GET", path: "/api/v1/kol/posts"},
+		{host: discoverHost, method: "POST", path: "/api/v1/kol/login"},
+		{host: discoverHost, method: "DELETE", path: "/api/v1/saves/1", token: u.token},
+		{host: discoverHost, method: "POST", path: "/api/v1/sessions"},
+		{host: discoverHost, method: "POST", path: "/api/v1/feed"},
+		{host: discoverHost, method: "POST", path: "/api/v1/kols/1/follow"},
+		{host: discoverHost, method: "GET", path: "/api/v1/kols/1/follow"},
+		{host: discoverHost, method: "GET", path: "/api/v1/feed/"},
+		{host: discoverHost, method: "GET", path: "/api/v1/nope"},
+		{host: staticHost, method: "GET", path: "/api/v1/feed"},
 	} {
 		st, out := e.do(c)
 		if st != http.StatusNotFound || errCode(out) != "NOT_FOUND" {

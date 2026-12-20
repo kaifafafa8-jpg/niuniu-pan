@@ -20,6 +20,9 @@ const (
 	probeTimeout = time.Minute
 	maxPixels    = 50_000_000
 	avatarSide   = 512 // avatars are shown small; a full-size original would cost every feed page
+	// postImageSide bounds post images: sharp on any phone screen, and a 50-megapixel original would
+	// otherwise reach every feed reader at full size.
+	postImageSide = 2048
 )
 
 // errMediaType and errMediaInvalid become 415 and 422 at the tus entry.
@@ -111,6 +114,20 @@ func (s sandbox) transcodeHLS(ctx context.Context, in, dir string, key []byte) e
 	return err
 }
 
+// transcodeMP4 encodes a video post to a public H.264 + AAC mp4 with the index in front (faststart), so a
+// browser starts playing before the whole file arrived. Same rendition rules as folder videos; metadata
+// (location, device) is dropped. out's directory must already be given to the sandbox user.
+func (s sandbox) transcodeMP4(ctx context.Context, in, out string) error {
+	_, err := s.run(ctx, jobTimeout, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+		"-protocol_whitelist", "file", "-i", in,
+		"-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+		"-vf", "scale=w='if(gte(iw,ih),-2,max(2,trunc(min(1080,iw)/2)*2))':h='if(gte(iw,ih),max(2,trunc(min(1080,ih)/2)*2),-2)'",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "5M", "-bufsize", "10M",
+		"-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+		"-movflags", "+faststart", "-f", "mp4", out)
+	return err
+}
+
 var errPlaylist = errors.New("unexpected ffmpeg playlist")
 
 // validatePlaylist checks ffmpeg's playlist against what the API's rewrite assumes (see rewritePlaylist in
@@ -156,9 +173,10 @@ func validatePlaylist(pl string) (int, uint32, error) {
 // imageLoaders are vips's loaders for the whitelisted jpg, png, webp and heic.
 var imageLoaders = map[string]bool{"jpegload": true, "pngload": true, "webpload": true, "heifload": true}
 
-// avatarWebp checks the image (415 / 422) and writes a webp of at most avatarSide pixels per side to out.
-// out's directory must already be given to the sandbox user.
-func (s sandbox) avatarWebp(ctx context.Context, in, out string) error {
+// imageWebp checks the image (415 / 422) and writes a webp of at most side pixels per side to out, turned
+// upright and without metadata (EXIF may carry the shooter's GPS position). out's directory must already
+// be given to the sandbox user.
+func (s sandbox) imageWebp(ctx context.Context, in, out string, side int) error {
 	hdr, err := s.run(ctx, probeTimeout, "vipsheader", "-a", in)
 	if refused(err) {
 		return fmt.Errorf("%w: %v", errMediaType, err)
@@ -180,7 +198,7 @@ func (s sandbox) avatarWebp(ctx context.Context, in, out string) error {
 	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels {
 		return errMediaInvalid
 	}
-	_, err = s.run(ctx, probeTimeout, "vips", "thumbnail", in, out+"[Q=85,strip]", strconv.Itoa(avatarSide), "--size", "down")
+	_, err = s.run(ctx, probeTimeout, "vips", "thumbnail", in, out+"[Q=85,strip]", strconv.Itoa(side), "--size", "down")
 	if refused(err) {
 		return fmt.Errorf("%w: %v", errMediaInvalid, err)
 	}

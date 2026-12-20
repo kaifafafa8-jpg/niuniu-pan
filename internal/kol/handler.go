@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
@@ -23,9 +24,11 @@ import (
 
 // Upload limits (D3) and token lifetime.
 const (
-	maxVideoBytes  = 4 << 30
-	maxAvatarBytes = 2 << 20
-	uploadTTL      = 24 * time.Hour
+	maxVideoBytes     = 4 << 30
+	maxAvatarBytes    = 2 << 20
+	maxPostImageBytes = 20 << 20
+	maxPostVideoBytes = 50 << 20
+	uploadTTL         = 24 * time.Hour
 )
 
 type Handler struct {
@@ -42,6 +45,10 @@ type Handler struct {
 	LoginFails *httpx.Limiter
 	// Videos is the private bucket; objects of deleted videos are removed from it after commit.
 	Videos media.Bucket
+	// Public is the public bucket (static.<domain1>); media of deleted posts are removed from it after
+	// commit. PostDirKey derives a post's directory name there.
+	Public     media.Bucket
+	PostDirKey []byte
 }
 
 // dummyHash is compared against when the account does not exist, so the response time does not tell.
@@ -195,7 +202,7 @@ func (h *Handler) PatchMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) AvatarUpload(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"upload": h.upload(sign.KindAvatar, kolID(r), maxAvatarBytes)})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"upload": h.upload(sign.KindAvatar, kolID(r), 0, maxAvatarBytes)})
 }
 
 type upload struct {
@@ -205,11 +212,11 @@ type upload struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// upload issues a token for slot 0 of a target; only posts (M5) use other slots.
-func (h *Handler) upload(kind string, targetID uint64, maxBytes int64) upload {
+// upload issues a token for one slot of a target; only posts use slots other than 0.
+func (h *Handler) upload(kind string, targetID uint64, slot int, maxBytes int64) upload {
 	exp := h.Now().UTC().Truncate(time.Second).Add(uploadTTL)
 	tok := sign.UploadToken(h.UploadKey, sign.UploadClaims{
-		Kind: kind, TargetID: strconv.FormatUint(targetID, 10), MaxBytes: maxBytes, Exp: exp.Unix(),
+		Kind: kind, TargetID: strconv.FormatUint(targetID, 10), Slot: slot, MaxBytes: maxBytes, Exp: exp.Unix(),
 	})
 	return upload{URL: h.UploadURL, Token: tok, MaxBytes: maxBytes, ExpiresAt: exp}
 }
@@ -359,7 +366,7 @@ func (h *Handler) CreateVideo(w http.ResponseWriter, r *http.Request) {
 	// The token allows exactly the declared size, so size_bytes is what the file really is.
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
 		"video":  toKolVideo(v),
-		"upload": h.upload(sign.KindVideo, v.ID, req.SizeBytes),
+		"upload": h.upload(sign.KindVideo, v.ID, 0, req.SizeBytes),
 	})
 }
 
@@ -417,6 +424,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		err = httpx.ErrNotFound
 	case errors.Is(err, ErrFolderHasPost):
 		err = httpx.ErrFolderHasPost
+	case errors.Is(err, ErrInvalidState):
+		err = httpx.ErrInvalidState
 	}
 	httpx.WriteError(w, r, err)
 }
@@ -487,4 +496,139 @@ func randomToken() string {
 func hashToken(s string) []byte {
 	h := sha256.Sum256([]byte(s))
 	return h[:]
+}
+
+// KolPost is Post plus its status, for the back office.
+type kolPost struct {
+	discover.Post
+	Status int `json:"status"`
+}
+
+func (h *Handler) toKolPost(p discover.PostRow) kolPost {
+	return kolPost{Post: p.JSON(h.StaticHost, h.PostDirKey), Status: p.Status}
+}
+
+func (h *Handler) ListPosts(w http.ResponseWriter, r *http.Request) {
+	p, before, ok := idPage(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.Store.Posts(r.Context(), kolID(r), before, p.Limit+1)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	out := httpx.List[kolPost]{Items: []kolPost{}}
+	if len(rows) > p.Limit {
+		rows = rows[:p.Limit]
+		c := httpx.Cursor(strconv.FormatUint(rows[len(rows)-1].ID, 10))
+		out.NextCursor = &c
+	}
+	for _, row := range rows {
+		out.Items = append(out.Items, h.toKolPost(row))
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// CreatePost validates the media parameters (rules 20, 21), creates the post and issues one upload token
+// per media file: slot n is image n, or slot 0 the video. The token's max_bytes is the per-file limit.
+func (h *Handler) CreatePost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FolderID   string `json:"folder_id"`
+		Text       string `json:"text"`
+		MediaType  *int   `json:"media_type"`
+		MediaCount *int   `json:"media_count"`
+	}
+	if err := httpx.DecodePostJSON(w, r, &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	np, err := parsePost(req.FolderID, req.Text, req.MediaType, req.MediaCount)
+	var p discover.PostRow
+	if err == nil {
+		p, err = h.Store.CreatePost(r.Context(), kolID(r), np, h.Now().UTC().Truncate(time.Second))
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	uploads := []upload{}
+	maxBytes := int64(maxPostImageBytes)
+	if np.MediaType == media.PostVideo {
+		maxBytes = maxPostVideoBytes
+	}
+	for slot := range np.MediaCount {
+		uploads = append(uploads, h.upload(sign.KindPost, p.ID, slot, maxBytes))
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"post": h.toKolPost(p), "uploads": uploads})
+}
+
+// parsePost applies the contract's checks: a text post needs text; media_count is 0 for text, 1-9 for
+// images and 1 for a video.
+func parsePost(folderID, body string, mediaType, mediaCount *int) (newPost, error) {
+	var np newPost
+	id, err := strconv.ParseUint(folderID, 10, 64)
+	if err != nil {
+		return np, httpx.InvalidArgument("folder_id")
+	}
+	if mediaType == nil || *mediaType < media.PostText || *mediaType > media.PostVideo {
+		return np, httpx.InvalidArgument("media_type")
+	}
+	limits := map[int][2]int{media.PostText: {0, 0}, media.PostImages: {1, 9}, media.PostVideo: {1, 1}}[*mediaType]
+	if mediaCount == nil || *mediaCount < limits[0] || *mediaCount > limits[1] {
+		return np, httpx.InvalidArgument("media_count")
+	}
+	minText := 0
+	if *mediaType == media.PostText {
+		minText = 1
+	}
+	text, err := text(body, "text", minText, 2000)
+	if err != nil {
+		return np, err
+	}
+	return newPost{FolderID: id, Text: text, MediaType: *mediaType, MediaCount: *mediaCount}, nil
+}
+
+func (h *Handler) SetPostHidden(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r, r.PathValue("post_id"))
+	if !ok {
+		return
+	}
+	var req struct {
+		Hidden *bool `json:"hidden"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if req.Hidden == nil {
+		writeError(w, r, httpx.InvalidArgument("hidden"))
+		return
+	}
+	p, err := h.Store.SetHidden(r.Context(), kolID(r), id, *req.Hidden)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, h.toKolPost(p))
+}
+
+func (h *Handler) DeletePost(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r, r.PathValue("post_id"))
+	if !ok {
+		return
+	}
+	if err := h.Store.DeletePost(r.Context(), kolID(r), id); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	prefix := media.PostPrefix(id, sign.PostDir(h.PostDirKey, id))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if err := media.DeletePrefix(ctx, h.Public, prefix); err != nil {
+			slog.Error("delete post objects (the daily sweep retries)", "post_id", id, "err", err.Error())
+		}
+	}()
+	w.WriteHeader(http.StatusNoContent)
 }

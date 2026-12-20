@@ -1,0 +1,178 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
+)
+
+// M5 discover domain: feed, KOL page, follows.
+
+func (e *env) discoverToken(u account) string {
+	e.t.Helper()
+	_, me := e.me(u.token)
+	return me["discover_token"].(string)
+}
+
+func (e *env) follow(method, kolID, token string) (int, map[string]any) {
+	e.t.Helper()
+	return e.do(call{host: discoverHost, method: method, path: "/api/v1/kols/" + kolID + "/follow", token: token})
+}
+
+func (e *env) kolPage(kolID, token string) map[string]any {
+	e.t.Helper()
+	st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/kols/" + kolID, token: token})
+	if st != http.StatusOK {
+		e.t.Fatalf("kol page = %d %v", st, out)
+	}
+	return out
+}
+
+func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.newKol(), e.newKol()
+	var all, ofA []string
+	for i := range 5 {
+		k := a
+		if i%2 == 1 {
+			k = b
+		}
+		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
+		all = append([]string{p["id"].(string)}, all...)
+		if k == a {
+			ofA = append([]string{p["id"].(string)}, ofA...)
+		}
+		if i != 2 {
+			e.now = e.now.Add(time.Second) // posts 2 and 3 share a second: the id breaks the tie
+		}
+	}
+	hidden, _ := e.kolPost(a, e.kolFolder(a, "h"), "t", 0, 0)
+	e.kolDo(a, "PUT", "/posts/"+hidden["id"].(string)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	e.kolPost(a, e.kolFolder(a, "u"), "", 1, 1) // uploading
+
+	// The feed is shared by every test in the database, so only this test's posts are compared.
+	mine := map[string]bool{}
+	for _, id := range all {
+		mine[id] = true
+	}
+	page := func(query string) string {
+		var got []string
+		cursor := ""
+		for {
+			st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?limit=2" + query + cursor})
+			if st != http.StatusOK {
+				t.Fatalf("feed = %d %v", st, out)
+			}
+			for _, it := range out["items"].([]any) {
+				if id := it.(map[string]any)["id"].(string); mine[id] {
+					got = append(got, id)
+				}
+			}
+			if out["next_cursor"] == nil {
+				return strings.Join(got, ",")
+			}
+			cursor = "&cursor=" + out["next_cursor"].(string)
+		}
+	}
+	if got := page(""); got != strings.Join(all, ",") {
+		t.Fatalf("feed %s, want %s", got, strings.Join(all, ","))
+	}
+	if got := page("&kol_id=" + a.id); got != strings.Join(ofA, ",") {
+		t.Fatalf("kol feed %s, want %s", got, strings.Join(ofA, ","))
+	}
+	if got := e.feedIDs("?kol_id=999999999"); got != "" {
+		t.Fatalf("unknown kol feed = %s", got)
+	}
+	for _, q := range []string{"?kol_id=abc", "?kol_id=0", "?cursor=!!", "?cursor=YQ", "?limit=0"} {
+		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed" + q})
+		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+	}
+}
+
+func TestAC27_FollowChangesFans(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol() // fans_base 7
+	u, v := e.createUser(), e.createUser()
+	tu, tv := e.discoverToken(u), e.discoverToken(v)
+	if p := e.kolPage(k.id, ""); p["fans"] != 7.0 || p["followed"] != false || p["name"] != "KOL "+k.account || p["bio"] != "" {
+		t.Fatalf("anonymous page = %v", p)
+	}
+	for range 2 { // following twice is still one follow
+		if st, out := e.follow("PUT", k.id, tu); st != http.StatusNoContent {
+			t.Fatalf("follow = %d %v", st, out)
+		}
+	}
+	e.follow("PUT", k.id, tv)
+	if p := e.kolPage(k.id, tu); p["fans"] != 9.0 || p["followed"] != true {
+		t.Fatalf("after follows = %v", p)
+	}
+	if me := e.kolDo(k, "GET", "/me", nil, http.StatusOK); me["fans"] != 9.0 {
+		t.Fatalf("kol sees fans %v", me["fans"])
+	}
+	for range 2 {
+		if st, out := e.follow("DELETE", k.id, tu); st != http.StatusNoContent {
+			t.Fatalf("unfollow = %d %v", st, out)
+		}
+	}
+	if p := e.kolPage(k.id, tu); p["fans"] != 8.0 || p["followed"] != false {
+		t.Fatalf("after unfollow = %v", p)
+	}
+	st, out := e.follow("PUT", "999999999", tu)
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	st, out = e.do(call{host: discoverHost, method: "GET", path: "/api/v1/kols/999999999"})
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	if st, _ := e.follow("DELETE", "999999999", tu); st != http.StatusNoContent {
+		t.Fatalf("unfollow of nothing = %d", st)
+	}
+}
+
+func TestRule_DiscoverTokenScope(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	u := e.createUser()
+	tok := e.discoverToken(u)
+	// On the drive domain a discover_token is no credential at all.
+	st, out := e.me(tok)
+	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+	st, out = e.save(tok, "1")
+	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+	// On the discover domain only a valid discover_token follows; the session token does not.
+	uid, sig, _ := strings.Cut(tok, ".")
+	other := e.createUser()
+	for _, bad := range []string{"", u.token, uid + ".", other.id + "." + sig, "x." + sign.Sign(sign.Key(testSignMaster, "discover"), "x"),
+		uid + "." + sign.Sign(sign.Key(testSignMaster, "upload"), uid)} {
+		st, out := e.follow("PUT", k.id, bad)
+		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+	}
+	// A banned user cannot follow or unfollow (rule 5) and reads the KOL page as anonymous.
+	e.follow("PUT", k.id, tok)
+	e.exec(`UPDATE users SET status = 2 WHERE id = ?`, u.id)
+	for _, m := range []string{"PUT", "DELETE"} {
+		st, out := e.follow(m, k.id, tok)
+		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+	}
+	if p := e.kolPage(k.id, tok); p["followed"] != false || p["fans"] != 8.0 {
+		t.Fatalf("banned user's page = %v", p)
+	}
+	if p := e.kolPage(k.id, "garbage"); p["followed"] != false {
+		t.Fatalf("invalid token page = %v", p)
+	}
+}
+
+// Bad discover tokens spend the IP's shared 401 budget like every other 401.
+func TestRule_RateLimitBadDiscoverTokens(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	for range 30 {
+		e.follow("PUT", k.id, "bogus")
+	}
+	st, out := e.follow("PUT", k.id, "bogus")
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	u := e.createUser()
+	if st, _ := e.follow("PUT", k.id, e.discoverToken(u)); st != http.StatusNoContent {
+		t.Fatalf("valid token limited: %d", st)
+	}
+}

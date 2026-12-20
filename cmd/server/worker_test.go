@@ -38,11 +38,11 @@ type workerEnv struct {
 
 func newWorkerEnv(t *testing.T) *workerEnv {
 	e := newEnv(t)
-	public := mediatest.NewBucket()
-	public.Now = func() time.Time { return e.now }
+	public := e.public
 	w := &transcode.Worker{
 		DB: testDB, Videos: e.videos, Public: public, ContentKey: testContentKey,
-		UploadKey: sign.Key(testSignMaster, "upload"), Dir: t.TempDir(), Origin: "https://" + driveHost,
+		UploadKey: sign.Key(testSignMaster, "upload"), PostDirKey: sign.Key(testSignMaster, "post-dir"),
+		Dir: t.TempDir(), Origin: "https://" + driveHost,
 		DeleteOrphans: true, Now: func() time.Time { return e.now },
 	}
 	if err := w.Init(); err != nil {

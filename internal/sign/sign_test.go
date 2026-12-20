@@ -67,3 +67,10 @@ func TestUploadToken(t *testing.T) {
 		t.Error("accepted at exp")
 	}
 }
+
+// Expected value computed independently: python3 -c "import hmac,hashlib;print(hmac.new(b'k',b'42',hashlib.sha256).hexdigest()[:16])"
+func TestPostDir(t *testing.T) {
+	if got := PostDir([]byte("k"), 42); got != "7955074f51169f1f" {
+		t.Fatalf("PostDir = %s", got)
+	}
+}
