@@ -7,7 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"io"
+	"hash/fnv"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
 // maxJobs is how many ffmpeg runs at once; maxStarts is the first run plus the two re-runs the contract
@@ -50,16 +51,23 @@ type Worker struct {
 	mu      sync.Mutex
 	running map[uint64]bool
 	kick    chan struct{}
-	// videoLocks serialises, per video, finishing an upload (check, move, 1 -> 2) against another finish
-	// of the same video and against the cleanup of its local files. Striped: one worker, few videos at once.
-	videoLocks [64]sync.Mutex
+	// current is the one live tus upload per slot (see preCreate); guarded by mu.
+	current map[string]string
+	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, move, 1 -> 2) and
+	// the cleanup of a video's local files. Striped by hash: one worker, few slots busy at once.
+	slotLocks [64]sync.Mutex
 }
 
-func (w *Worker) lockVideo(id uint64) func() {
-	m := &w.videoLocks[id%uint64(len(w.videoLocks))]
+func (w *Worker) lockSlot(key string) func() {
+	h := fnv.New32a()
+	h.Write([]byte(key))
+	m := &w.slotLocks[h.Sum32()%uint32(len(w.slotLocks))]
 	m.Lock()
 	return m.Unlock
 }
+
+// videoSlot is the slot key of a video's file.
+func videoSlot(id uint64) string { return sign.KindVideo + "|" + strconv.FormatUint(id, 10) + "|0" }
 
 // Init creates the data directories and, with a sandbox user, proves the sandbox holds. The directories
 // are traversable but not listable by the sandbox user, which only gets the files handed to it.
@@ -70,7 +78,7 @@ func (w *Worker) Init() error {
 			return err
 		}
 	}
-	w.running, w.kick = map[uint64]bool{}, make(chan struct{}, 1)
+	w.running, w.kick, w.current = map[uint64]bool{}, make(chan struct{}, 1), map[string]string{}
 	for _, d := range []string{"", "tus", "originals", "work", "starts"} {
 		if err := os.MkdirAll(filepath.Join(w.Dir, d), 0o711); err != nil {
 			return err
@@ -79,7 +87,7 @@ func (w *Worker) Init() error {
 			return err
 		}
 	}
-	return nil
+	return w.loadCurrent()
 }
 
 func (w *Worker) original(id uint64) string {
@@ -197,17 +205,26 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if err := w.box.give(w.original(id)); err != nil {
-		return err
-	}
 	key := make([]byte, 16)
 	if _, err := rand.Read(key); err != nil {
 		return err
 	}
-	if err := w.box.transcodeHLS(ctx, w.original(id), dir, key); err != nil {
+	if err := w.box.giveFile(w.original(id)); err != nil {
 		return err
 	}
-	pl, err := readOutput(filepath.Join(dir, "index.m3u8"))
+	err := w.box.transcodeHLS(ctx, w.original(id), dir, key)
+	if terr := w.box.takeFile(w.original(id)); err == nil {
+		err = terr
+	}
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	pl, err := readOutput(root, "index.m3u8")
 	if err != nil {
 		return err
 	}
@@ -219,7 +236,7 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := w.putSegments(ctx, id, dir, segs); err != nil {
+	if err := w.putSegments(ctx, id, root, segs); err != nil {
 		return err
 	}
 	ok, err := w.st.transition(ctx, id, videoQueued, videoPlayable,
@@ -236,7 +253,7 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 }
 
 // putSegments uploads n.ts as videos/{id}/{n}.ts with a few connections in parallel.
-func (w *Worker) putSegments(ctx context.Context, id uint64, dir string, segs int) error {
+func (w *Worker) putSegments(ctx context.Context, id uint64, root *os.Root, segs int) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	next := make(chan int)
@@ -247,7 +264,7 @@ func (w *Worker) putSegments(ctx context.Context, id uint64, dir string, segs in
 		go func() {
 			defer wg.Done()
 			for n := range next {
-				err := putOutput(ctx, w.Videos, media.SegmentObject(id, n), filepath.Join(dir, strconv.Itoa(n)+".ts"), "video/mp2t")
+				err := putOutput(ctx, w.Videos, media.SegmentObject(id, n), root, strconv.Itoa(n)+".ts", "video/mp2t")
 				if err != nil {
 					errs <- err
 					cancel()
@@ -315,18 +332,21 @@ func (w *Worker) uncountStart(id uint64, starts int) {
 	}
 }
 
+// maxPlaylist bounds what is read into memory and the database; 4h of 2s segments is under 1MB.
+const maxPlaylist = 4 << 20
+
 // readOutput and putOutput read what a sandboxed tool wrote, refusing anything but a plain file.
-func readOutput(path string) ([]byte, error) {
-	f, err := openOutput(path)
+func readOutput(root *os.Root, name string) ([]byte, error) {
+	f, err := openOutput(root, name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	return readHead(f, maxPlaylist)
 }
 
-func putOutput(ctx context.Context, b media.Bucket, key, path, contentType string) error {
-	f, err := openOutput(path)
+func putOutput(ctx context.Context, b media.Bucket, key string, root *os.Root, name, contentType string) error {
+	f, err := openOutput(root, name)
 	if err != nil {
 		return err
 	}

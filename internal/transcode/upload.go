@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,8 +96,12 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 			return
 		}
 		info, err := up.GetInfo(r.Context())
+		var c sign.UploadClaims
 		if err == nil {
-			_, err = w.claims(info)
+			c, err = w.claims(info)
+		}
+		if err == nil && !w.isCurrent(slotKey(c), id) {
+			err = errNotFound // replaced by a newer upload of the same slot
 		}
 		if err != nil {
 			writeTusError(rw, r, w.Origin, err)
@@ -127,11 +132,21 @@ func writeTusError(rw http.ResponseWriter, r *http.Request, origin string, err e
 }
 
 func (w *Worker) claims(info tusd.FileInfo) (sign.UploadClaims, error) {
-	c, err := sign.ParseUploadToken(w.UploadKey, info.MetaData["token"], w.Now())
+	return w.claimsAt(info, w.Now())
+}
+
+// claimsAt with time 0 checks the signature only, for a final PATCH accepted before the token expired.
+func (w *Worker) claimsAt(info tusd.FileInfo, now time.Time) (sign.UploadClaims, error) {
+	c, err := sign.ParseUploadToken(w.UploadKey, info.MetaData["token"], now)
 	if err != nil {
 		return c, errSignature
 	}
 	return c, nil
+}
+
+// slotKey names what an upload fills: one kind, target and slot.
+func slotKey(c sign.UploadClaims) string {
+	return c.Kind + "|" + c.TargetID + "|" + strconv.Itoa(c.Slot)
 }
 
 // target checks that what the token names still exists and is waiting for a file.
@@ -165,6 +180,10 @@ func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, error
 	return id, nil
 }
 
+// preCreate validates the token and the target, then makes the new upload the only one of its slot: under
+// the slot's lock it picks the upload id, deletes the previous unfinished upload of the slot and records
+// the new id as current. PATCH and HEAD answer only the current id, so however often a token is used it
+// holds at most one partial file on disk, and a new upload replaces an abandoned one.
 func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
 	c, err := w.claims(hook.Upload)
 	if err == nil && hook.Upload.SizeIsDeferred {
@@ -173,36 +192,78 @@ func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInf
 	if err == nil && hook.Upload.Size > c.MaxBytes {
 		err = errTooLarge
 	}
-	if err == nil {
-		_, err = w.target(hook.Context, c)
+	if err != nil {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, err
 	}
-	if err == nil {
-		err = w.supersede(c)
+	key := slotKey(c)
+	defer w.lockSlot(key)()
+	if _, err := w.target(hook.Context, c); err != nil {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
 	}
-	return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
+	}
+	id := hex.EncodeToString(b)
+	if old := w.setCurrent(key, id); old != "" {
+		os.Remove(filepath.Join(w.Dir, "tus", old))
+		os.Remove(filepath.Join(w.Dir, "tus", old+".info"))
+	}
+	return tusd.HTTPResponse{}, tusd.FileInfoChanges{ID: id}, nil
 }
 
-// supersede deletes unfinished uploads for the same target and slot: a new upload replaces them. So one
-// token can hold at most one partial file on disk, however often it is used.
-func (w *Worker) supersede(c sign.UploadClaims) error {
-	dir := filepath.Join(w.Dir, "tus")
-	infos, err := filepath.Glob(filepath.Join(dir, "*.info"))
+// setCurrent records id as the slot's upload and returns the one it replaces ("" if none).
+func (w *Worker) setCurrent(key, id string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	old := w.current[key]
+	w.current[key] = id
+	return old
+}
+
+func (w *Worker) isCurrent(key, id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.current[key] == id
+}
+
+func (w *Worker) dropCurrent(key, id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.current[key] == id {
+		delete(w.current, key)
+	}
+}
+
+// loadCurrent rebuilds the slot -> upload map after a restart from the partial uploads on disk; where a
+// slot has several (from before a crash), the newest wins and the rest are deleted.
+func (w *Worker) loadCurrent() error {
+	infos, err := filepath.Glob(filepath.Join(w.Dir, "tus", "*.info"))
 	if err != nil {
 		return err
 	}
+	newest := map[string]time.Time{}
 	for _, path := range infos {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			continue // finished or superseded concurrently
-		}
+		b, err1 := os.ReadFile(path)
+		fi, err2 := os.Stat(path)
 		var info tusd.FileInfo
-		if json.Unmarshal(b, &info) != nil {
+		if err1 != nil || err2 != nil || json.Unmarshal(b, &info) != nil {
 			continue
 		}
-		old, err := sign.ParseUploadToken(w.UploadKey, info.MetaData["token"], time.Unix(0, 0))
-		if err == nil && old.Kind == c.Kind && old.TargetID == c.TargetID && old.Slot == c.Slot {
+		c, err := w.claimsAt(info, time.Unix(0, 0))
+		if err != nil {
+			continue
+		}
+		key := slotKey(c)
+		if t, ok := newest[key]; ok && t.After(fi.ModTime()) {
 			os.Remove(strings.TrimSuffix(path, ".info"))
 			os.Remove(path)
+			continue
+		}
+		newest[key] = fi.ModTime()
+		if old := w.setCurrent(key, info.ID); old != "" {
+			os.Remove(filepath.Join(w.Dir, "tus", old))
+			os.Remove(filepath.Join(w.Dir, "tus", old+".info"))
 		}
 	}
 	return nil
@@ -211,22 +272,24 @@ func (w *Worker) supersede(c sign.UploadClaims) error {
 // preFinish runs when the last byte arrived, before the client gets its response. Whatever happens, the
 // tus copy is gone afterwards: moved to originals/ for a video, or deleted.
 //
-// It runs without the request's cancellation: a client that disconnects after sending the last byte must
-// not turn a good upload into a failed video.
+// It runs without the request's cancellation (a client that disconnects after the last byte must not
+// turn a good upload into a failed video) and under the slot's lock, which serialises it against a new
+// upload of the same slot and, for videos, against the cleanup of local files.
 func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 	ctx := context.WithoutCancel(hook.Context)
 	path := hook.Upload.Storage[filestore.StorageKeyPath]
 	defer os.Remove(path)
 	defer os.Remove(hook.Upload.Storage[filestore.StorageKeyInfoPath])
-	c, err := w.claims(hook.Upload)
+	c, err := w.claimsAt(hook.Upload, time.Unix(0, 0))
 	if err != nil {
 		return tusd.HTTPResponse{}, err
 	}
-	if c.Kind == sign.KindVideo {
-		if id, ok := parseID(c.TargetID); ok {
-			defer w.lockVideo(id)()
-		}
+	key := slotKey(c)
+	defer w.lockSlot(key)()
+	if !w.isCurrent(key, hook.Upload.ID) {
+		return tusd.HTTPResponse{}, errNotFound // replaced by a newer upload of the same slot
 	}
+	defer w.dropCurrent(key, hook.Upload.ID)
 	id, err := w.target(ctx, c)
 	if err == nil {
 		if c.Kind == sign.KindVideo {
@@ -239,14 +302,18 @@ func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 }
 
 // finishVideo checks the format (415/422, which fail the video: the KOL deletes it and uploads again),
-// then moves the file to originals/ and queues it with a conditional 1 -> 2. The caller holds the video's
-// lock and has just seen status 1, so no other finish of this video is between the check and the move.
-// A probe that could not run (timeout, missing tool) is INTERNAL and leaves the video uploading.
+// then moves the file to originals/ and queues it with a conditional 1 -> 2. The caller holds the slot's
+// lock and has just seen status 1. A probe that could not run (timeout, tool missing) is INTERNAL and
+// leaves the video uploading.
 func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size int64) error {
-	if err := w.box.give(path); err != nil {
+	if err := w.box.giveFile(path); err != nil {
 		return err
 	}
-	if err := w.box.probeVideo(ctx, path); err != nil {
+	err := w.box.probeVideo(ctx, path)
+	if terr := w.box.takeFile(path); terr != nil {
+		return terr
+	}
+	if err != nil {
 		if !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) {
 			return err
 		}
@@ -260,12 +327,16 @@ func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size i
 		return err
 	}
 	ok, err := w.st.transition(ctx, id, videoUploading, videoQueued, `, size_bytes = ?`, size)
-	if err != nil || !ok {
-		os.Remove(w.original(id)) // deleted since target() checked; under the lock nothing else moved a file here
-		if err == nil {
-			err = errNotFound
+	if err != nil {
+		// The UPDATE may have committed before the connection failed: keep the file if it did.
+		if st, serr := w.st.videoStatus(ctx, id); serr != nil || st != videoQueued {
+			os.Remove(w.original(id))
 		}
 		return err
+	}
+	if !ok {
+		os.Remove(w.original(id)) // deleted since target() checked
+		return errNotFound
 	}
 	w.Kick()
 	return nil
@@ -279,27 +350,31 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 		return err
 	}
 	defer os.RemoveAll(dir)
-	out := filepath.Join(dir, "avatar.webp")
-	if err := w.box.give(path); err != nil {
+	if err := w.box.giveFile(path); err != nil {
 		return err
 	}
-	if err := w.box.give(dir); err != nil {
+	if err := w.box.giveDir(dir); err != nil {
 		return err
 	}
-	err = w.box.avatarWebp(ctx, path, out)
-	if terr := w.box.take(dir); err == nil {
+	err = w.box.avatarWebp(ctx, path, filepath.Join(dir, "avatar.webp"))
+	if terr := w.box.takeDir(dir); err == nil {
 		err = terr
 	}
 	if err != nil {
 		slog.Info("avatar rejected", "kol_id", kolID, "err", err.Error())
 		return err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return err
 	}
 	key := hex.EncodeToString(b) // a new name per upload, so the CDN never serves a cached old avatar
-	if err := putOutput(ctx, w.Public, media.AvatarObject(kolID, key), out, "image/webp"); err != nil {
+	if err := putOutput(ctx, w.Public, media.AvatarObject(kolID, key), root, "avatar.webp", "image/webp"); err != nil {
 		return err
 	}
 	_, old, err := w.st.avatarKey(ctx, kolID)

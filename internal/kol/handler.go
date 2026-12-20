@@ -51,10 +51,11 @@ var dummyHash = sync.OnceValue(func() []byte {
 	return h
 })
 
-// Login counts failures per KOL + IP (5 per 10 minutes). The attempt is reserved before bcrypt runs, so
-// parallel guesses cannot all pass the check, and handed back on success. The key is the KOL id when the
-// account exists, so spellings the case-insensitive column treats as equal share one budget. An IP over
-// its 401 budget is refused before any bcrypt, which bounds the CPU one IP can spend.
+// Login counts failures per account + IP (5 per 10 minutes) and, like every 401, per IP (30 per minute).
+// Both are reserved before bcrypt runs, so parallel guesses cannot all pass the checks and one IP cannot
+// spend more than its budget of bcrypt CPU, and both are handed back on success. The account column is
+// binary-collated, so the account matches exactly and the limiter key says nothing about which accounts
+// exist.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Account  string `json:"account"`
@@ -65,7 +66,20 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := httpx.ClientIP(r)
-	if h.AuthFails.Exceeded(ip) {
+	ipOver, ipWindow := h.AuthFails.Reserve(ip)
+	if ipOver {
+		h.AuthFails.Release(ip, ipWindow)
+		httpx.WriteError(w, r, httpx.ErrRateLimited)
+		return
+	}
+	limitKey := req.Account + "|" + ip
+	if utf8.RuneCountInString(req.Account) > 64 {
+		limitKey = "|" + ip // no such account can exist; one shared key keeps the limiter map small
+	}
+	over, window := h.LoginFails.Reserve(limitKey)
+	if over {
+		h.LoginFails.Release(limitKey, window)
+		h.AuthFails.Release(ip, ipWindow)
 		httpx.WriteError(w, r, httpx.ErrRateLimited)
 		return
 	}
@@ -76,24 +90,18 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrNotFound) {
 			hash = string(dummyHash())
 		} else if err != nil {
+			h.LoginFails.Release(limitKey, window)
+			h.AuthFails.Release(ip, ipWindow)
 			writeError(w, r, err)
 			return
 		}
 	}
-	limitKey := "account:" + strings.ToLower(req.Account) + "|" + ip
-	if id != 0 {
-		limitKey = "kol:" + strconv.FormatUint(id, 10) + "|" + ip
-	}
-	if h.LoginFails.Hit(limitKey) {
-		httpx.WriteError(w, r, httpx.ErrRateLimited)
-		return
-	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil || id == 0 {
-		h.AuthFails.Hit(ip) // a failed login is a 401 from this IP like any other
-		httpx.WriteError(w, r, httpx.ErrKolLoginFailed)
+		httpx.WriteError(w, r, httpx.ErrKolLoginFailed) // both reservations stay: this was a failure
 		return
 	}
-	h.LoginFails.Release(limitKey)
+	h.LoginFails.Release(limitKey, window)
+	h.AuthFails.Release(ip, ipWindow)
 	token := randomToken()
 	if err := h.Store.SetToken(r.Context(), id, hashToken(token)); err != nil {
 		writeError(w, r, err)

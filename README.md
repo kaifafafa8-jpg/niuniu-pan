@@ -58,6 +58,7 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 
 - 安装 `ffmpeg` 和 `libvips-tools`（含 libheif、libwebp）。
 - 建一个不能登录、不拥有任何文件的系统用户 `niuniu-sandbox`。ffmpeg、ffprobe、vips 都经 `setpriv`（util-linux）切换到它运行：清空 ambient 和 inheritable 能力、设 no_new_privs、环境变量为空。
-- 转码机自身以普通服务用户运行，只额外授予切换用户和改属主的能力（systemd：`AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_CHOWN`）。这些 ambient 能力在普通 setuid 后会被子进程继承，所以必须经 setpriv 清掉；转码机启动时以沙箱身份读 `/proc/self/status`，uid 不对或任何能力不为 0 就拒绝启动。
+- 转码机自身以普通服务用户运行，只额外授予切换用户和改属主的能力（systemd：`AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_CHOWN`）。这些 ambient 能力在普通 setuid 后会被子进程继承，所以必须经 setpriv 清掉；超时后由沙箱身份执行 `kill` 杀掉整个进程组（转码机没有 CAP_KILL，也不需要）。转码机启动时自检：沙箱进程的 uid/gid、附加组、no_new_privs 和全部能力集，四个媒体工具能否启动，以及超时的沙箱进程能否被杀掉；任何一项不对就拒绝启动。
+- 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。
 - Nginx 反代 upload.域名2 时关闭请求缓冲、不限请求体大小（`proxy_request_buffering off; client_max_body_size 0;`），否则 4GB 的分片会先落到 Nginx 的临时目录。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。

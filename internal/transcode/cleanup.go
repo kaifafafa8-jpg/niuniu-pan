@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -99,7 +100,7 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 	}
 	for _, id := range ids {
 		if statuses[id] != videoQueued && !w.isRunning(id) {
-			unlock := w.lockVideo(id) // not between an upload's move to originals/ and its 1 -> 2
+			unlock := w.lockSlot(videoSlot(id)) // not between an upload's move to originals/ and its 1 -> 2
 			if st, err := w.st.videoStatus(ctx, id); err == nil && st != videoQueued {
 				w.cleanLocal(id)
 			}
@@ -146,30 +147,64 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	return media.DeleteKeys(ctx, w.Public, avatarKeys)
 }
 
+// errTooMany stops a listing once the sweep is over its cap anyway.
+var errTooMany = errors.New("over the orphan cap")
+
 // orphanSegments lists old segments of videos that are neither queued (segments may be uploading right
-// now) nor playable.
+// now) nor playable. It resolves statuses page by page and keeps only orphan keys, so memory follows the
+// orphans, not the library; past the cap it stops listing.
 func (w *Worker) orphanSegments(ctx context.Context, cutoff time.Time) ([]string, error) {
-	byVideo := map[uint64][]string{}
+	var out []string
+	known := map[uint64]bool{} // id -> orphan
+	var page []media.Object
+	flush := func() error {
+		var ids []uint64
+		for _, o := range page {
+			if id, _ := idAfter(o.Key, "videos/"); !hasKey(known, id) {
+				ids = append(ids, id)
+				known[id] = false
+			}
+		}
+		statuses, err := w.st.videoStatuses(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			st := statuses[id]
+			known[id] = st != videoQueued && st != videoPlayable
+		}
+		for _, o := range page {
+			if id, _ := idAfter(o.Key, "videos/"); known[id] {
+				out = append(out, o.Key)
+			}
+		}
+		page = page[:0]
+		if len(out) > maxOrphans {
+			return errTooMany
+		}
+		return nil
+	}
 	err := w.Videos.List(ctx, "videos/", func(o media.Object) error {
-		if id, ok := idAfter(o.Key, "videos/"); ok && o.Modified.Before(cutoff) {
-			byVideo[id] = append(byVideo[id], o.Key)
+		if _, ok := idAfter(o.Key, "videos/"); ok && o.Modified.Before(cutoff) {
+			page = append(page, o)
+		}
+		if len(page) >= 1000 {
+			return flush()
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = flush()
 	}
-	statuses, err := w.st.videoStatuses(ctx, mapKeys(byVideo))
-	if err != nil {
-		return nil, err
+	if errors.Is(err, errTooMany) {
+		err = nil
 	}
-	var out []string
-	for id, keys := range byVideo {
-		if st := statuses[id]; st != videoQueued && st != videoPlayable {
-			out = append(out, keys...)
-		}
-	}
-	return out, nil
+	return out, err
+}
+
+func hasKey(m map[uint64]bool, k uint64) bool {
+	_, ok := m[k]
+	return ok
 }
 
 // orphanAvatars lists old avatar files that are not their KOL's current avatar.

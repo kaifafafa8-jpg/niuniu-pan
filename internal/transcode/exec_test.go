@@ -80,17 +80,20 @@ func TestCheckProbe(t *testing.T) {
 }
 
 func TestCheckStatus(t *testing.T) {
-	ok := "Name:\tcat\nUid:\t998\t998\t998\t998\nGid:\t998\t998\t998\t998\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\n"
-	if err := checkStatus(ok, 998); err != nil {
+	ok := "Name:\tcat\nUid:\t998\t998\t998\t998\nGid:\t997\t997\t997\t997\nGroups:\t\nNoNewPrivs:\t1\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\n"
+	if err := checkStatus(ok, 998, 997); err != nil {
 		t.Fatal(err)
 	}
 	for name, st := range map[string]string{
 		"inherited caps": strings.Replace(ok, "CapEff:\t0000000000000000", "CapEff:\t00000000000000c1", 1),
 		"ambient caps":   strings.Replace(ok, "CapAmb:\t0000000000000000", "CapAmb:\t00000000000000c1", 1),
 		"other uid":      strings.Replace(ok, "Uid:\t998\t998\t998\t998", "Uid:\t998\t0\t998\t998", 1),
+		"other gid":      strings.Replace(ok, "Gid:\t997\t997\t997\t997", "Gid:\t997\t1000\t997\t997", 1),
+		"groups kept":    strings.Replace(ok, "Groups:\t", "Groups:\t27", 1),
+		"privs allowed":  strings.Replace(ok, "NoNewPrivs:\t1", "NoNewPrivs:\t0", 1),
 		"truncated":      "Uid:\t998\t998\t998\t998\n",
 	} {
-		if checkStatus(st, 998) == nil {
+		if checkStatus(st, 998, 997) == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -104,12 +107,33 @@ func TestSandboxEmptyEnvironment(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("env in sandbox = %q %v", out, err)
 	}
+	out, err = sandbox{}.run(context.Background(), time.Minute, "/usr/bin/env")
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("env in sandbox = %q %v", out, err)
+	}
 	start := time.Now()
 	if _, err := (sandbox{}).run(context.Background(), 100*time.Millisecond, "/bin/sh", "-c", "sleep 30 & wait"); err == nil {
 		t.Fatal("timeout not enforced")
 	}
-	if time.Since(start) > 20*time.Second {
+	if time.Since(start) > 5*time.Second {
 		t.Fatal("timeout did not kill the process group")
+	}
+	// A tool that exits but leaves a child holding its output returns at once, and the child is killed.
+	start = time.Now()
+	if _, err := (sandbox{}).run(context.Background(), time.Minute, "/bin/sh", "-c", "sleep 30 & exit 0"); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("waited for the straggler")
+	}
+	// Exit 127 (the tool could not be started) is not a verdict on the input; other failures are.
+	_, err = sandbox{}.run(context.Background(), time.Minute, "/bin/sh", "-c", "exit 127")
+	if err == nil || refused(err) {
+		t.Fatalf("exit 127 = %v, refused %v", err, refused(err))
+	}
+	_, err = sandbox{}.run(context.Background(), time.Minute, "/bin/sh", "-c", "exit 1")
+	if !refused(err) {
+		t.Fatalf("exit 1 = %v, want refused", err)
 	}
 }
 

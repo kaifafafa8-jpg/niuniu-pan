@@ -122,15 +122,12 @@ func TestRule_KolLoginRateLimit(t *testing.T) {
 	if st, out := e.do(good); st != http.StatusOK {
 		t.Fatalf("after the window = %d %v", st, out)
 	}
-	// Spellings the case-insensitive column treats as the same account share its budget.
-	e.now = e.now.Add(10 * time.Minute)
-	for i := range 5 {
-		variant := bad
-		variant.body = map[string]string{"account": strings.ToUpper(k.account[:i+1]) + k.account[i+1:], "password": "x"}
-		e.do(variant)
-	}
-	st, out = e.do(good)
-	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	// Accounts match exactly: another spelling is another (missing) account and cannot log in.
+	variant := good
+	variant.ip = "10.8.0.3"
+	variant.body = map[string]string{"account": strings.ToUpper(k.account), "password": k.password}
+	st, out = e.do(variant)
+	expectErr(t, st, out, http.StatusUnauthorized, "KOL_LOGIN_FAILED")
 	// Parallel guesses cannot all slip under the limit.
 	e.now = e.now.Add(10 * time.Minute)
 	var wg sync.WaitGroup
@@ -151,6 +148,13 @@ func TestRule_KolLoginRateLimit(t *testing.T) {
 	if evaluated != 5 {
 		t.Fatalf("%d parallel guesses were evaluated, want 5", evaluated)
 	}
+	// One IP gets at most its 401 budget (30 a minute) of bcrypt, whatever account names it rotates through.
+	e.now = e.now.Add(10 * time.Minute)
+	for i := range 30 {
+		e.do(call{method: "POST", path: "/api/v1/kol/login", ip: "10.8.0.9", body: map[string]string{"account": fmt.Sprint("x", i), "password": "x"}})
+	}
+	st, out = e.do(call{method: "POST", path: "/api/v1/kol/login", ip: "10.8.0.9", body: map[string]string{"account": k.account, "password": k.password}})
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
 	// A missing account is limited the same way, so the limiter does not reveal which accounts exist.
 	ghost := bad
 	ghost.body = map[string]string{"account": "ghost", "password": "x"}

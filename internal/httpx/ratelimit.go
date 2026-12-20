@@ -44,13 +44,23 @@ func (l *Limiter) roll() {
 	}
 }
 
-// Release takes back one Hit of this window, for callers that reserve an attempt before evaluating it
-// and count only failures.
-func (l *Limiter) Release(key string) {
+// Reserve counts one attempt before it is evaluated, atomically, so parallel attempts cannot all pass a
+// check; it reports whether the key is now over the limit and the window the attempt was counted in.
+func (l *Limiter) Reserve(key string) (over bool, window int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roll()
-	if l.counts[key] > 0 {
+	l.counts[key]++
+	return l.counts[key] > l.max, l.window
+}
+
+// Release takes back a reservation that turned out not to count (e.g. a successful login). A reservation
+// from a window that has since rolled is already gone and is ignored.
+func (l *Limiter) Release(key string, window int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roll()
+	if window == l.window && l.counts[key] > 0 {
 		l.counts[key]--
 	}
 }
