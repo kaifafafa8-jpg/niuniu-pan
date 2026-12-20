@@ -58,13 +58,14 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 	store.UseIn(composer)
 	memorylocker.New().UseIn(composer) // one transcoder instance, so in-memory locks suffice
 	cors := tusd.DefaultCorsConfig
-	cors.AllowOrigin = regexp.MustCompile("^" + regexp.QuoteMeta(w.Origin) + "$")
+	origin := "https://kol." + w.DriveHost
+	cors.AllowOrigin = regexp.MustCompile("^" + regexp.QuoteMeta(origin) + "$")
 	cors.ExposeHeaders = "Location, Upload-Offset, Upload-Length, Tus-Resumable"
 	h, err := tusd.NewHandler(tusd.Config{
 		StoreComposer: composer,
 		// Absolute, because Nginx terminates TLS: from a relative path tusd would build an http:// Location
 		// out of the plain request it sees, and an https page cannot follow it (mixed content).
-		BasePath:                  "https://upload." + strings.TrimPrefix(w.Origin, "https://") + basePath,
+		BasePath:                  "https://upload." + w.DriveHost + basePath,
 		MaxSize:                   4 << 30,
 		DisableDownload:           true,
 		DisableTermination:        true,
@@ -84,7 +85,7 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 		if r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == strings.Trim(basePath, "/") {
 			// No creation-with-upload: bytes may only arrive by PATCH to the slot's current upload.
 			if r.Header.Get("Content-Type") == "application/offset+octet-stream" {
-				writeTusError(rw, r, w.Origin, errNoCreationWithUpload)
+				writeTusError(rw, r, origin, errNoCreationWithUpload)
 				return
 			}
 			tus.ServeHTTP(rw, r)
@@ -99,12 +100,12 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 		id, ok := strings.CutPrefix(r.URL.Path, basePath)
 		id = strings.Trim(id, "/")
 		if !ok || !uploadID.MatchString(id) {
-			writeTusError(rw, r, w.Origin, errNotFound)
+			writeTusError(rw, r, origin, errNotFound)
 			return
 		}
 		up, err := store.GetUpload(r.Context(), id)
 		if err != nil {
-			writeTusError(rw, r, w.Origin, errNotFound)
+			writeTusError(rw, r, origin, errNotFound)
 			return
 		}
 		info, err := up.GetInfo(r.Context())
@@ -116,7 +117,7 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 			err = errNotFound // replaced by a newer upload of the same slot
 		}
 		if err != nil {
-			writeTusError(rw, r, w.Origin, err)
+			writeTusError(rw, r, origin, err)
 			return
 		}
 		tus.ServeHTTP(rw, r)

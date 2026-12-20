@@ -73,7 +73,7 @@ func main() {
 	}
 	w := &transcode.Worker{
 		DB: db, Videos: videos, Public: public, ContentKey: contentKey, UploadKey: uploadKey, PostDirKey: postDirKey,
-		Dir: dataDir, Origin: "https://" + strings.ToLower(env("DRIVE_HOST")), Sandbox: sandbox,
+		Dir: dataDir, DriveHost: strings.ToLower(env("DRIVE_HOST")), Sandbox: sandbox,
 		DeleteOrphans: os.Getenv("ORPHAN_DELETE") == "1", Now: time.Now,
 	}
 	if err := w.Init(); err != nil {

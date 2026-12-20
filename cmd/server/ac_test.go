@@ -28,6 +28,7 @@ import (
 
 const (
 	driveHost    = "drive.test"
+	kolHost      = "kol.drive.test"
 	discoverHost = "discover.test"
 	staticHost   = "static.discover.test"
 	cdnHost      = "cdn.test"
@@ -112,6 +113,9 @@ func (e *env) raw(c call) *httptest.ResponseRecorder {
 	e.t.Helper()
 	if c.host == "" {
 		c.host = driveHost
+		if strings.HasPrefix(c.path, "/api/v1/kol/") {
+			c.host = kolHost
+		}
 	}
 	if c.ip == "" {
 		c.ip = "10.0.0.1"
@@ -363,6 +367,12 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: discoverHost, method: "GET", path: "/api/v1/feed/"},
 		{host: discoverHost, method: "GET", path: "/api/v1/nope"},
 		{host: staticHost, method: "GET", path: "/api/v1/feed"},
+		// v1.3: the KOL API lives only on the KOL host, and nothing else does.
+		{host: driveHost, method: "POST", path: "/api/v1/kol/login"},
+		{host: driveHost, method: "GET", path: "/api/v1/kol/me"},
+		{host: kolHost, method: "GET", path: "/api/v1/me", token: u.token},
+		{host: kolHost, method: "POST", path: "/api/v1/users"},
+		{host: kolHost, method: "GET", path: "/api/v1/feed"},
 	} {
 		st, out := e.do(c)
 		if st != http.StatusNotFound || errCode(out) != "NOT_FOUND" {

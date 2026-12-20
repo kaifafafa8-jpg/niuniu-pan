@@ -92,9 +92,14 @@ func TestAC16_KolLoginIsSeparateFromUsers(t *testing.T) {
 	if st, _ := e.do(call{method: "GET", path: "/api/v1/kol/me", token: second}); st != http.StatusOK {
 		t.Fatalf("latest kol token got %d", st)
 	}
-	// The KOL API is a drive-domain API: other origins and other hosts are refused.
-	st, out = e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: "https://" + discoverHost})
-	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+	// The KOL API accepts only its own origin (v1.3): not the discover page, and not the user shell either.
+	for _, origin := range []string{"https://" + discoverHost, "https://" + driveHost} {
+		st, out = e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: origin})
+		expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+	}
+	if st, _ := e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: "https://" + kolHost}); st != http.StatusOK {
+		t.Fatalf("kol origin got %d", st)
+	}
 	st, out = e.do(call{host: discoverHost, method: "GET", path: "/api/v1/kol/me", token: second})
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 }

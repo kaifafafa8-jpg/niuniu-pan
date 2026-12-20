@@ -142,23 +142,27 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
 	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
-	kolAuthed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(origin, kols.Auth(h)) }
-	mux.Handle("POST "+driveHost+"/api/v1/kol/login", httpx.CheckOrigin(origin, http.HandlerFunc(kols.Login)))
-	mux.Handle("GET "+driveHost+"/api/v1/kol/me", kolAuthed(kols.GetMe))
-	mux.Handle("PATCH "+driveHost+"/api/v1/kol/me", kolAuthed(kols.PatchMe))
-	mux.Handle("POST "+driveHost+"/api/v1/kol/me/avatar-upload", kolAuthed(kols.AvatarUpload))
-	mux.Handle("GET "+driveHost+"/api/v1/kol/folders", kolAuthed(kols.ListFolders))
-	mux.Handle("POST "+driveHost+"/api/v1/kol/folders", kolAuthed(kols.CreateFolder))
-	mux.Handle("PATCH "+driveHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.RenameFolder))
-	mux.Handle("DELETE "+driveHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.DeleteFolder))
-	mux.Handle("GET "+driveHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.ListVideos))
-	mux.Handle("POST "+driveHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.CreateVideo))
-	mux.Handle("PATCH "+driveHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.RenameVideo))
-	mux.Handle("DELETE "+driveHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.DeleteVideo))
-	mux.Handle("GET "+driveHost+"/api/v1/kol/posts", kolAuthed(kols.ListPosts))
-	mux.Handle("POST "+driveHost+"/api/v1/kol/posts", kolAuthed(kols.CreatePost))
-	mux.Handle("PUT "+driveHost+"/api/v1/kol/posts/{post_id}/hidden", kolAuthed(kols.SetPostHidden))
-	mux.Handle("DELETE "+driveHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.DeletePost))
+	// The KOL back office (page and API) has its own host, so its localStorage is out of reach of the
+	// user shell on the drive host, and the other way round.
+	kolHost := "kol." + driveHost
+	kolOrigin := "https://" + kolHost
+	kolAuthed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(kolOrigin, kols.Auth(h)) }
+	mux.Handle("POST "+kolHost+"/api/v1/kol/login", httpx.CheckOrigin(kolOrigin, http.HandlerFunc(kols.Login)))
+	mux.Handle("GET "+kolHost+"/api/v1/kol/me", kolAuthed(kols.GetMe))
+	mux.Handle("PATCH "+kolHost+"/api/v1/kol/me", kolAuthed(kols.PatchMe))
+	mux.Handle("POST "+kolHost+"/api/v1/kol/me/avatar-upload", kolAuthed(kols.AvatarUpload))
+	mux.Handle("GET "+kolHost+"/api/v1/kol/folders", kolAuthed(kols.ListFolders))
+	mux.Handle("POST "+kolHost+"/api/v1/kol/folders", kolAuthed(kols.CreateFolder))
+	mux.Handle("PATCH "+kolHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.RenameFolder))
+	mux.Handle("DELETE "+kolHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.DeleteFolder))
+	mux.Handle("GET "+kolHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.ListVideos))
+	mux.Handle("POST "+kolHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.CreateVideo))
+	mux.Handle("PATCH "+kolHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.RenameVideo))
+	mux.Handle("DELETE "+kolHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.DeleteVideo))
+	mux.Handle("GET "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.ListPosts))
+	mux.Handle("POST "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.CreatePost))
+	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/hidden", kolAuthed(kols.SetPostHidden))
+	mux.Handle("DELETE "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.DeletePost))
 	// The discover domain is same-origin with its iframe page: no Origin check and no CORS (contract).
 	discoverHost := cfg.discoverHost
 	mux.HandleFunc("GET "+discoverHost+"/api/v1/feed", discovers.Feed)
