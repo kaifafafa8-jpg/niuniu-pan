@@ -100,7 +100,7 @@ function remove(v: KolVideo) {
     <table v-if="videos.length">
       <tr><th>标题</th><th>状态</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
       <tr v-for="v in videos" :key="v.id">
-        <td>{{ v.title }}</td>
+        <td class="wrap">{{ v.title }}</td>
         <td>
           <template v-if="uploads.get(key(v.id))?.error === null">
             <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%

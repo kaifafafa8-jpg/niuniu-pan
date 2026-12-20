@@ -40,7 +40,7 @@ function remove(f: Folder) {
     <table v-if="folders.length">
       <tr><th>名称</th><th>帖子</th><th>创建时间</th><th></th></tr>
       <tr v-for="f in folders" :key="f.id">
-        <td><RouterLink :to="`/folders/${f.id}`">{{ f.name }}</RouterLink></td>
+        <td class="wrap"><RouterLink :to="`/folders/${f.id}`">{{ f.name }}</RouterLink></td>
         <td><span v-if="f.post_id" class="tag">已发帖</span></td>
         <td class="muted">{{ time(f.created_at) }}</td>
         <td class="actions">

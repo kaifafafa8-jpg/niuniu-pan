@@ -138,7 +138,7 @@ function remove(p: KolPost) {
             <video v-if="p.media_type === 2 && p.video_url" :src="p.video_url" class="thumb" preload="metadata" />
           </template>
         </td>
-        <td style="white-space: pre-wrap; max-width: 360px">{{ p.text.length > 80 ? p.text.slice(0, 80) + '…' : p.text }}</td>
+        <td class="wrap" style="white-space: pre-wrap">{{ p.text.length > 80 ? p.text.slice(0, 80) + '…' : p.text }}</td>
         <td>{{ p.folder.name }}</td>
         <td :class="{ err: state(p).bad }">{{ state(p).text }}</td>
         <td class="muted">{{ time(p.published_at) }}</td>

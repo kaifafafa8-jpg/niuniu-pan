@@ -73,7 +73,9 @@ button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 .back { display: inline-block; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
 
 table { width: 100%; border-collapse: collapse; margin-top: 20px; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th, td { text-align: left; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+/* Only free text wraps; statuses, sizes and times stay on one line. */
+td.wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; }
 th { color: var(--muted); font-weight: 400; font-size: 13px; }
 tr:hover td { background: #f5f3ec; }
 td.actions { white-space: nowrap; text-align: right; padding-right: 0; }
