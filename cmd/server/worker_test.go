@@ -93,6 +93,10 @@ func (we *workerEnv) upload(token string, data []byte) *httptest.ResponseRecorde
 		we.t.Fatalf("tus create = %d %s", c.Code, c.Body)
 	}
 	loc := c.Header().Get("Location")
+	// The test request is plain http, as behind Nginx; the browser page is https and needs an https Location.
+	if !strings.HasPrefix(loc, "https://upload."+driveHost+"/files/") {
+		we.t.Fatalf("tus Location = %q, want https://upload.%s/files/...", loc, driveHost)
+	}
 	half := len(data) / 2
 	if p := we.patch(loc, 0, data[:half]); p.Code != http.StatusNoContent {
 		we.t.Fatalf("tus patch 1 = %d %s", p.Code, p.Body)

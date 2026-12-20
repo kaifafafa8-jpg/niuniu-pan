@@ -61,8 +61,10 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 	cors.AllowOrigin = regexp.MustCompile("^" + regexp.QuoteMeta(w.Origin) + "$")
 	cors.ExposeHeaders = "Location, Upload-Offset, Upload-Length, Tus-Resumable"
 	h, err := tusd.NewHandler(tusd.Config{
-		StoreComposer:             composer,
-		BasePath:                  basePath,
+		StoreComposer: composer,
+		// Absolute, because Nginx terminates TLS: from a relative path tusd would build an http:// Location
+		// out of the plain request it sees, and an https page cannot follow it (mixed content).
+		BasePath:                  "https://upload." + strings.TrimPrefix(w.Origin, "https://") + basePath,
 		MaxSize:                   4 << 30,
 		DisableDownload:           true,
 		DisableTermination:        true,
