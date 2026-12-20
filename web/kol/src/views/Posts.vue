@@ -23,6 +23,7 @@ let seq = 0
 async function load() {
   const n = ++seq
   await list.load()
+  if (n !== seq) return
   try {
     const f = await fetchAll<Folder>('/folders')
     if (n === seq) folders.value = f // an older overlapping load must not win

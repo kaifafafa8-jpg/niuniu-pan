@@ -19,7 +19,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | 变量 | 说明 |
 | --- | --- |
 | `MYSQL_DSN` | 例如 `app:pw@tcp(rds-host:3306)/niuniu`；时区参数由程序强制设为 UTC |
-| `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin |
+| `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin，并推导出 `kol.域名2`（KOL 后台）和 `upload.域名2`（转码机） |
 | `DISCOVER_HOST` | 域名1，发现页 iframe 和它的接口（`/api/v1/feed`、`/api/v1/kols/...`） |
 | `STATIC_HOST` | static.域名1，例如 `static.example.com`，公开媒体（头像、帖子媒体）的 CDN 域名 |
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
@@ -70,7 +70,7 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 
 Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`。
 
-部署在独立子域名 `kol.域名2`（由 `DRIVE_HOST` 推导，不另设变量）：Nginx 把 `web/kol/dist` 放在根路径（hash 路由，不需要回退规则），把 `/api/` 反代到 API 服务。KOL 接口只在这个域名上，只接受 `https://kol.域名2` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
+部署在独立子域名 `kol.域名2`（由 `DRIVE_HOST` 推导，不另设变量）：Nginx 把 `web/kol/dist` 放在根路径（hash 路由，不需要回退规则），把 `/api/` 反代到 API 服务，和域名2 的站点一样原样传 `Host` 并设置 `X-Real-IP`（不传 `Host` 所有 KOL 接口都是 404；不设 `X-Real-IP` 所有 KOL 共用一个限流计数）。`kol.域名2` 需要自己的 DNS 记录和证书。KOL 接口只在这个域名上，只接受 `https://kol.域名2` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
 - 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。

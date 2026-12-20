@@ -79,7 +79,8 @@ export function pager<T>(path: string, items: Ref<T[]>, error: Ref<string>) {
       items.value = out
       more.value = cursor !== null
     } catch (e) {
-      if (n === seq) error.value = errorText(e)
+      if (n !== seq) return latest
+      error.value = errorText(e)
     }
   }
   const load = () => (latest = read(++seq))

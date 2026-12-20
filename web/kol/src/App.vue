@@ -63,7 +63,7 @@ button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 .btn { position: relative; margin: 0; font-size: 14px; }
 /* A file input inside a label.btn: out of sight but still reachable by keyboard. */
 .btn input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
-.btn:focus-within { outline: 2px solid var(--clay); outline-offset: 2px; }
+.btn:has(input:focus-visible) { outline: 2px solid var(--clay); outline-offset: 2px; }
 
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row > input[type=text] { flex: 1; min-width: 200px; }
