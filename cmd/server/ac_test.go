@@ -24,6 +24,7 @@ import (
 const (
 	driveHost    = "drive.test"
 	discoverHost = "discover.test"
+	staticHost   = "static.discover.test"
 )
 
 var testDB *sql.DB
@@ -67,7 +68,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
-	e.h = newServer(testDB, driveHost, bytes.Repeat([]byte{7}, 32), func() time.Time { return e.now })
+	e.h = newServer(testDB, driveHost, staticHost, bytes.Repeat([]byte{7}, 32), func() time.Time { return e.now })
 	return e
 }
 
@@ -100,6 +101,9 @@ func (e *env) do(c call) (int, map[string]any) {
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
 	var out map[string]any
+	if w.Code == http.StatusNoContent && w.Body.Len() == 0 {
+		return w.Code, nil
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		e.t.Fatalf("%s %s: non-JSON body %q", c.method, c.path, w.Body.String())
 	}
@@ -201,6 +205,16 @@ func TestAC05_BannedUserIsRejectedEverywhere(t *testing.T) {
 	// A banned login must not rotate the session either.
 	st, out = e.me(u.token)
 	expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+	for _, c := range []call{
+		{method: "POST", path: "/api/v1/saves", body: map[string]string{"folder_id": "1"}},
+		{method: "GET", path: "/api/v1/saves"},
+		{method: "DELETE", path: "/api/v1/saves/1"},
+		{method: "GET", path: "/api/v1/saves/1/videos"},
+	} {
+		c.token = u.token
+		st, out = e.do(c)
+		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+	}
 }
 
 func TestAC12_MembershipComesFromExpiryAndServerTime(t *testing.T) {
@@ -240,6 +254,9 @@ func TestAC26_DriveAPIRejectsForeignOrigin(t *testing.T) {
 
 	u := e.createUser()
 	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + discoverHost})
+	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+
+	st, out = e.do(call{method: "POST", path: "/api/v1/saves", token: u.token, body: map[string]string{"folder_id": "1"}, origin: "https://" + discoverHost})
 	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
 
 	st, out = e.do(call{method: "POST", path: "/api/v1/sessions", body: map[string]string{"recovery_code": u.code}, origin: "null"})
@@ -283,6 +300,8 @@ func TestRule_HostWhitelist(t *testing.T) {
 	for _, c := range []call{
 		{host: discoverHost, method: "GET", path: "/api/v1/me", token: u.token},
 		{host: discoverHost, method: "POST", path: "/api/v1/users"},
+		{host: discoverHost, method: "GET", path: "/api/v1/saves", token: u.token},
+		{host: discoverHost, method: "POST", path: "/api/v1/saves", token: u.token},
 		{host: "evil.test", method: "GET", path: "/api/v1/me", token: u.token},
 		{method: "GET", path: "/api/v1/nope", token: u.token},
 		{method: "GET", path: "/api/v1/users"},
