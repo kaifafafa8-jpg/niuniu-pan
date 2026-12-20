@@ -42,7 +42,7 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 	w := &transcode.Worker{
 		DB: testDB, Videos: e.videos, Public: public, ContentKey: testContentKey,
 		UploadKey: sign.Key(testSignMaster, "upload"), PostDirKey: sign.Key(testSignMaster, "post-dir"),
-		Dir: t.TempDir(), Origin: "https://" + driveHost,
+		Dir: t.TempDir(), DriveHost: driveHost,
 		DeleteOrphans: true, Now: func() time.Time { return e.now },
 	}
 	if err := w.Init(); err != nil {
@@ -93,6 +93,10 @@ func (we *workerEnv) upload(token string, data []byte) *httptest.ResponseRecorde
 		we.t.Fatalf("tus create = %d %s", c.Code, c.Body)
 	}
 	loc := c.Header().Get("Location")
+	// The test request is plain http, as behind Nginx; the browser page is https and needs an https Location.
+	if !strings.HasPrefix(loc, "https://upload."+driveHost+"/files/") {
+		we.t.Fatalf("tus Location = %q, want https://upload.%s/files/...", loc, driveHost)
+	}
 	half := len(data) / 2
 	if p := we.patch(loc, 0, data[:half]); p.Code != http.StatusNoContent {
 		we.t.Fatalf("tus patch 1 = %d %s", p.Code, p.Body)
@@ -307,14 +311,16 @@ func TestRule_UploadToken(t *testing.T) {
 	avatarTok := we.kolDo(k, "POST", "/me/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)["token"].(string)
 	expectTusErr(t, we.create(avatarTok, 2<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
 
-	// CORS answers only the drive origin.
-	pre := we.tus("OPTIONS", "/files/", map[string]string{"Origin": "https://" + driveHost, "Access-Control-Request-Method": "POST"}, nil)
-	if pre.Header().Get("Access-Control-Allow-Origin") != "https://"+driveHost {
-		t.Fatalf("preflight from drive = %d %v", pre.Code, pre.Header())
+	// CORS answers only the KOL back office's origin; the user shell on the drive host never uploads.
+	pre := we.tus("OPTIONS", "/files/", map[string]string{"Origin": "https://kol." + driveHost, "Access-Control-Request-Method": "POST"}, nil)
+	if pre.Header().Get("Access-Control-Allow-Origin") != "https://kol."+driveHost {
+		t.Fatalf("preflight from the back office = %d %v", pre.Code, pre.Header())
 	}
-	pre = we.tus("OPTIONS", "/files/", map[string]string{"Origin": "https://evil.test", "Access-Control-Request-Method": "POST"}, nil)
-	if pre.Header().Get("Access-Control-Allow-Origin") != "" || pre.Code != http.StatusForbidden {
-		t.Fatalf("preflight from elsewhere = %d %v", pre.Code, pre.Header())
+	for _, origin := range []string{"https://evil.test", "https://" + driveHost} {
+		pre = we.tus("OPTIONS", "/files/", map[string]string{"Origin": origin, "Access-Control-Request-Method": "POST"}, nil)
+		if pre.Header().Get("Access-Control-Allow-Origin") != "" || pre.Code != http.StatusForbidden {
+			t.Fatalf("preflight from %s = %d %v", origin, pre.Code, pre.Header())
+		}
 	}
 }
 

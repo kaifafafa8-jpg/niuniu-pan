@@ -328,7 +328,7 @@ func TestRule_Pagination(t *testing.T) {
 
 	f := folders[0]
 	var vids []string
-	for i := range 51 {
+	for i := range 101 {
 		vids = append(vids, e.addVideo(f, fmt.Sprint(i), 3))
 	}
 	if got := walk("/api/v1/saves/"+f+"/videos", "id"); strings.Join(got, ",") != strings.Join(vids, ",") {
@@ -337,8 +337,8 @@ func TestRule_Pagination(t *testing.T) {
 	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos"); len(got) != 20 {
 		t.Fatalf("default limit gave %d items, want 20", len(got))
 	}
-	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=100"); len(got) != 50 {
-		t.Fatalf("limit=100 gave %d items, want 50", len(got))
+	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=200"); len(got) != 100 {
+		t.Fatalf("limit=200 gave %d items, want 100", len(got))
 	}
 	for _, q := range []string{"limit=0", "limit=abc", "limit=-1", "cursor=!!!", "cursor=eA", "cursor=MXwy"} {
 		st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos?" + q, token: u.token})

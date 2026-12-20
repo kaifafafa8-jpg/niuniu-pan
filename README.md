@@ -19,7 +19,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | 变量 | 说明 |
 | --- | --- |
 | `MYSQL_DSN` | 例如 `app:pw@tcp(rds-host:3306)/niuniu`；时区参数由程序强制设为 UTC |
-| `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin |
+| `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin，并推导出 `kol.域名2`（KOL 后台）和 `upload.域名2`（转码机） |
 | `DISCOVER_HOST` | 域名1，发现页 iframe 和它的接口（`/api/v1/feed`、`/api/v1/kols/...`） |
 | `STATIC_HOST` | static.域名1，例如 `static.example.com`，公开媒体（头像、帖子媒体）的 CDN 域名 |
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
@@ -43,7 +43,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | 变量 | 说明 |
 | --- | --- |
 | `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE |
-| `DRIVE_HOST` | 域名2，tus 入口只允许 `https://域名2` 跨域 |
+| `DRIVE_HOST` | 域名2。tus 入口在 `upload.域名2`，只允许 `https://kol.域名2`（KOL 后台）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子公开目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
 | `CONTENT_MASTER_KEY` | 与 API 相同 |
@@ -65,3 +65,13 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 - 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。
 - Nginx 反代 upload.域名2 时关闭请求缓冲、不限请求体大小（`proxy_request_buffering off; client_max_body_size 0;`），否则 4GB 的分片会先落到 Nginx 的临时目录。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。
+
+## KOL 后台网页（`web/kol`）
+
+Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`。
+
+部署在独立子域名 `kol.域名2`（由 `DRIVE_HOST` 推导，不另设变量）：Nginx 把 `web/kol/dist` 放在根路径（hash 路由，不需要回退规则），把 `/api/` 反代到 API 服务，和域名2 的站点一样原样传 `Host` 并设置 `X-Real-IP`（不传 `Host` 所有 KOL 接口都是 404；不设 `X-Real-IP` 所有 KOL 共用一个限流计数）。`kol.域名2` 需要自己的 DNS 记录和证书。KOL 接口只在这个域名上，只接受 `https://kol.域名2` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
+
+- 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
+- 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。
+- 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。

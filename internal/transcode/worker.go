@@ -41,8 +41,9 @@ type Worker struct {
 	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
 	// job.name: "123" for video 123, "p123" for post 123.
 	Dir string
-	// Origin is the only origin the tus entry allows (https://<domain2>).
-	Origin string
+	// DriveHost is domain2. The tus entry lives on upload.<domain2> and allows one origin, the KOL back
+	// office on kol.<domain2>.
+	DriveHost string
 	// Sandbox is the low-privilege user ffmpeg, ffprobe and vips run as. Nil only in tests.
 	Sandbox *SandboxUser
 	// DeleteOrphans turns the orphan sweep from log-only into real deletes (log-only for the first two weeks).
