@@ -1,0 +1,427 @@
+package transcode
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tus/tusd/v2/pkg/filestore"
+	tusd "github.com/tus/tusd/v2/pkg/handler"
+	"github.com/tus/tusd/v2/pkg/memorylocker"
+	expslog "golang.org/x/exp/slog"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
+)
+
+const basePath = "/files/"
+
+// appError builds the contract's JSON error body for a tus response.
+func appError(status int, code, message string) tusd.Error {
+	b, _ := json.Marshal(map[string]any{"error": map[string]string{"code": code, "message": message}})
+	return tusd.Error{ErrorCode: code, Message: message, HTTPResponse: tusd.HTTPResponse{
+		StatusCode: status, Body: string(b), Header: tusd.HTTPHeader{"Content-Type": "application/json; charset=utf-8"},
+	}}
+}
+
+var (
+	errSignature            = appError(http.StatusForbidden, "SIGNATURE_INVALID", "上传凭证无效或已过期")
+	errTooLarge             = appError(http.StatusRequestEntityTooLarge, "MEDIA_INVALID", "文件超过大小上限")
+	errBadType              = appError(http.StatusUnsupportedMediaType, "MEDIA_INVALID", "文件格式不支持")
+	errUnprocessed          = appError(http.StatusUnprocessableEntity, "MEDIA_INVALID", "文件处理失败")
+	errNotFound             = appError(http.StatusNotFound, "NOT_FOUND", "不存在")
+	errState                = appError(http.StatusConflict, "INVALID_STATE", "当前状态不允许上传")
+	errDeferred             = appError(http.StatusBadRequest, "INVALID_ARGUMENT", "必须声明文件长度")
+	errNoCreationWithUpload = appError(http.StatusBadRequest, "INVALID_ARGUMENT", "创建上传时不能带数据")
+	errInternal             = appError(http.StatusInternalServerError, "INTERNAL", "服务端错误")
+)
+
+// UploadHandler is the tus entry (upload.<domain2>/files/). The token travels in Upload-Metadata "token"
+// on creation and is stored with the upload; every later PATCH and HEAD re-verifies that stored token,
+// so an upload cannot be continued after its token expired. The upload id itself is 128 random bits.
+func (w *Worker) UploadHandler() (http.Handler, error) {
+	store := filestore.New(filepath.Join(w.Dir, "tus"))
+	store.FileModePerm = 0o600 // only the file handed to the sandbox user becomes readable to it, by chown
+	composer := tusd.NewStoreComposer()
+	store.UseIn(composer)
+	memorylocker.New().UseIn(composer) // one transcoder instance, so in-memory locks suffice
+	cors := tusd.DefaultCorsConfig
+	cors.AllowOrigin = regexp.MustCompile("^" + regexp.QuoteMeta(w.Origin) + "$")
+	cors.ExposeHeaders = "Location, Upload-Offset, Upload-Length, Tus-Resumable"
+	h, err := tusd.NewHandler(tusd.Config{
+		StoreComposer:             composer,
+		BasePath:                  basePath,
+		MaxSize:                   4 << 30,
+		DisableDownload:           true,
+		DisableTermination:        true,
+		DisableConcatenation:      true,
+		Cors:                      &cors,
+		Logger:                    expslog.New(expslog.NewTextHandler(io.Discard, nil)), // its lines would carry upload metadata, token included
+		PreUploadCreateCallback:   w.preCreate,
+		PreFinishResponseCallback: w.preFinish,
+	})
+	if err != nil {
+		return nil, err
+	}
+	tus := http.StripPrefix(strings.TrimSuffix(basePath, "/"), h)
+	return httpx.Log(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		// tusd would turn a POST into PATCH or HEAD after this check has looked at the method.
+		r.Header.Del("X-HTTP-Method-Override")
+		if r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == strings.Trim(basePath, "/") {
+			// No creation-with-upload: bytes may only arrive by PATCH to the slot's current upload.
+			if r.Header.Get("Content-Type") == "application/offset+octet-stream" {
+				writeTusError(rw, r, w.Origin, errNoCreationWithUpload)
+				return
+			}
+			tus.ServeHTTP(rw, r)
+			return
+		}
+		if r.Method == http.MethodOptions {
+			tus.ServeHTTP(rw, r)
+			return
+		}
+		// Every other request names an upload. Its stored token is checked before tusd sees it; the id is
+		// normalised the way tusd does (surrounding slashes trimmed) and must be one tusd could have made.
+		id, ok := strings.CutPrefix(r.URL.Path, basePath)
+		id = strings.Trim(id, "/")
+		if !ok || !uploadID.MatchString(id) {
+			writeTusError(rw, r, w.Origin, errNotFound)
+			return
+		}
+		up, err := store.GetUpload(r.Context(), id)
+		if err != nil {
+			writeTusError(rw, r, w.Origin, errNotFound)
+			return
+		}
+		info, err := up.GetInfo(r.Context())
+		var c sign.UploadClaims
+		if err == nil {
+			c, err = w.claims(info)
+		}
+		if err == nil && !w.isCurrent(slotKey(c), id) {
+			err = errNotFound // replaced by a newer upload of the same slot
+		}
+		if err != nil {
+			writeTusError(rw, r, w.Origin, err)
+			return
+		}
+		tus.ServeHTTP(rw, r)
+	})), nil
+}
+
+// uploadID is the shape of the ids tusd's filestore generates (16 random bytes in hex).
+var uploadID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// writeTusError answers before tusd sees the request, so it adds the CORS header tusd would have added.
+func writeTusError(rw http.ResponseWriter, r *http.Request, origin string, err error) {
+	var te tusd.Error
+	if !errors.As(err, &te) {
+		te = errInternal
+	}
+	if r.Header.Get("Origin") == origin {
+		rw.Header().Set("Access-Control-Allow-Origin", origin)
+	}
+	rw.Header().Set("Content-Type", "application/json; charset=utf-8")
+	rw.Header().Set("Tus-Resumable", "1.0.0")
+	rw.WriteHeader(te.HTTPResponse.StatusCode)
+	if r.Method != http.MethodHead {
+		rw.Write([]byte(te.HTTPResponse.Body))
+	}
+}
+
+func (w *Worker) claims(info tusd.FileInfo) (sign.UploadClaims, error) {
+	return w.claimsAt(info, w.Now())
+}
+
+// claimsAt with time 0 checks the signature only, for a final PATCH accepted before the token expired.
+func (w *Worker) claimsAt(info tusd.FileInfo, now time.Time) (sign.UploadClaims, error) {
+	c, err := sign.ParseUploadToken(w.UploadKey, info.MetaData["token"], now)
+	if err != nil {
+		return c, errSignature
+	}
+	return c, nil
+}
+
+// slotKey names what an upload fills: one kind, target and slot.
+func slotKey(c sign.UploadClaims) string {
+	return c.Kind + "|" + c.TargetID + "|" + strconv.Itoa(c.Slot)
+}
+
+// target checks that what the token names still exists and is waiting for a file.
+func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, error) {
+	id, ok := parseID(c.TargetID)
+	if !ok || c.Slot != 0 {
+		return 0, errNotFound
+	}
+	switch c.Kind {
+	case sign.KindVideo:
+		st, err := w.st.videoStatus(ctx, id)
+		switch {
+		case err != nil:
+			return 0, err
+		case st == 0:
+			return 0, errNotFound
+		case st != videoUploading:
+			return 0, errState
+		}
+	case sign.KindAvatar:
+		exists, _, err := w.st.avatarKey(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
+			return 0, errNotFound
+		}
+	default:
+		return 0, errNotFound // posts arrive with M5
+	}
+	return id, nil
+}
+
+// preCreate validates the token and the target, then makes the new upload the only one of its slot: under
+// the slot's lock it picks the upload id, deletes the previous unfinished upload of the slot and records
+// the new id as current. PATCH and HEAD answer only the current id, so however often a token is used it
+// holds at most one partial file on disk, and a new upload replaces an abandoned one.
+func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
+	c, err := w.claims(hook.Upload)
+	if err == nil && hook.Upload.SizeIsDeferred {
+		err = errDeferred
+	}
+	if err == nil && hook.Upload.Size > c.MaxBytes {
+		err = errTooLarge
+	}
+	if err != nil {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, err
+	}
+	key := slotKey(c)
+	defer w.lockSlot(key)()
+	if _, err := w.target(hook.Context, c); err != nil {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
+	}
+	id := hex.EncodeToString(b)
+	if old := w.setCurrent(key, id); old != "" {
+		os.Remove(filepath.Join(w.Dir, "tus", old))
+		os.Remove(filepath.Join(w.Dir, "tus", old+".info"))
+	}
+	return tusd.HTTPResponse{}, tusd.FileInfoChanges{ID: id}, nil
+}
+
+// setCurrent records id as the slot's upload and returns the one it replaces ("" if none).
+func (w *Worker) setCurrent(key, id string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	old := w.current[key]
+	w.current[key] = id
+	return old
+}
+
+func (w *Worker) isCurrent(key, id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.current[key] == id
+}
+
+func (w *Worker) dropCurrent(key, id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.current[key] == id {
+		delete(w.current, key)
+	}
+}
+
+// loadCurrent rebuilds the slot -> upload map after a restart from the partial uploads on disk; where a
+// slot has several (from before a crash), the newest wins and the rest are deleted.
+func (w *Worker) loadCurrent() error {
+	infos, err := filepath.Glob(filepath.Join(w.Dir, "tus", "*.info"))
+	if err != nil {
+		return err
+	}
+	newest := map[string]time.Time{}
+	for _, path := range infos {
+		b, err1 := os.ReadFile(path)
+		fi, err2 := os.Stat(path)
+		var info tusd.FileInfo
+		if err1 != nil || err2 != nil || json.Unmarshal(b, &info) != nil {
+			continue
+		}
+		c, err := w.claimsAt(info, time.Unix(0, 0))
+		if err != nil {
+			continue
+		}
+		// All bytes arrived but the process died before finishing: tusd would answer the client's resume
+		// with "complete" without finishing again, so drop it and let the client upload anew (404).
+		if data, err := os.Stat(strings.TrimSuffix(path, ".info")); err != nil || data.Size() >= info.Size {
+			os.Remove(strings.TrimSuffix(path, ".info"))
+			os.Remove(path)
+			continue
+		}
+		key := slotKey(c)
+		if t, ok := newest[key]; ok && t.After(fi.ModTime()) {
+			os.Remove(strings.TrimSuffix(path, ".info"))
+			os.Remove(path)
+			continue
+		}
+		newest[key] = fi.ModTime()
+		if old := w.setCurrent(key, info.ID); old != "" {
+			os.Remove(filepath.Join(w.Dir, "tus", old))
+			os.Remove(filepath.Join(w.Dir, "tus", old+".info"))
+		}
+	}
+	return nil
+}
+
+// preFinish runs when the last byte arrived, before the client gets its response. Whatever happens, the
+// tus copy is gone afterwards: moved to originals/ for a video, or deleted.
+//
+// It runs without the request's cancellation (a client that disconnects after the last byte must not
+// turn a good upload into a failed video) and under the slot's lock, which serialises it against a new
+// upload of the same slot and, for videos, against the cleanup of local files.
+func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
+	ctx := context.WithoutCancel(hook.Context)
+	path := hook.Upload.Storage[filestore.StorageKeyPath]
+	defer os.Remove(path)
+	defer os.Remove(hook.Upload.Storage[filestore.StorageKeyInfoPath])
+	c, err := w.claimsAt(hook.Upload, time.Unix(0, 0))
+	if err != nil {
+		return tusd.HTTPResponse{}, err
+	}
+	key := slotKey(c)
+	defer w.lockSlot(key)()
+	if !w.isCurrent(key, hook.Upload.ID) {
+		return tusd.HTTPResponse{}, errNotFound // replaced by a newer upload of the same slot
+	}
+	defer w.dropCurrent(key, hook.Upload.ID)
+	id, err := w.target(ctx, c)
+	if err == nil {
+		if c.Kind == sign.KindVideo {
+			err = w.finishVideo(ctx, id, path, hook.Upload.Size)
+		} else {
+			err = w.finishAvatar(ctx, id, path)
+		}
+	}
+	return tusd.HTTPResponse{}, tusErr(err)
+}
+
+// finishVideo checks the format (415/422, which fail the video: the KOL deletes it and uploads again),
+// then moves the file to originals/ and queues it with a conditional 1 -> 2. The caller holds the slot's
+// lock and has just seen status 1. A probe that could not run (timeout, tool missing) is INTERNAL and
+// leaves the video uploading.
+func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size int64) error {
+	if err := w.box.giveFile(path); err != nil {
+		return err
+	}
+	err := w.box.probeVideo(ctx, path)
+	if terr := w.box.takeFile(path); terr != nil {
+		return terr
+	}
+	if err != nil {
+		if !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) {
+			return err
+		}
+		slog.Info("video rejected", "video_id", id, "err", err.Error())
+		if _, terr := w.st.transition(ctx, id, videoUploading, videoFailed, ""); terr != nil {
+			return terr
+		}
+		return err
+	}
+	if err := os.Rename(path, w.original(id)); err != nil {
+		return err
+	}
+	ok, err := w.st.transition(ctx, id, videoUploading, videoQueued, `, size_bytes = ?`, size)
+	if err != nil {
+		// The UPDATE may have committed before the connection failed: keep the file if it did.
+		if st, serr := w.st.videoStatus(ctx, id); serr != nil || st != videoQueued {
+			os.Remove(w.original(id))
+		}
+		return err
+	}
+	if !ok {
+		os.Remove(w.original(id)) // deleted since target() checked
+		return errNotFound
+	}
+	w.Kick()
+	return nil
+}
+
+// finishAvatar converts synchronously; on failure the avatar stays as it was. The old file is removed
+// after the switch (data rule 4); if that fails, the orphan sweep removes it.
+func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) error {
+	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "avatar-")
+	if err != nil {
+		return err
+	}
+	defer w.box.removeTree(dir)
+	if err := w.box.giveFile(path); err != nil {
+		return err
+	}
+	if err := w.box.giveDir(dir); err != nil {
+		return err
+	}
+	err = w.box.avatarWebp(ctx, path, filepath.Join(dir, "avatar.webp"))
+	if terr := w.box.takeDir(dir); err == nil {
+		err = terr
+	}
+	if err != nil {
+		slog.Info("avatar rejected", "kol_id", kolID, "err", err.Error())
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	key := hex.EncodeToString(b) // a new name per upload, so the CDN never serves a cached old avatar
+	if err := w.putOutput(ctx, w.Public, media.AvatarObject(kolID, key), root, "avatar.webp", "image/webp"); err != nil {
+		return err
+	}
+	_, old, err := w.st.avatarKey(ctx, kolID)
+	if err != nil {
+		return err
+	}
+	if err := w.st.setAvatarKey(ctx, kolID, key); err != nil {
+		return err
+	}
+	if old != nil {
+		if err := w.Public.Delete(ctx, []string{media.AvatarObject(kolID, *old)}); err != nil {
+			slog.Error("remove old avatar (the daily sweep retries)", "kol_id", kolID, "err", err.Error())
+		}
+	}
+	return nil
+}
+
+// tusErr passes contract errors through and turns media and unexpected errors into their responses.
+func tusErr(err error) error {
+	var te tusd.Error
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &te):
+		return te
+	case errors.Is(err, errMediaType):
+		return errBadType
+	case errors.Is(err, errMediaInvalid):
+		return errUnprocessed
+	}
+	slog.Error("upload", "err", err.Error())
+	return errInternal
+}

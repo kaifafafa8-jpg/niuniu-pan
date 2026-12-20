@@ -1,0 +1,188 @@
+package transcode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Limits from the contract ("转码机安全" 4).
+const (
+	maxDuration  = 4 * time.Hour
+	jobTimeout   = 3 * time.Hour
+	probeTimeout = time.Minute
+	maxPixels    = 50_000_000
+	avatarSide   = 512 // avatars are shown small; a full-size original would cost every feed page
+)
+
+// errMediaType and errMediaInvalid become 415 and 422 at the tus entry.
+var (
+	errMediaType    = errors.New("format not in whitelist")
+	errMediaInvalid = errors.New("media cannot be processed")
+)
+
+// videoFormats are ffprobe's names for the whitelisted containers mp4, mov, mkv and webm.
+var videoFormats = map[string]bool{"mov,mp4,m4a,3gp,3g2,mj2": true, "matroska,webm": true}
+
+// probeVideo checks the container whitelist (415) and that there is a video stream of a sane duration (422).
+func (s sandbox) probeVideo(ctx context.Context, path string) error {
+	out, err := s.run(ctx, probeTimeout, "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+		"-show_entries", "format=format_name,duration:stream=codec_type", "-of", "json", path)
+	if refused(err) {
+		if _, serr := os.Lstat(path); serr != nil {
+			return fmt.Errorf("input vanished during probe: %w", serr) // not a verdict on the file
+		}
+		return fmt.Errorf("%w: %v", errMediaType, err) // ffprobe cannot read it at all: not a whitelisted format
+	}
+	if err != nil {
+		return err
+	}
+	return checkProbe(out)
+}
+
+func checkProbe(out []byte) error {
+	var p struct {
+		Format struct {
+			FormatName string `json:"format_name"`
+			Duration   string `json:"duration"`
+		} `json:"format"`
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &p); err != nil || !videoFormats[p.Format.FormatName] {
+		return errMediaType
+	}
+	hasVideo := false
+	for _, st := range p.Streams {
+		hasVideo = hasVideo || st.CodecType == "video"
+	}
+	d, err := strconv.ParseFloat(p.Format.Duration, 64)
+	if !hasVideo || err != nil || !(d > 0) || d > maxDuration.Seconds() {
+		return errMediaInvalid
+	}
+	return nil
+}
+
+// transcodeHLS encodes in to AES-128 HLS in dir: index.m3u8 plus 0.ts, 1.ts, ... encrypted with key.
+// HLS parameters await spike T9; what is fixed by the contract: H.264 + AAC, one rendition, a keyframe
+// every 2s so segments are equal, MEDIA-SEQUENCE 0, and the IV of segment n equal to n. ffmpeg only
+// derives the IV from the sequence number per segment with periodic_rekey (without it every segment
+// gets IV 0, which a player deriving IVs cannot decrypt); validatePlaylist checks the result.
+func (s sandbox) transcodeHLS(ctx context.Context, in, dir string, key []byte) error {
+	keyFile, keyInfo := filepath.Join(dir, "enc.key"), filepath.Join(dir, "keyinfo")
+	// The key URI is a placeholder: the API rewrites every #EXT-X-KEY line when it serves the playlist.
+	if err := os.WriteFile(keyFile, key, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(keyInfo, []byte("key\n"+keyFile+"\n"), 0o600); err != nil {
+		return err
+	}
+	for _, p := range []string{keyFile, keyInfo} {
+		if err := s.giveFile(p); err != nil {
+			return err
+		}
+	}
+	if err := s.giveDir(dir); err != nil {
+		return err
+	}
+	_, err := s.run(ctx, jobTimeout, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+		"-protocol_whitelist", "file,crypto", "-i", in,
+		"-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+		"-vf", "scale=w='if(gte(iw,ih),-2,max(2,trunc(min(1080,iw)/2)*2))':h='if(gte(iw,ih),max(2,trunc(min(1080,ih)/2)*2),-2)'",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "5M", "-bufsize", "10M",
+		"-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)",
+		"-c:a", "aac", "-b:a", "128k", "-ac", "2",
+		"-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod", "-hls_list_size", "0",
+		"-hls_segment_type", "mpegts", "-hls_flags", "periodic_rekey", "-start_number", "0",
+		"-hls_key_info_file", keyInfo, "-hls_segment_filename", filepath.Join(dir, "%d.ts"),
+		filepath.Join(dir, "index.m3u8"))
+	if terr := s.takeDir(dir); err == nil {
+		err = terr
+	}
+	os.Remove(keyFile) // the plaintext key must not outlive the job; the sealed copy goes to the database
+	return err
+}
+
+var errPlaylist = errors.New("unexpected ffmpeg playlist")
+
+// validatePlaylist checks ffmpeg's playlist against what the API's rewrite assumes (see rewritePlaylist in
+// internal/drive): one #EXTINF before each segment, segment n named n.ts and preceded by an AES-128 key
+// line with IV n (so nothing is ever stored unencrypted), and no #EXT-X-MAP (MPEG-TS only). It returns the
+// segment count and the total duration in whole seconds.
+func validatePlaylist(pl string) (int, uint32, error) {
+	n, haveInf, haveKey := 0, false, false
+	var total float64
+	for _, line := range strings.Split(pl, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "":
+		case strings.HasPrefix(line, "#EXT-X-MAP"):
+			return 0, 0, errPlaylist
+		case strings.HasPrefix(line, "#EXT-X-KEY:"):
+			if !strings.HasPrefix(line, "#EXT-X-KEY:METHOD=AES-128,") || !strings.HasSuffix(line, fmt.Sprintf(",IV=0x%032x", n)) {
+				return 0, 0, errPlaylist
+			}
+			haveKey = true
+		case strings.HasPrefix(line, "#EXTINF:"):
+			d, err := strconv.ParseFloat(strings.SplitN(line[len("#EXTINF:"):], ",", 2)[0], 64)
+			if err != nil || !(d > 0) || math.IsInf(d, 0) || haveInf {
+				return 0, 0, errPlaylist
+			}
+			total += d
+			haveInf = true
+		case strings.HasPrefix(line, "#"):
+		default:
+			if !haveInf || !haveKey || line != strconv.Itoa(n)+".ts" {
+				return 0, 0, errPlaylist
+			}
+			n++
+			haveInf, haveKey = false, false
+		}
+	}
+	if n == 0 || haveInf {
+		return 0, 0, errPlaylist
+	}
+	return n, uint32(math.Round(total)), nil
+}
+
+// imageLoaders are vips's loaders for the whitelisted jpg, png, webp and heic.
+var imageLoaders = map[string]bool{"jpegload": true, "pngload": true, "webpload": true, "heifload": true}
+
+// avatarWebp checks the image (415 / 422) and writes a webp of at most avatarSide pixels per side to out.
+// out's directory must already be given to the sandbox user.
+func (s sandbox) avatarWebp(ctx context.Context, in, out string) error {
+	hdr, err := s.run(ctx, probeTimeout, "vipsheader", "-a", in)
+	if refused(err) {
+		return fmt.Errorf("%w: %v", errMediaType, err)
+	}
+	if err != nil {
+		return err
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(string(hdr), "\n") {
+		if k, v, ok := strings.Cut(line, ": "); ok {
+			fields[k] = strings.TrimSpace(v)
+		}
+	}
+	if !imageLoaders[fields["vips-loader"]] {
+		return errMediaType
+	}
+	w, err1 := strconv.Atoi(fields["width"])
+	h, err2 := strconv.Atoi(fields["height"])
+	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels {
+		return errMediaInvalid
+	}
+	_, err = s.run(ctx, probeTimeout, "vips", "thumbnail", in, out+"[Q=85,strip]", strconv.Itoa(avatarSide), "--size", "down")
+	if refused(err) {
+		return fmt.Errorf("%w: %v", errMediaInvalid, err)
+	}
+	return err
+}

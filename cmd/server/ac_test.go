@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media/mediatest"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
 
@@ -32,7 +33,10 @@ const (
 	cdnHost      = "cdn.test"
 )
 
-var testContentKey = bytes.Repeat([]byte{9}, 32)
+var (
+	testContentKey = bytes.Repeat([]byte{9}, 32)
+	testSignMaster = bytes.Repeat([]byte{7}, 32)
+)
 
 var testDB *sql.DB
 
@@ -68,15 +72,17 @@ func TestMain(m *testing.M) {
 
 // env is one server instance with its own fake clock and fresh rate limiters.
 type env struct {
-	t   *testing.T
-	now time.Time
-	h   http.Handler
+	t      *testing.T
+	now    time.Time
+	h      http.Handler
+	videos *mediatest.Bucket // the private bucket, as the API sees it
 }
 
 func newEnv(t *testing.T) *env {
-	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket()}
+	e.videos.Now = func() time.Time { return e.now }
 	e.h = newServer(testDB, config{driveHost: driveHost, staticHost: staticHost, cdnHost: cdnHost, cdnKey: "cdnkey",
-		signMaster: bytes.Repeat([]byte{7}, 32), contentKey: testContentKey}, func() time.Time { return e.now })
+		signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos}, func() time.Time { return e.now })
 	return e
 }
 

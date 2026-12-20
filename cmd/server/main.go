@@ -19,6 +19,8 @@ import (
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/drive"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 	"github.com/kaifafafa8-jpg/niuniu-pan/migrations"
@@ -34,6 +36,8 @@ type config struct {
 	cdnHost, cdnKey string
 	signMaster      []byte
 	contentKey      []byte // opens videos.enc_key
+	// videos is the private COS bucket; the API only deletes from it (segments of deleted videos).
+	videos media.Bucket
 }
 
 func main() {
@@ -45,7 +49,8 @@ func main() {
 		cdnKey:     os.Getenv("CDN_AUTH_KEY"),
 	}
 	for _, v := range [][2]string{{"DRIVE_HOST", cfg.driveHost}, {"STATIC_HOST", cfg.staticHost},
-		{"CDN_HOST", cfg.cdnHost}, {"CDN_AUTH_KEY", cfg.cdnKey}} {
+		{"CDN_HOST", cfg.cdnHost}, {"CDN_AUTH_KEY", cfg.cdnKey}, {"COS_VIDEO_BUCKET", os.Getenv("COS_VIDEO_BUCKET")},
+		{"COS_SECRET_ID", os.Getenv("COS_SECRET_ID")}, {"COS_SECRET_KEY", os.Getenv("COS_SECRET_KEY")}} {
 		if v[1] == "" {
 			log.Fatal(v[0] + " is required")
 		}
@@ -56,6 +61,9 @@ func main() {
 	}
 	if cfg.contentKey, err = hex.DecodeString(os.Getenv("CONTENT_MASTER_KEY")); err != nil || len(cfg.contentKey) != 32 {
 		log.Fatal("CONTENT_MASTER_KEY must be exactly 32 bytes, hex encoded")
+	}
+	if cfg.videos, err = media.NewCOS(os.Getenv("COS_VIDEO_BUCKET"), os.Getenv("COS_SECRET_ID"), os.Getenv("COS_SECRET_KEY")); err != nil {
+		log.Fatal("COS_VIDEO_BUCKET: ", err)
 	}
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err != nil {
@@ -72,12 +80,23 @@ func main() {
 // newServer wires every route. A route not registered here for its Host answers 404 (rule 26 whitelist).
 func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	userStore := &user.Store{DB: db}
+	authFails := httpx.NewLimiter(30, time.Minute, now) // every 401 of an IP, user and KOL side alike
 	users := &user.Handler{
 		Store:       userStore,
 		Now:         now,
 		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
-		AuthFails:   httpx.NewLimiter(30, time.Minute, now),
+		AuthFails:   authFails,
 		Creates:     httpx.NewLimiter(200, time.Minute, now),
+	}
+	kols := &kol.Handler{
+		Store:      &kol.Store{DB: db},
+		Now:        now,
+		StaticHost: cfg.staticHost,
+		UploadURL:  "https://upload." + cfg.driveHost + "/files/",
+		UploadKey:  sign.Key(cfg.signMaster, "upload"),
+		AuthFails:  authFails,
+		LoginFails: httpx.NewLimiter(5, 10*time.Minute, now),
+		Videos:     cfg.videos,
 	}
 	drives := &drive.Handler{
 		Store:      &drive.Store{DB: db},
@@ -106,6 +125,19 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
 	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
+	kolAuthed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(origin, kols.Auth(h)) }
+	mux.Handle("POST "+driveHost+"/api/v1/kol/login", httpx.CheckOrigin(origin, http.HandlerFunc(kols.Login)))
+	mux.Handle("GET "+driveHost+"/api/v1/kol/me", kolAuthed(kols.GetMe))
+	mux.Handle("PATCH "+driveHost+"/api/v1/kol/me", kolAuthed(kols.PatchMe))
+	mux.Handle("POST "+driveHost+"/api/v1/kol/me/avatar-upload", kolAuthed(kols.AvatarUpload))
+	mux.Handle("GET "+driveHost+"/api/v1/kol/folders", kolAuthed(kols.ListFolders))
+	mux.Handle("POST "+driveHost+"/api/v1/kol/folders", kolAuthed(kols.CreateFolder))
+	mux.Handle("PATCH "+driveHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.RenameFolder))
+	mux.Handle("DELETE "+driveHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.DeleteFolder))
+	mux.Handle("GET "+driveHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.ListVideos))
+	mux.Handle("POST "+driveHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.CreateVideo))
+	mux.Handle("PATCH "+driveHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.RenameVideo))
+	mux.Handle("DELETE "+driveHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.DeleteVideo))
 	mux.HandleFunc("/", httpx.NotFound)
 	return httpx.Log(httpx.CanonicalPath(mux))
 }

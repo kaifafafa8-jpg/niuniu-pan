@@ -32,6 +32,9 @@ var (
 	ErrNotFound         = &AppError{Code: "NOT_FOUND", Status: http.StatusNotFound, Message: "不存在"}
 	ErrNotSavable       = &AppError{Code: "NOT_SAVABLE", Status: http.StatusConflict, Message: "该文件夹暂不可保存"}
 	ErrRateLimited      = &AppError{Code: "RATE_LIMITED", Status: http.StatusTooManyRequests, Message: "请求太频繁"}
+	ErrKolLoginFailed   = &AppError{Code: "KOL_LOGIN_FAILED", Status: http.StatusUnauthorized, Message: "账号或密码错误"}
+	ErrFolderHasPost    = &AppError{Code: "FOLDER_HAS_POST", Status: http.StatusConflict, Message: "文件夹已挂了帖子"}
+	ErrInvalidState     = &AppError{Code: "INVALID_STATE", Status: http.StatusConflict, Message: "当前状态不允许这个操作"}
 	errInternal         = &AppError{Code: "INTERNAL", Status: http.StatusInternalServerError, Message: "服务端错误"}
 )
 
@@ -103,8 +106,8 @@ func CheckOrigin(allowed string, next http.Handler) http.Handler {
 }
 
 type reqInfo struct {
-	id     string
-	userID uint64
+	id            string
+	userID, kolID uint64
 }
 
 type infoKey struct{}
@@ -113,6 +116,13 @@ type infoKey struct{}
 func SetUserID(ctx context.Context, id uint64) {
 	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
 		info.userID = id
+	}
+}
+
+// SetKolID records the KOL id for the request log line.
+func SetKolID(ctx context.Context, id uint64) {
+	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
+		info.kolID = id
 	}
 }
 
@@ -127,6 +137,9 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 }
+
+// Unwrap lets http.ResponseController reach the connection (tusd sets read deadlines through it).
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 func (s *statusWriter) WriteHeader(code int) {
 	s.status = code
@@ -146,6 +159,9 @@ func Log(next http.Handler) http.Handler {
 			"status", sw.status, "ms", time.Since(start).Milliseconds()}
 		if info.userID != 0 {
 			attrs = append(attrs, "user_id", info.userID)
+		}
+		if info.kolID != 0 {
+			attrs = append(attrs, "kol_id", info.kolID)
 		}
 		slog.Info("request", attrs...)
 	})
