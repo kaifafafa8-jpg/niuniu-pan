@@ -152,3 +152,52 @@ func (s *Store) Videos(ctx context.Context, userID, folderID, afterID uint64, li
 	}
 	return rows, true, r.Err()
 }
+
+// SavedPlayableVideo reports whether the video is playable and in a folder this user saved.
+func (s *Store) SavedPlayableVideo(ctx context.Context, userID, videoID uint64) (bool, error) {
+	var one int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM videos v JOIN user_saves s ON s.folder_id = v.folder_id AND s.user_id = ?
+		 WHERE v.id = ? AND v.status = ?`, userID, videoID, videoPlayable).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+var errBrokenVideo = errors.New("playable video lacks playlist or enc_key")
+
+// Playlist is the stored segment list of a playable video, nil when no playable video has that id.
+func (s *Store) Playlist(ctx context.Context, videoID uint64) (*string, error) {
+	var p sql.NullString
+	if found, err := s.playableColumn(ctx, "playlist", videoID, &p); !found || err != nil {
+		return nil, err
+	}
+	if !p.Valid {
+		return nil, errBrokenVideo
+	}
+	return &p.String, nil
+}
+
+// EncKey is the sealed content key of a playable video, nil when no playable video has that id.
+func (s *Store) EncKey(ctx context.Context, videoID uint64) ([]byte, error) {
+	var k []byte
+	if found, err := s.playableColumn(ctx, "enc_key", videoID, &k); !found || err != nil {
+		return nil, err
+	}
+	if k == nil {
+		return nil, errBrokenVideo
+	}
+	return k, nil
+}
+
+// playableColumn reads one column of a playable video. A status-3 row with that column NULL is a broken
+// transcode, so the callers turn it into an internal error (logged) rather than NOT_FOUND.
+func (s *Store) playableColumn(ctx context.Context, column string, videoID uint64, dest any) (bool, error) {
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT `+column+` FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(dest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}

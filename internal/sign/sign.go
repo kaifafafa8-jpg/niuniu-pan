@@ -24,3 +24,11 @@ func Sign(key []byte, fields ...string) string {
 	m.Write([]byte(strings.Join(fields, "|")))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
+
+// Verify checks sig against the fields in constant time.
+func Verify(key []byte, sig string, fields ...string) bool {
+	return hmac.Equal([]byte(sig), []byte(Sign(key, fields...)))
+}
+
+// Equal compares two secrets-derived strings in constant time.
+func Equal(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }

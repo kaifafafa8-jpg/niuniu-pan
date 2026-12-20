@@ -73,7 +73,7 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		h.unauthenticated(w, r)
 	case err != nil:
 		httpx.WriteError(w, r, err)
-	case u.Status == statusBanned:
+	case u.Banned():
 		httpx.WriteError(w, r, httpx.ErrUserBanned)
 	default:
 		httpx.SetUserID(r.Context(), u.ID)
@@ -108,7 +108,7 @@ func (h *Handler) Auth(next http.Handler) http.Handler {
 			return
 		}
 		httpx.SetUserID(r.Context(), u.ID)
-		if u.Status == statusBanned {
+		if u.Banned() {
 			httpx.WriteError(w, r, httpx.ErrUserBanned)
 			return
 		}
@@ -127,12 +127,11 @@ func (h *Handler) unauthenticated(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) me(u *User, now time.Time) Me {
 	id := strconv.FormatUint(u.ID, 10)
-	days := memberDaysLeft(u.MemberExpiresAt, now)
 	return Me{
 		ID:              id,
-		IsMember:        days > 0,
+		IsMember:        u.IsMember(now),
 		MemberExpiresAt: u.MemberExpiresAt,
-		MemberDaysLeft:  days,
+		MemberDaysLeft:  memberDaysLeft(u.MemberExpiresAt, now),
 		DiscoverToken:   id + "." + sign.Sign(h.DiscoverKey, id),
 	}
 }

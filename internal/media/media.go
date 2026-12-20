@@ -1,7 +1,17 @@
-// Package media derives object-storage locations from ids; the database stores no paths.
+// Package media derives object-storage locations from ids (the database stores no paths) and
+// seals or opens per-video content keys.
 package media
 
-import "strconv"
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strconv"
+	"time"
+)
 
 // AvatarURL is the public avatar of a KOL, or nil when none was uploaded yet.
 func AvatarURL(staticHost string, kolID uint64, avatarKey *string) *string {
@@ -11,3 +21,75 @@ func AvatarURL(staticHost string, kolID uint64, avatarKey *string) *string {
 	u := "https://" + staticHost + "/kols/" + strconv.FormatUint(kolID, 10) + "/" + *avatarKey + ".webp"
 	return &u
 }
+
+// cdnAuthWindow is the validity configured in the CDN console for type-A auth (assumption, T9).
+const cdnAuthWindow = 6 * time.Hour
+
+// SegmentURL is the CDN-signed address of HLS segment n of a paid video: videos/{id}/{n}.ts on domain3,
+// valid until exp.
+//
+// UNVERIFIED until spike T9; everything T9 may change is inside this function. It implements Tencent CDN
+// type-A auth as documented (sign=timestamp-rand-uid-md5("/path-timestamp-rand-uid-key")), where the
+// timestamp is the signing time and the console's validity window (cdnAuthWindow) decides expiry, so the
+// timestamp is exp - cdnAuthWindow. rand and uid are fixed to "0": the key, not randomness, prevents
+// forgery, and fixed values keep a segment's URL identical within a play window. T9 must confirm the
+// formula, the parameter name, the timestamp/expiry semantics and "ignore query string when caching".
+func SegmentURL(cdnHost, cdnKey string, videoID uint64, n int, exp time.Time) string {
+	path := "/videos/" + strconv.FormatUint(videoID, 10) + "/" + strconv.Itoa(n) + ".ts"
+	ts := strconv.FormatInt(exp.Add(-cdnAuthWindow).Unix(), 10)
+	sum := md5.Sum([]byte(path + "-" + ts + "-0-0-" + cdnKey))
+	return "https://" + cdnHost + path + "?sign=" + ts + "-0-0-" + hex.EncodeToString(sum[:])
+}
+
+// contentKeyVersion is the only content master key so far; the version byte exists so a key rotation
+// can add a second one without rewriting stored keys.
+const contentKeyVersion = 1
+
+var ErrContentKey = errors.New("content key cannot be opened")
+
+// SealContentKey encrypts a video's 16-byte HLS key for videos.enc_key:
+// 1 byte master-key version + 12 byte nonce + AES-256-GCM ciphertext and tag, AAD = decimal video id.
+// The transcoder seals; the API opens.
+func SealContentKey(master []byte, videoID uint64, key []byte) ([]byte, error) {
+	aead, err := newGCM(master)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	out := append([]byte{contentKeyVersion}, nonce...)
+	return aead.Seal(out, nonce, key, aad(videoID)), nil
+}
+
+// OpenContentKey reverses SealContentKey. The AAD binds the key to its video, so a stored key copied
+// onto another row does not open.
+func OpenContentKey(master []byte, videoID uint64, sealed []byte) ([]byte, error) {
+	aead, err := newGCM(master)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < 1+aead.NonceSize() || sealed[0] != contentKeyVersion {
+		return nil, ErrContentKey
+	}
+	nonce, ct := sealed[1:1+aead.NonceSize()], sealed[1+aead.NonceSize():]
+	key, err := aead.Open(nil, nonce, ct, aad(videoID))
+	if err != nil || len(key) != 16 {
+		return nil, ErrContentKey
+	}
+	return key, nil
+}
+
+func newGCM(master []byte) (cipher.AEAD, error) {
+	if len(master) != 32 {
+		return nil, errors.New("content master key must be 32 bytes")
+	}
+	block, err := aes.NewCipher(master)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func aad(videoID uint64) []byte { return []byte(strconv.FormatUint(videoID, 10)) }

@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"time"
 )
@@ -19,6 +20,22 @@ type User struct {
 	ID              uint64
 	Status          int
 	MemberExpiresAt *time.Time
+	SessionHash     []byte // nil when no device is logged in
+}
+
+// Banned reports whether the account is blocked everywhere (decision B).
+func (u *User) Banned() bool { return u.Status == statusBanned }
+
+// IsMember judges membership by the server clock only.
+func (u *User) IsMember(now time.Time) bool { return memberDaysLeft(u.MemberExpiresAt, now) > 0 }
+
+// Sid is the first 8 bytes of the current session hash, in hex. Play signatures carry it, so a device
+// that was logged out cannot start new playback (N4). It is "" when no device is logged in.
+func (u *User) Sid() string {
+	if len(u.SessionHash) < 8 {
+		return ""
+	}
+	return hex.EncodeToString(u.SessionHash[:8])
 }
 
 type Store struct{ DB *sql.DB }
@@ -49,7 +66,7 @@ func (s *Store) Login(ctx context.Context, recoveryHash, sessionHash []byte) (*U
 		return nil, err
 	}
 	u, err := s.scan(s.DB.QueryRowContext(ctx,
-		`SELECT id, status, member_expires_at FROM users WHERE recovery_hash = ?`, recoveryHash))
+		`SELECT id, status, member_expires_at, session_hash FROM users WHERE recovery_hash = ?`, recoveryHash))
 	if err == nil && n == 0 && u.Status != statusBanned {
 		return nil, ErrNotFound // unbanned between the two statements; the session was not issued
 	}
@@ -58,13 +75,19 @@ func (s *Store) Login(ctx context.Context, recoveryHash, sessionHash []byte) (*U
 
 func (s *Store) BySession(ctx context.Context, sessionHash []byte) (*User, error) {
 	return s.scan(s.DB.QueryRowContext(ctx,
-		`SELECT id, status, member_expires_at FROM users WHERE session_hash = ?`, sessionHash))
+		`SELECT id, status, member_expires_at, session_hash FROM users WHERE session_hash = ?`, sessionHash))
+}
+
+// ByID is the primary-key lookup the HLS endpoints use to re-check ban and session on every request.
+func (s *Store) ByID(ctx context.Context, id uint64) (*User, error) {
+	return s.scan(s.DB.QueryRowContext(ctx,
+		`SELECT id, status, member_expires_at, session_hash FROM users WHERE id = ?`, id))
 }
 
 func (s *Store) scan(row *sql.Row) (*User, error) {
 	var u User
 	var exp sql.NullTime
-	err := row.Scan(&u.ID, &u.Status, &exp)
+	err := row.Scan(&u.ID, &u.Status, &exp, &u.SessionHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
