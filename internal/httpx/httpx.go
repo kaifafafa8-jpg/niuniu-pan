@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"path"
 	"time"
 )
 
@@ -65,6 +66,18 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 
 func NotFound(w http.ResponseWriter, r *http.Request) { WriteError(w, r, ErrNotFound) }
 
+// CanonicalPath answers 404 for non-canonical paths (//, .., trailing /). Without it ServeMux would
+// answer them with a 307 redirect, which is neither a whitelisted route nor a JSON error.
+func CanonicalPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Clean(r.URL.Path) != r.URL.Path {
+			NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ClientIP trusts only the X-Real-IP set by Nginx, never client-supplied X-Forwarded-For.
 func ClientIP(r *http.Request) string { return r.Header.Get("X-Real-IP") }
 
@@ -80,16 +93,16 @@ func CheckOrigin(allowed string, next http.Handler) http.Handler {
 }
 
 type reqInfo struct {
-	id      string
-	actorID uint64
+	id     string
+	userID uint64
 }
 
 type infoKey struct{}
 
-// SetActorID records the authenticated user or KOL id for the request log line.
-func SetActorID(ctx context.Context, id uint64) {
+// SetUserID records the user id for the request log line.
+func SetUserID(ctx context.Context, id uint64) {
 	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
-		info.actorID = id
+		info.userID = id
 	}
 }
 
@@ -119,7 +132,11 @@ func Log(next http.Handler) http.Handler {
 		info := &reqInfo{id: hex.EncodeToString(b)}
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), infoKey{}, info)))
-		slog.Info("request", "request_id", info.id, "actor_id", info.actorID, "method", r.Method,
-			"path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+		attrs := []any{"request_id", info.id, "method", r.Method, "path", r.URL.Path,
+			"status", sw.status, "ms", time.Since(start).Milliseconds()}
+		if info.userID != 0 {
+			attrs = append(attrs, "user_id", info.userID)
+		}
+		slog.Info("request", attrs...)
 	})
 }

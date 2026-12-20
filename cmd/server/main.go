@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -31,7 +32,7 @@ func main() {
 	if err != nil || len(master) < 32 {
 		log.Fatal("SIGN_MASTER_KEY must be at least 32 bytes, hex encoded")
 	}
-	driveHost := os.Getenv("DRIVE_HOST")
+	driveHost := strings.ToLower(os.Getenv("DRIVE_HOST"))
 	if driveHost == "" {
 		log.Fatal("DRIVE_HOST is required")
 	}
@@ -62,7 +63,7 @@ func newServer(db *sql.DB, driveHost string, signMaster []byte, now func() time.
 	mux.Handle("POST "+driveHost+"/api/v1/sessions", httpx.CheckOrigin(origin, http.HandlerFunc(users.CreateSession)))
 	mux.Handle("GET "+driveHost+"/api/v1/me", httpx.CheckOrigin(origin, users.Auth(http.HandlerFunc(users.GetMe))))
 	mux.HandleFunc("/", httpx.NotFound)
-	return httpx.Log(mux)
+	return httpx.Log(httpx.CanonicalPath(mux))
 }
 
 // openDB forces UTC on both the driver and the MySQL session, then applies pending migrations.

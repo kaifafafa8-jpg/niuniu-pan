@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,9 +242,22 @@ func TestAC26_DriveAPIRejectsForeignOrigin(t *testing.T) {
 	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + discoverHost})
 	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
 
+	st, out = e.do(call{method: "POST", path: "/api/v1/sessions", body: map[string]string{"recovery_code": u.code}, origin: "null"})
+	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+
 	if st, _ := e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + driveHost}); st != http.StatusOK {
 		t.Fatalf("same-origin request got %d", st)
 	}
+}
+
+// The contract's order is whitelist -> Origin -> auth -> ban; each pair below pins one boundary.
+func TestRule_MiddlewareOrder(t *testing.T) {
+	e := newEnv(t)
+	foreign := "https://" + discoverHost
+	st, out := e.do(call{method: "GET", path: "/api/v1/nope", origin: foreign})
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: "bogus", origin: foreign})
+	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
 }
 
 func TestRule_SingleSession(t *testing.T) {
@@ -272,6 +286,9 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: "evil.test", method: "GET", path: "/api/v1/me", token: u.token},
 		{method: "GET", path: "/api/v1/nope", token: u.token},
 		{method: "GET", path: "/api/v1/users"},
+		{method: "GET", path: "/api/v1//me", token: u.token},
+		{method: "GET", path: "/api/v1/me/", token: u.token},
+		{method: "GET", path: "/api/v1/x/../me", token: u.token},
 	} {
 		st, out := e.do(c)
 		if st != http.StatusNotFound || errCode(out) != "NOT_FOUND" {
@@ -283,8 +300,19 @@ func TestRule_HostWhitelist(t *testing.T) {
 func TestRule_RateLimitFailedAuthPerIP(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
-	for i := range 30 {
+	// Every source of 401 shares one budget: bad tokens, a token without the Bearer scheme, failed logins.
+	for i := range 10 {
 		st, out := e.me(fmt.Sprintf("bogus-%d", i))
+		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
+		r := httptest.NewRequest("GET", "http://"+driveHost+"/api/v1/me", nil)
+		r.Header.Set("X-Real-IP", "10.0.0.1")
+		r.Header.Set("Authorization", u.token)
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("token without Bearer scheme got %d", w.Code)
+		}
+		st, out = e.login("0000-0000-0000-0000")
 		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
 	}
 	st, out := e.me("bogus")
@@ -313,5 +341,33 @@ func TestRule_RateLimitCreateUserPerIP(t *testing.T) {
 	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
 	if st, _ := e.do(call{method: "POST", path: "/api/v1/users", ip: "10.0.0.2"}); st != http.StatusCreated {
 		t.Fatalf("another IP must not be affected, got %d", st)
+	}
+}
+
+func TestRule_RateLimitHoldsUnderConcurrency(t *testing.T) {
+	e := newEnv(t)
+	const n = 100
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := httptest.NewRequest("POST", "http://"+driveHost+"/api/v1/sessions",
+				strings.NewReader(`{"recovery_code":"0000-0000-0000-0000"}`))
+			r.Header.Set("X-Real-IP", "10.0.0.9")
+			w := httptest.NewRecorder()
+			e.h.ServeHTTP(w, r)
+			codes <- w.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	count := map[int]int{}
+	for c := range codes {
+		count[c]++
+	}
+	if count[http.StatusUnauthorized] != 30 || count[http.StatusTooManyRequests] != n-30 {
+		t.Fatalf("got %v, want exactly 30 x 401 and %d x 429", count, n-30)
 	}
 }

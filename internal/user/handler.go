@@ -34,12 +34,10 @@ type Me struct {
 }
 
 func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
-	ip := httpx.ClientIP(r)
-	if h.Creates.Exceeded(ip) {
+	if h.Creates.Hit(httpx.ClientIP(r)) {
 		httpx.WriteError(w, r, httpx.ErrRateLimited)
 		return
 	}
-	h.Creates.Add(ip)
 	code, token := newRecoveryCode(), newSessionToken()
 	now := h.Now()
 	id, err := h.Store.Create(r.Context(), hash(normalizeRecoveryCode(code)), hash(token), now)
@@ -47,6 +45,7 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	httpx.SetUserID(r.Context(), id)
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
 		"recovery_code": code,
 		"session_token": token,
@@ -71,14 +70,13 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	u, err := h.Store.Login(r.Context(), hash(normalizeRecoveryCode(req.RecoveryCode)), hash(token))
 	switch {
 	case errors.Is(err, errNotFound):
-		h.AuthFails.Add(ip)
-		httpx.WriteError(w, r, httpx.ErrUnauthenticated)
+		h.unauthenticated(w, r)
 	case err != nil:
 		httpx.WriteError(w, r, err)
 	case u.Status == statusBanned:
 		httpx.WriteError(w, r, httpx.ErrUserBanned)
 	default:
-		httpx.SetActorID(r.Context(), u.ID)
+		httpx.SetUserID(r.Context(), u.ID)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"session_token": token, "me": h.me(u, h.Now())})
 	}
 }
@@ -95,29 +93,36 @@ func FromContext(ctx context.Context) *User { return ctx.Value(userKey{}).(*User
 // While an IP is over its 401 budget, its invalid tokens get 429; valid tokens are never limited.
 func (h *Handler) Auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			h.unauthenticated(w, r)
+			return
+		}
 		u, err := h.Store.BySession(r.Context(), hash(token))
 		if errors.Is(err, errNotFound) {
-			ip := httpx.ClientIP(r)
-			if h.AuthFails.Exceeded(ip) {
-				httpx.WriteError(w, r, httpx.ErrRateLimited)
-				return
-			}
-			h.AuthFails.Add(ip)
-			httpx.WriteError(w, r, httpx.ErrUnauthenticated)
+			h.unauthenticated(w, r)
 			return
 		}
 		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
-		httpx.SetActorID(r.Context(), u.ID)
+		httpx.SetUserID(r.Context(), u.ID)
 		if u.Status == statusBanned {
 			httpx.WriteError(w, r, httpx.ErrUserBanned)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 	})
+}
+
+// unauthenticated answers a failed credential: 401, or 429 once this IP is over its 401 budget.
+func (h *Handler) unauthenticated(w http.ResponseWriter, r *http.Request) {
+	if h.AuthFails.Hit(httpx.ClientIP(r)) {
+		httpx.WriteError(w, r, httpx.ErrRateLimited)
+		return
+	}
+	httpx.WriteError(w, r, httpx.ErrUnauthenticated)
 }
 
 func (h *Handler) me(u *User, now time.Time) Me {

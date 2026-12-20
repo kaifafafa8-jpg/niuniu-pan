@@ -33,15 +33,25 @@ func (s *Store) Create(ctx context.Context, recoveryHash, sessionHash []byte, no
 	return uint64(id), err
 }
 
-// Login replaces the session of the user owning recoveryHash, which logs out every other device.
-// A banned user is returned untouched so the caller can report USER_BANNED.
+// Login replaces the session of the active user owning recoveryHash, which logs out every other device.
+// The condition sits in the UPDATE itself so a concurrent ban or recovery reset cannot be overtaken.
+// A banned user is returned with its status so the caller can report USER_BANNED.
 func (s *Store) Login(ctx context.Context, recoveryHash, sessionHash []byte) (*User, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE users SET session_hash = ? WHERE recovery_hash = ? AND status = ?`,
+		sessionHash, recoveryHash, statusActive)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
 	u, err := s.scan(s.DB.QueryRowContext(ctx,
 		`SELECT id, status, member_expires_at FROM users WHERE recovery_hash = ?`, recoveryHash))
-	if err != nil || u.Status == statusBanned {
-		return u, err
+	if err == nil && n == 0 && u.Status != statusBanned {
+		return nil, errNotFound // unbanned between the two statements; the session was not issued
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE users SET session_hash = ? WHERE id = ?`, sessionHash, u.ID)
 	return u, err
 }
 

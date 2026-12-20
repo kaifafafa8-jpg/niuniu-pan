@@ -27,11 +27,14 @@ func (l *Limiter) Exceeded(key string) bool {
 	return l.counts[key] >= l.max
 }
 
-func (l *Limiter) Add(key string) {
+// Hit counts one event and reports whether the key is now over the limit, atomically,
+// so concurrent requests cannot all slip under it.
+func (l *Limiter) Hit(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roll()
 	l.counts[key]++
+	return l.counts[key] > l.max
 }
 
 func (l *Limiter) roll() {
