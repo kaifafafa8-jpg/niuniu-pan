@@ -19,12 +19,15 @@ const busy = ref(false)
 const list = pager('/posts', posts, error)
 const { more, next } = list
 // The folder picker needs every folder without a post, wherever it is in the list.
+let seq = 0
 async function load() {
+  const n = ++seq
   await list.load()
   try {
-    folders.value = await fetchAll<Folder>('/folders')
+    const f = await fetchAll<Folder>('/folders')
+    if (n === seq) folders.value = f // an older overlapping load must not win
   } catch (e) {
-    error.value = errorText(e)
+    if (n === seq) error.value = errorText(e)
   }
 }
 

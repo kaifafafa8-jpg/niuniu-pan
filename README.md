@@ -43,7 +43,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | 变量 | 说明 |
 | --- | --- |
 | `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE |
-| `DRIVE_HOST` | 域名2，tus 入口只允许 `https://域名2` 跨域 |
+| `DRIVE_HOST` | 域名2。tus 入口在 `upload.域名2`，只允许 `https://kol.域名2`（KOL 后台）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子公开目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
 | `CONTENT_MASTER_KEY` | 与 API 相同 |
@@ -68,7 +68,10 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 
 ## KOL 后台网页（`web/kol`）
 
-Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`，由域名2 的 Nginx 作为静态文件放在 `https://域名2/kol/` 下（hash 路由，不需要回退规则）。必须和 `/api/v1/kol/` 同源，否则接口返回 `FORBIDDEN_ORIGIN`。
+Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`。
+
+部署在独立子域名 `kol.域名2`（由 `DRIVE_HOST` 推导，不另设变量）：Nginx 把 `web/kol/dist` 放在根路径（hash 路由，不需要回退规则），把 `/api/` 反代到 API 服务。KOL 接口只在这个域名上，只接受 `https://kol.域名2` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
 - 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。
+- 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。

@@ -62,7 +62,7 @@ async function pickAvatar(ev: Event) {
       <div v-else class="avatar" />
       <div>
         <label class="btn">
-          更换头像<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" hidden @change="pickAvatar" />
+          更换头像<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickAvatar" />
         </label>
         <div class="muted" style="margin-top: 6px">jpg、png、webp 或 heic，不超过 2MB</div>
         <div v-if="uploads.get('avatar')" :class="{ err: uploads.get('avatar')!.error }">

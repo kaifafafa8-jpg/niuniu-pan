@@ -15,7 +15,9 @@ const { load, more, next, all } = pager(`/folders/${props.id}/videos`, videos, e
 poll(load, () => videos.value.some(v => v.status === 2))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(async () => {
-  load()
+  // Videos sort oldest first, so uploads still running from an earlier visit sit on the last page.
+  if ([...uploads.keys()].some(k => k.startsWith(`video:${props.id}:`))) all()
+  else load()
   try {
     folderName.value = (await fetchAll<Folder>('/folders')).find(f => f.id === props.id)?.name ?? ''
   } catch (e) {
@@ -90,7 +92,7 @@ function remove(v: KolVideo) {
     <h2>{{ folderName }}</h2>
     <div class="row">
       <label class="btn primary">
-        上传视频<input type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple hidden @change="pick" />
+        上传视频<input type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple @change="pick" />
       </label>
       <span class="muted">mp4、mov、mkv 或 webm，单个不超过 4GB，可多选。上传期间不要关闭页面。</span>
     </div>
@@ -106,7 +108,7 @@ function remove(v: KolVideo) {
           <template v-else-if="v.status === 1">
             <span class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</span>
             <label class="btn quiet" style="margin-left: 8px">
-              续传（选同一个文件）<input type="file" hidden @change="resume(v, $event)" />
+              续传（选同一个文件）<input type="file" @change="resume(v, $event)" />
             </label>
             <div class="muted">续传不了就删除后重新上传</div>
           </template>

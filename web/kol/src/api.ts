@@ -63,24 +63,26 @@ export function pager<T>(path: string, items: Ref<T[]>, error: Ref<string>) {
   const more = ref(false)
   let pages = 1
   let seq = 0
-  async function load() {
-    const n = ++seq
+  let latest = Promise.resolve()
+  async function read(n: number) {
     try {
       const out: T[] = []
       let cursor: string | null = null
       for (let i = 0; i < pages; i++) {
         const page: Page<T> = await api('GET', pagePath(path, cursor))
+        // Superseded: stop reading, and let the caller wait for the load that will be applied.
+        if (n !== seq) return latest
         out.push(...page.items)
         cursor = page.next_cursor
         if (!cursor) break
       }
-      if (n !== seq) return
       items.value = out
       more.value = cursor !== null
     } catch (e) {
       if (n === seq) error.value = errorText(e)
     }
   }
+  const load = () => (latest = read(++seq))
   // next shows one more page; all shows every page (new videos are appended at the end of a folder).
   const next = () => (pages++, load())
   const all = () => ((pages = Infinity), load())

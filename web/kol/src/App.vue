@@ -7,13 +7,13 @@ import { logout } from './api'
     <nav>
       <p class="brand">牛牛网盘<span>KOL 后台</span></p>
       <RouterLink to="/" exact-active-class="on">基本资料</RouterLink>
-      <RouterLink to="/folders" active-class="on">文件</RouterLink>
+      <RouterLink to="/folders" :class="{ on: $route.path.startsWith('/folders') }">文件</RouterLink>
       <RouterLink to="/posts" active-class="on">帖子</RouterLink>
       <button class="quiet" @click="logout">退出登录</button>
     </nav>
     <main><RouterView :key="$route.path" /></main>
   </div>
-  <RouterView v-else />
+  <main v-else><RouterView /></main>
 </template>
 
 <style>
@@ -41,7 +41,7 @@ nav a { padding: 6px 8px; border-radius: 6px; text-decoration: none; color: var(
 nav a:hover { background: #f0eee6; color: var(--ink); }
 nav a.on { background: #f0eee6; color: var(--ink); font-weight: 600; }
 nav button.quiet { margin-top: auto; text-align: left; padding: 6px 8px; }
-main { flex: 1; min-width: 0; max-width: 920px; padding: 40px 48px 80px; }
+.shell main { flex: 1; min-width: 0; max-width: 920px; padding: 40px 48px 80px; }
 
 section { margin-bottom: 48px; }
 h2 { margin: 0 0 20px; font: 600 26px/1.25 var(--serif); letter-spacing: -0.01em; }
@@ -54,13 +54,16 @@ input[type=text]:hover, input[type=password]:hover, textarea:hover, select:hover
 textarea { min-height: 112px; resize: vertical; }
 
 button, .btn { display: inline-block; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; line-height: 1.5; cursor: pointer; white-space: nowrap; }
-button:hover, .btn:hover { border-color: var(--ink); }
+button:not(:disabled):hover, .btn:hover { border-color: var(--ink); }
 button.primary, .btn.primary { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-button.primary:hover, .btn.primary:hover { background: #000; }
-button:disabled { opacity: .4; cursor: not-allowed; border-color: var(--line); }
+button.primary:not(:disabled):hover, .btn.primary:hover { background: #000; }
+button:disabled { opacity: .4; cursor: not-allowed; }
 button.quiet, .btn.quiet { border: none; background: none; padding: 0; color: var(--muted); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
-.btn { margin: 0; font-size: 14px; }
+.btn { position: relative; margin: 0; font-size: 14px; }
+/* A file input inside a label.btn: out of sight but still reachable by keyboard. */
+.btn input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
+.btn:focus-within { outline: 2px solid var(--clay); outline-offset: 2px; }
 
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row > input[type=text] { flex: 1; min-width: 200px; }
@@ -93,7 +96,7 @@ progress::-moz-progress-bar { background: var(--ink); }
   .brand { margin: 0 12px 0 0; white-space: nowrap; }
   .brand span { display: none; }
   nav button.quiet { margin: 0 0 0 auto; white-space: nowrap; }
-  main { padding: 24px 16px 64px; }
+  .shell main { padding: 24px 16px 64px; }
   table { display: block; overflow-x: auto; }
 }
 </style>
