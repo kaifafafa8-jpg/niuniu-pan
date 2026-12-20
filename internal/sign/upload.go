@@ -36,7 +36,9 @@ func UploadToken(key []byte, c UploadClaims) string {
 
 var ErrUploadToken = errors.New("upload token invalid or expired")
 
-// ParseUploadToken verifies the signature first and only then trusts the JSON, and rejects expired tokens.
+// ParseUploadToken decodes the JSON, then verifies the signature over its fields before any of them is
+// used, and rejects expired tokens. The signature covers the fields, not the JSON bytes (contract
+// "签名": one formula for every purpose), so decoding has to come first; a forged payload still fails.
 func ParseUploadToken(key []byte, token string, now time.Time) (UploadClaims, error) {
 	var c UploadClaims
 	payload, sig, ok := strings.Cut(token, ".")

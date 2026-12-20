@@ -7,13 +7,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
@@ -40,7 +40,7 @@ type Worker struct {
 	// Origin is the only origin the tus entry allows (https://<domain2>).
 	Origin string
 	// Sandbox is the low-privilege user ffmpeg, ffprobe and vips run as. Nil only in tests.
-	Sandbox *syscall.Credential
+	Sandbox *SandboxUser
 	// DeleteOrphans turns the orphan sweep from log-only into real deletes (log-only for the first two weeks).
 	DeleteOrphans bool
 	Now           func() time.Time
@@ -50,12 +50,26 @@ type Worker struct {
 	mu      sync.Mutex
 	running map[uint64]bool
 	kick    chan struct{}
+	// videoLocks serialises, per video, finishing an upload (check, move, 1 -> 2) against another finish
+	// of the same video and against the cleanup of its local files. Striped: one worker, few videos at once.
+	videoLocks [64]sync.Mutex
 }
 
-// Init creates the data directories. They are traversable but not listable by the sandbox user, which
-// only ever gets the single files and job directories handed to it.
+func (w *Worker) lockVideo(id uint64) func() {
+	m := &w.videoLocks[id%uint64(len(w.videoLocks))]
+	m.Lock()
+	return m.Unlock
+}
+
+// Init creates the data directories and, with a sandbox user, proves the sandbox holds. The directories
+// are traversable but not listable by the sandbox user, which only gets the files handed to it.
 func (w *Worker) Init() error {
-	w.st, w.box = &store{db: w.DB}, sandbox{cred: w.Sandbox}
+	w.st, w.box = &store{db: w.DB}, sandbox{user: w.Sandbox}
+	if w.Sandbox != nil {
+		if err := w.box.checkSandbox(context.Background()); err != nil {
+			return err
+		}
+	}
 	w.running, w.kick = map[uint64]bool{}, make(chan struct{}, 1)
 	for _, d := range []string{"", "tus", "originals", "work", "starts"} {
 		if err := os.MkdirAll(filepath.Join(w.Dir, d), 0o711); err != nil {
@@ -193,7 +207,7 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 	if err := w.box.transcodeHLS(ctx, w.original(id), dir, key); err != nil {
 		return err
 	}
-	pl, err := os.ReadFile(filepath.Join(dir, "index.m3u8"))
+	pl, err := readOutput(filepath.Join(dir, "index.m3u8"))
 	if err != nil {
 		return err
 	}
@@ -233,7 +247,7 @@ func (w *Worker) putSegments(ctx context.Context, id uint64, dir string, segs in
 		go func() {
 			defer wg.Done()
 			for n := range next {
-				err := w.Videos.PutFile(ctx, media.SegmentObject(id, n), filepath.Join(dir, strconv.Itoa(n)+".ts"), "video/mp2t")
+				err := putOutput(ctx, w.Videos, media.SegmentObject(id, n), filepath.Join(dir, strconv.Itoa(n)+".ts"), "video/mp2t")
 				if err != nil {
 					errs <- err
 					cancel()
@@ -299,6 +313,25 @@ func (w *Worker) uncountStart(id uint64, starts int) {
 	if err := writeFileSync(w.startsFile(id), []byte(strconv.Itoa(starts-1))); err != nil {
 		slog.Error("start counter", "video_id", id, "err", err.Error())
 	}
+}
+
+// readOutput and putOutput read what a sandboxed tool wrote, refusing anything but a plain file.
+func readOutput(path string) ([]byte, error) {
+	f, err := openOutput(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func putOutput(ctx context.Context, b media.Bucket, key, path, contentType string) error {
+	f, err := openOutput(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return b.Put(ctx, key, f, contentType)
 }
 
 // writeFileSync makes the counter survive a machine crash, not only a process crash.

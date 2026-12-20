@@ -2,8 +2,10 @@ package media
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/tencentyun/cos-go-sdk-v5"
@@ -18,7 +20,7 @@ type Object struct {
 // Bucket is the object storage the services use. It is an interface only because tests cannot reach
 // Tencent COS; COS is the single production implementation (mediatest.Bucket is the fake).
 type Bucket interface {
-	PutFile(ctx context.Context, key, path, contentType string) error
+	Put(ctx context.Context, key string, f *os.File, contentType string) error
 	Delete(ctx context.Context, keys []string) error
 	List(ctx context.Context, prefix string, fn func(Object) error) error
 }
@@ -59,9 +61,14 @@ func NewCOS(bucketURL, secretID, secretKey string) (*COS, error) {
 	})}, nil
 }
 
-func (b *COS) PutFile(ctx context.Context, key, path, contentType string) error {
-	_, err := b.c.Object.PutFromFile(ctx, key, path, &cos.ObjectPutOptions{
-		ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: contentType},
+// Put uploads from an open file, so the caller decides what was opened (see transcode.openOutput).
+func (b *COS) Put(ctx context.Context, key string, f *os.File, contentType string) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	_, err = b.c.Object.Put(ctx, key, f, &cos.ObjectPutOptions{
+		ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: contentType, ContentLength: fi.Size()},
 	})
 	return err
 }
@@ -71,7 +78,12 @@ func (b *COS) Delete(ctx context.Context, keys []string) error {
 	for i, k := range keys {
 		objs[i] = cos.Object{Key: k}
 	}
-	_, _, err := b.c.Object.DeleteMulti(ctx, &cos.ObjectDeleteMultiOptions{Objects: objs, Quiet: true})
+	res, _, err := b.c.Object.DeleteMulti(ctx, &cos.ObjectDeleteMultiOptions{Objects: objs, Quiet: true})
+	if err == nil && len(res.Errors) > 0 {
+		// Quiet mode answers 200 and lists only the keys it could not delete.
+		e := res.Errors[0]
+		err = fmt.Errorf("cos delete: %d keys failed, first %s: %s %s", len(res.Errors), e.Key, e.Code, e.Message)
+	}
 	return err
 }
 

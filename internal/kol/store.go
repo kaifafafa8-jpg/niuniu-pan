@@ -304,33 +304,68 @@ func (s *Store) CreateVideo(ctx context.Context, kolID, folderID uint64, title s
 	return v, tx.Commit()
 }
 
+// lockVideoFolder starts a transaction holding this KOL's folder of the video FOR UPDATE. Folder first,
+// then video, is the order DeleteFolder and CreateVideo lock in, so no two of them can deadlock.
+func (s *Store) lockVideoFolder(ctx context.Context, kolID, videoID uint64) (*sql.Tx, uint64, error) {
+	var folderID uint64
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT v.folder_id FROM videos v JOIN folders f ON f.id = v.folder_id WHERE v.id = ? AND f.kol_id = ?`,
+		videoID, kolID).Scan(&folderID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, ErrNotFound
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.ownsFolder(ctx, tx, kolID, folderID, "FOR UPDATE"); err != nil {
+		tx.Rollback()
+		return nil, 0, err
+	}
+	return tx, folderID, nil
+}
+
 // RenameVideo sets the title of one of this KOL's videos and returns the row.
 func (s *Store) RenameVideo(ctx context.Context, kolID, videoID uint64, title string) (videoRow, error) {
-	_, err := s.DB.ExecContext(ctx,
-		`UPDATE videos v JOIN folders f ON f.id = v.folder_id SET v.title = ? WHERE v.id = ? AND f.kol_id = ?`,
-		title, videoID, kolID)
+	tx, folderID, err := s.lockVideoFolder(ctx, kolID, videoID)
 	if err != nil {
 		return videoRow{}, err
 	}
-	v, err := scanVideo(s.DB.QueryRowContext(ctx,
-		`SELECT `+videoColumns+` FROM videos v JOIN folders f ON f.id = v.folder_id WHERE v.id = ? AND f.kol_id = ?`,
-		videoID, kolID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return v, ErrNotFound
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE videos SET title = ? WHERE id = ? AND folder_id = ?`, title, videoID, folderID); err != nil {
+		return videoRow{}, err
 	}
-	return v, err
+	v, err := scanVideo(tx.QueryRowContext(ctx,
+		`SELECT `+videoColumns+` FROM videos v WHERE v.id = ? AND v.folder_id = ?`, videoID, folderID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound // deleted between the lookup and the lock
+	}
+	if err != nil {
+		return v, err
+	}
+	return v, tx.Commit()
 }
 
 // DeleteVideo removes one of this KOL's videos in any status. A transcode still running finds the row
 // gone at its conditional update and removes what it uploaded (concurrency rule 1).
 func (s *Store) DeleteVideo(ctx context.Context, kolID, videoID uint64) error {
-	res, err := s.DB.ExecContext(ctx,
-		`DELETE v FROM videos v JOIN folders f ON f.id = v.folder_id WHERE v.id = ? AND f.kol_id = ?`, videoID, kolID)
+	tx, folderID, err := s.lockVideoFolder(ctx, kolID, videoID)
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM videos WHERE id = ? AND folder_id = ?`, videoID, folderID)
+	if err != nil {
 		return err
 	}
-	return ErrNotFound
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		if err == nil {
+			err = ErrNotFound
+		}
+		return err
+	}
+	return tx.Commit()
 }

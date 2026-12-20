@@ -268,23 +268,42 @@ func TestRule_UploadToken(t *testing.T) {
 	if h := we.tus("HEAD", mustPath(t, loc), nil, nil); h.Code != http.StatusForbidden {
 		t.Fatalf("head after expiry = %d", h.Code)
 	}
+	// Neither a method override nor a trailing slash gets past the check.
+	for _, m := range []string{"PATCH", "HEAD"} {
+		w := we.tus("POST", mustPath(t, loc), map[string]string{"X-HTTP-Method-Override": m,
+			"Upload-Offset": "100", "Content-Type": "application/offset+octet-stream"}, mp4[100:200])
+		if w.Code < 400 {
+			t.Fatalf("POST overridden to %s after expiry = %d", m, w.Code)
+		}
+	}
+	for _, m := range []string{"PATCH", "HEAD"} {
+		w := we.tus(m, mustPath(t, loc)+"/", map[string]string{"Upload-Offset": "100",
+			"Content-Type": "application/offset+octet-stream"}, mp4[100:200])
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s with trailing slash after expiry = %d", m, w.Code)
+		}
+	}
 	expectTusErr(t, we.create(token, len(mp4)), http.StatusForbidden, "SIGNATURE_INVALID")
 	we.now = saved
 
-	// The target must still be uploading, at creation and at completion.
+	// A new upload with the same token replaces the unfinished one: one partial file per target at most.
 	if w := we.upload(token, mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
-	expectTusErr(t, we.create(token, len(mp4)), http.StatusConflict, "INVALID_STATE")
-	expectTusErr(t, we.patch(loc, 100, mp4[100:]), http.StatusConflict, "INVALID_STATE")
+	expectTusErr(t, we.patch(loc, 100, mp4[100:]), http.StatusNotFound, "NOT_FOUND")
 	if st := we.videoStatus(vid); st != 2 {
-		t.Fatalf("status %d after a second completion, want 2", st)
+		t.Fatalf("status %d, want 2", st)
 	}
+	if _, err := os.Stat(filepath.Join(we.w.Dir, "originals", vid)); err != nil {
+		t.Fatalf("queued video has no original: %v", err)
+	}
+	// The target must still be uploading.
+	expectTusErr(t, we.create(token, len(mp4)), http.StatusConflict, "INVALID_STATE")
 	gone, up2 := we.kolVideo(k, f, 10)
 	we.kolDo(k, "DELETE", "/videos/"+gone, nil, http.StatusNoContent)
 	expectTusErr(t, we.create(up2["token"].(string), 10), http.StatusNotFound, "NOT_FOUND")
 
-	// Another KOL's avatar token cannot be pointed elsewhere, and a video token cannot upload an avatar.
+	// The avatar limit comes from the token.
 	avatarTok := we.kolDo(k, "POST", "/me/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)["token"].(string)
 	expectTusErr(t, we.create(avatarTok, 2<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
 
@@ -325,6 +344,35 @@ func TestRule_UploadRejectsBadMedia(t *testing.T) {
 	}
 }
 
+// Odd source sizes must still encode: H.264 4:2:0 needs even dimensions.
+func TestRule_TranscodesOddSizes(t *testing.T) {
+	we := newWorkerEnv(t)
+	odd := makeSample(t, "testsrc=size=241x323:rate=25", "3")
+	k := we.newKol()
+	vid, up := we.kolVideo(k, we.kolFolder(k, "f"), int64(len(odd)))
+	if w := we.upload(up["token"].(string), odd); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	we.w.Process(context.Background(), we.parseUint(vid))
+	if st := we.videoStatus(vid); st != 3 {
+		t.Fatalf("status %d, want 3", st)
+	}
+}
+
+func makeSample(t *testing.T, src, seconds string) []byte {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "s.mp4")
+	if b, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", src, "-t", seconds,
+		"-c:v", "libx264", "-pix_fmt", "yuv444p", out).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, b)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // Concurrency rule 1: a video deleted while it transcodes leaves nothing behind once the run ends.
 func TestRule_ConditionalUpdate(t *testing.T) {
 	we := newWorkerEnv(t)
@@ -335,14 +383,15 @@ func TestRule_ConditionalUpdate(t *testing.T) {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
 	id := we.parseUint(vid)
-	// Delete the row as the API does, but only once ffmpeg has produced its segments: the bucket fake
-	// sees the first segment arrive.
+	// The KOL deletes the video through the API once ffmpeg is done and segments are being stored; the
+	// API's own after-commit delete then races the uploader.
 	var once sync.Once
 	deleted := false
 	we.videos.OnPut = func(key string) {
 		once.Do(func() {
-			if _, err := testDB.Exec(`DELETE FROM videos WHERE id = ?`, id); err != nil {
-				t.Error(err)
+			st, out := we.do(call{method: "DELETE", path: "/api/v1/kol/videos/" + vid, token: k.token})
+			if st != http.StatusNoContent {
+				t.Errorf("delete = %d %v", st, out)
 			}
 			deleted = true
 		})
@@ -351,6 +400,8 @@ func TestRule_ConditionalUpdate(t *testing.T) {
 	if !deleted {
 		t.Fatal("no segment was stored")
 	}
+	we.waitNoObjects(media.VideoPrefix(id))
+	time.Sleep(50 * time.Millisecond)
 	if keys := we.videos.Keys(media.VideoPrefix(id)); len(keys) != 0 {
 		t.Fatalf("segments left after the video was deleted: %v", keys)
 	}
@@ -369,16 +420,22 @@ func TestRule_TranscodeRestartLimits(t *testing.T) {
 		return vid
 	}
 
-	// A shutdown mid-job leaves the video queued and does not count as a crash.
+	// A shutdown mid-job (here: while segments are being stored) leaves the video queued and does not
+	// count as a crash.
 	vid := queued()
+	starts := filepath.Join(we.w.Dir, "starts", vid)
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	var once sync.Once
+	we.videos.OnPut = func(string) { once.Do(cancel) }
 	we.w.Process(ctx, we.parseUint(vid))
+	we.videos.OnPut = nil
 	if st := we.videoStatus(vid); st != 2 {
 		t.Fatalf("after shutdown status %d, want 2", st)
 	}
+	if b, _ := os.ReadFile(starts); string(b) != "0" {
+		t.Fatalf("start counter after shutdown = %q, want 0", b)
+	}
 	// Two crashes are retried; the third start after them gives up (first run + two re-runs).
-	starts := filepath.Join(we.w.Dir, "starts", vid)
 	os.WriteFile(starts, []byte("2"), 0o600)
 	we.w.Process(context.Background(), we.parseUint(vid))
 	if st := we.videoStatus(vid); st != 3 {
@@ -465,11 +522,15 @@ func TestRule_DailyCleanup(t *testing.T) {
 	playable := we.addPlayableVideo(f, 1)
 	pid := we.parseUint(playable)
 	old := start.Add(-48 * time.Hour)
-	we.videos.Put(media.SegmentObject(pid, 0), []byte("live"), old)
-	we.videos.Put(media.SegmentObject(999_000_001, 0), []byte("orphan"), old)
-	we.videos.Put(media.SegmentObject(999_000_001, 1), []byte("orphan"), old)
-	we.videos.Put(media.SegmentObject(999_000_002, 0), []byte("young orphan"), start.Add(20*time.Hour))
-	we.public.Put(media.AvatarObject(we.parseUint(k.id), "oldavatar"), []byte("x"), old)
+	we.videos.Seed(media.SegmentObject(pid, 0), []byte("live"), old)
+	we.videos.Seed(media.SegmentObject(999_000_001, 0), []byte("orphan"), old)
+	we.videos.Seed(media.SegmentObject(999_000_001, 1), []byte("orphan"), old)
+	we.videos.Seed(media.SegmentObject(999_000_002, 0), []byte("young orphan"), start.Add(20*time.Hour))
+	we.public.Seed(media.AvatarObject(we.parseUint(k.id), "oldavatar"), []byte("x"), old)
+	we.public.Seed(media.AvatarObject(we.parseUint(k.id), "current"), []byte("x"), old)
+	we.exec(`UPDATE kols SET avatar_key = 'current' WHERE id = ?`, k.id)
+	queuedVid := we.addVideo(f, "q", 2)
+	we.videos.Seed(media.SegmentObject(we.parseUint(queuedVid), 0), []byte("uploading"), old)
 	tusLeft := filepath.Join(we.w.Dir, "tus", "abandoned")
 	os.WriteFile(tusLeft, []byte("x"), 0o600)
 	os.Chtimes(tusLeft, old, old)
@@ -494,24 +555,25 @@ func TestRule_DailyCleanup(t *testing.T) {
 	we.w.DeleteOrphans = true
 	we.w.Cleanup(context.Background())
 	for prefix, want := range map[string]int{
-		media.VideoPrefix(999_000_001): 0, // no row
-		media.VideoPrefix(999_000_002): 1, // too young
-		media.VideoPrefix(pid):         1, // playable
+		media.VideoPrefix(999_000_001):             0, // no row
+		media.VideoPrefix(999_000_002):             1, // too young
+		media.VideoPrefix(pid):                     1, // playable
+		media.VideoPrefix(we.parseUint(queuedVid)): 1, // queued: may be uploading right now
 	} {
 		if got := len(we.videos.Keys(prefix)); got != want {
 			t.Fatalf("%s holds %d objects, want %d", prefix, got, want)
 		}
 	}
-	if len(we.public.Keys("kols/")) != 0 {
-		t.Fatalf("orphan avatar kept: %v", we.public.Keys("kols/"))
+	if keys := we.public.Keys("kols/"); fmt.Sprint(keys) != fmt.Sprint([]string{media.AvatarObject(we.parseUint(k.id), "current")}) {
+		t.Fatalf("avatars after sweep: %v, want only the current one", keys)
 	}
 
-	// Above the cap nothing is deleted at all.
+	// Above the cap (1000 objects, even of a single video) nothing is deleted at all.
 	for i := range 1001 {
-		we.videos.Put(media.SegmentObject(uint64(998_000_000+i), 0), []byte("x"), old)
+		we.videos.Seed(media.SegmentObject(998_000_000, i), []byte("x"), old)
 	}
 	we.w.Cleanup(context.Background())
-	if got := len(we.videos.Keys("videos/998")); got != 1001 {
+	if got := len(we.videos.Keys(media.VideoPrefix(998_000_000))); got != 1001 {
 		t.Fatalf("sweep over the cap deleted %d objects", 1001-got)
 	}
 }

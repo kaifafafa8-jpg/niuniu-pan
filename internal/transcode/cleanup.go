@@ -13,8 +13,9 @@ import (
 
 const (
 	staleAfter = 24 * time.Hour
-	// maxOrphans caps one sweep. It counts videos and avatars, not objects: a one-hour video alone is
-	// 1800 segments, so a cap on objects would trip on the first ordinary deleted video.
+	// maxOrphans caps the objects one sweep may delete (contract). Deleted videos are normally removed by
+	// the API right after commit, so the sweep only sees leftovers; a video of over ~33 minutes whose
+	// delete failed exceeds the cap on its own and needs an operator, which is the point of the alert.
 	maxOrphans = 1000
 )
 
@@ -98,7 +99,18 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 	}
 	for _, id := range ids {
 		if statuses[id] != videoQueued && !w.isRunning(id) {
-			w.cleanLocal(id)
+			unlock := w.lockVideo(id) // not between an upload's move to originals/ and its 1 -> 2
+			if st, err := w.st.videoStatus(ctx, id); err == nil && st != videoQueued {
+				w.cleanLocal(id)
+			}
+			unlock()
+		}
+	}
+	// Avatar job directories are removed when the upload finishes; these are left by a crash.
+	dirs, _ := filepath.Glob(filepath.Join(w.Dir, "work", "avatar-*"))
+	for _, d := range dirs {
+		if fi, err := os.Stat(d); err == nil && w.Now().Sub(fi.ModTime()) > time.Hour {
+			os.RemoveAll(d)
 		}
 	}
 	return nil
@@ -106,80 +118,85 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
 // video that is gone or never became playable, and avatar files that are not the KOL's current one.
-// Guard rails (contract): only objects older than 24h; above maxOrphans nothing is deleted and an alert
-// is logged; with DeleteOrphans off it only logs what it would delete.
+// Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
+// alert is logged; with DeleteOrphans off it only logs what it would delete.
 func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
-	videoKeys := map[uint64][]string{}
+	videoKeys, err := w.orphanSegments(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	avatarKeys, err := w.orphanAvatars(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	if n := len(videoKeys) + len(avatarKeys); n > maxOrphans {
+		slog.Error("ALERT orphan sweep aborted: too many orphan objects, check for a bug before deleting anything",
+			"segments", len(videoKeys), "avatars", len(avatarKeys), "cap", maxOrphans)
+		return nil
+	}
+	for _, key := range append(append([]string{}, videoKeys...), avatarKeys...) {
+		slog.Info("orphan object", "key", key, "deleting", w.DeleteOrphans)
+	}
+	if !w.DeleteOrphans {
+		return nil
+	}
+	if err := media.DeleteKeys(ctx, w.Videos, videoKeys); err != nil {
+		return err
+	}
+	return media.DeleteKeys(ctx, w.Public, avatarKeys)
+}
+
+// orphanSegments lists old segments of videos that are neither queued (segments may be uploading right
+// now) nor playable.
+func (w *Worker) orphanSegments(ctx context.Context, cutoff time.Time) ([]string, error) {
+	byVideo := map[uint64][]string{}
 	err := w.Videos.List(ctx, "videos/", func(o media.Object) error {
 		if id, ok := idAfter(o.Key, "videos/"); ok && o.Modified.Before(cutoff) {
-			videoKeys[id] = append(videoKeys[id], o.Key)
+			byVideo[id] = append(byVideo[id], o.Key)
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type avatarObj struct {
-		kolID uint64
-		key   string
-	}
-	var avatars []avatarObj
-	err = w.Public.List(ctx, "kols/", func(o media.Object) error {
-		if id, ok := idAfter(o.Key, "kols/"); ok && o.Modified.Before(cutoff) {
-			avatars = append(avatars, avatarObj{id, o.Key})
-		}
-		return nil
-	})
+	statuses, err := w.st.videoStatuses(ctx, mapKeys(byVideo))
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	statuses, err := w.st.videoStatuses(ctx, mapKeys(videoKeys))
-	if err != nil {
-		return err
-	}
-	var orphanVideos []uint64
-	for id := range videoKeys {
-		// Queued videos may be uploading segments right now; playable ones are in use.
+	var out []string
+	for id, keys := range byVideo {
 		if st := statuses[id]; st != videoQueued && st != videoPlayable {
-			orphanVideos = append(orphanVideos, id)
+			out = append(out, keys...)
 		}
 	}
-	kolIDs := map[uint64][]string{}
-	for _, a := range avatars {
-		kolIDs[a.kolID] = nil
-	}
-	current, err := w.st.avatarKeys(ctx, mapKeys(kolIDs))
-	if err != nil {
-		return err
-	}
-	var orphanAvatars []string
-	for _, a := range avatars {
-		if key, ok := current[a.kolID]; !ok || key == "" || a.key != media.AvatarObject(a.kolID, key) {
-			orphanAvatars = append(orphanAvatars, a.key)
-		}
-	}
+	return out, nil
+}
 
-	if n := len(orphanVideos) + len(orphanAvatars); n > maxOrphans {
-		slog.Error("ALERT orphan sweep aborted: too many orphans, check for a bug before deleting anything",
-			"videos", len(orphanVideos), "avatars", len(orphanAvatars), "cap", maxOrphans)
+// orphanAvatars lists old avatar files that are not their KOL's current avatar.
+func (w *Worker) orphanAvatars(ctx context.Context, cutoff time.Time) ([]string, error) {
+	byKol := map[uint64][]string{}
+	err := w.Public.List(ctx, "kols/", func(o media.Object) error {
+		if id, ok := idAfter(o.Key, "kols/"); ok && o.Modified.Before(cutoff) {
+			byKol[id] = append(byKol[id], o.Key)
+		}
 		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	for _, id := range orphanVideos {
-		slog.Info("orphan video objects", "video_id", id, "objects", len(videoKeys[id]), "deleting", w.DeleteOrphans)
-		if w.DeleteOrphans {
-			if err := media.DeleteKeys(ctx, w.Videos, videoKeys[id]); err != nil {
-				return err
+	current, err := w.st.avatarKeys(ctx, mapKeys(byKol))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for id, keys := range byKol {
+		for _, key := range keys {
+			if cur, ok := current[id]; !ok || cur == "" || key != media.AvatarObject(id, cur) {
+				out = append(out, key)
 			}
 		}
 	}
-	for _, key := range orphanAvatars {
-		slog.Info("orphan avatar", "key", key, "deleting", w.DeleteOrphans)
-	}
-	if w.DeleteOrphans && len(orphanAvatars) > 0 {
-		return media.DeleteKeys(ctx, w.Public, orphanAvatars)
-	}
-	return nil
+	return out, nil
 }
 
 // idAfter parses the id in "<prefix><id>/...".

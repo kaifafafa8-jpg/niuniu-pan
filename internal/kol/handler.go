@@ -51,34 +51,49 @@ var dummyHash = sync.OnceValue(func() []byte {
 	return h
 })
 
+// Login counts failures per KOL + IP (5 per 10 minutes). The attempt is reserved before bcrypt runs, so
+// parallel guesses cannot all pass the check, and handed back on success. The key is the KOL id when the
+// account exists, so spellings the case-insensitive column treats as equal share one budget. An IP over
+// its 401 budget is refused before any bcrypt, which bounds the CPU one IP can spend.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Account  string `json:"account"`
 		Password string `json:"password"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
-		writeError(w, r, err)
+		httpx.WriteError(w, r, err)
 		return
 	}
 	ip := httpx.ClientIP(r)
-	limitKey := req.Account + "|" + ip
-	if h.LoginFails.Exceeded(limitKey) {
+	if h.AuthFails.Exceeded(ip) {
 		httpx.WriteError(w, r, httpx.ErrRateLimited)
 		return
 	}
-	id, hash, err := h.Store.Credentials(r.Context(), req.Account)
-	if errors.Is(err, ErrNotFound) {
-		hash = string(dummyHash())
-	} else if err != nil {
-		writeError(w, r, err)
+	id, hash := uint64(0), string(dummyHash())
+	if utf8.RuneCountInString(req.Account) <= 64 {
+		var err error
+		id, hash, err = h.Store.Credentials(r.Context(), req.Account)
+		if errors.Is(err, ErrNotFound) {
+			hash = string(dummyHash())
+		} else if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	limitKey := "account:" + strings.ToLower(req.Account) + "|" + ip
+	if id != 0 {
+		limitKey = "kol:" + strconv.FormatUint(id, 10) + "|" + ip
+	}
+	if h.LoginFails.Hit(limitKey) {
+		httpx.WriteError(w, r, httpx.ErrRateLimited)
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil || id == 0 {
-		h.LoginFails.Hit(limitKey)
 		h.AuthFails.Hit(ip) // a failed login is a 401 from this IP like any other
 		httpx.WriteError(w, r, httpx.ErrKolLoginFailed)
 		return
 	}
+	h.LoginFails.Release(limitKey)
 	token := randomToken()
 	if err := h.Store.SetToken(r.Context(), id, hashToken(token)); err != nil {
 		writeError(w, r, err)

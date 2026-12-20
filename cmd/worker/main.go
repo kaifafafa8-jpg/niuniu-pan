@@ -58,7 +58,7 @@ func main() {
 	if err != nil {
 		log.Fatal("COS_PUBLIC_BUCKET: ", err)
 	}
-	cred, err := sandboxCredential()
+	sandbox, err := sandboxCredential()
 	if err != nil {
 		log.Fatal("sandbox user ", sandboxUser, ": ", err)
 	}
@@ -68,7 +68,7 @@ func main() {
 	}
 	w := &transcode.Worker{
 		DB: db, Videos: videos, Public: public, ContentKey: contentKey, UploadKey: uploadKey,
-		Dir: dataDir, Origin: "https://" + strings.ToLower(env("DRIVE_HOST")), Sandbox: cred,
+		Dir: dataDir, Origin: "https://" + strings.ToLower(env("DRIVE_HOST")), Sandbox: sandbox,
 		DeleteOrphans: os.Getenv("ORPHAN_DELETE") == "1", Now: time.Now,
 	}
 	if err := w.Init(); err != nil {
@@ -82,8 +82,11 @@ func main() {
 	defer stop()
 	go w.RunDaily(ctx)
 	srv := &http.Server{Addr: listenAddr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
+		// Lets a finishing upload complete its move-and-queue step before the process exits.
 		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		srv.Shutdown(sctx)
@@ -94,9 +97,10 @@ func main() {
 		}
 	}()
 	w.RunQueue(ctx) // returns after ctx ends and running jobs have stopped
+	<-stopped
 }
 
-func sandboxCredential() (*syscall.Credential, error) {
+func sandboxCredential() (*transcode.SandboxUser, error) {
 	u, err := osuser.Lookup(sandboxUser)
 	if err != nil {
 		return nil, err
@@ -109,7 +113,7 @@ func sandboxCredential() (*syscall.Credential, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}, nil
+	return &transcode.SandboxUser{UID: int(uid), GID: int(gid)}, nil
 }
 
 // openDB forces UTC like the API service. It does not migrate: only the API service does, and the

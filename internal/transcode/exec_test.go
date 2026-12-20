@@ -38,6 +38,8 @@ func TestValidatePlaylist(t *testing.T) {
 		"zero duration":                   strings.Replace(playlist(1, true), "#EXTINF:2.000000", "#EXTINF:0", 1),
 		"NaN duration":                    strings.Replace(playlist(1, true), "#EXTINF:2.000000", "#EXTINF:NaN", 1),
 		"empty":                           "#EXTM3U\n#EXT-X-ENDLIST\n",
+		"unencrypted":                     strings.ReplaceAll(playlist(2, true), "#EXT-X-KEY", "#X-NOT-A-KEY"),
+		"one key line for all":            playlist(2, false),
 		"dangling EXTINF":                 strings.Replace(playlist(1, true), "0.ts\n", "", 1),
 	} {
 		if _, _, err := validatePlaylist(pl); err == nil {
@@ -73,6 +75,23 @@ func TestCheckProbe(t *testing.T) {
 	} {
 		if err := checkProbe(c.out); err != c.want {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+func TestCheckStatus(t *testing.T) {
+	ok := "Name:\tcat\nUid:\t998\t998\t998\t998\nGid:\t998\t998\t998\t998\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\n"
+	if err := checkStatus(ok, 998); err != nil {
+		t.Fatal(err)
+	}
+	for name, st := range map[string]string{
+		"inherited caps": strings.Replace(ok, "CapEff:\t0000000000000000", "CapEff:\t00000000000000c1", 1),
+		"ambient caps":   strings.Replace(ok, "CapAmb:\t0000000000000000", "CapAmb:\t00000000000000c1", 1),
+		"other uid":      strings.Replace(ok, "Uid:\t998\t998\t998\t998", "Uid:\t998\t0\t998\t998", 1),
+		"truncated":      "Uid:\t998\t998\t998\t998\n",
+	} {
+		if checkStatus(st, 998) == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

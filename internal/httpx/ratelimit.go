@@ -43,3 +43,14 @@ func (l *Limiter) roll() {
 		l.counts = map[string]int{}
 	}
 }
+
+// Release takes back one Hit of this window, for callers that reserve an attempt before evaluating it
+// and count only failures.
+func (l *Limiter) Release(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roll()
+	if l.counts[key] > 0 {
+		l.counts[key]--
+	}
+}

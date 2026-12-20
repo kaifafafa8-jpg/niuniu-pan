@@ -3,6 +3,7 @@ package mediatest
 
 import (
 	"context"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -17,7 +18,7 @@ type Bucket struct {
 	objects map[string]entry
 	// Now stamps new objects; tests move it to age objects. Defaults to time.Now.
 	Now func() time.Time
-	// OnPut, if set before use, runs after each PutFile stored its object (from the uploader's goroutine).
+	// OnPut, if set before use, runs after each Put stored its object (from the uploader's goroutine).
 	OnPut func(key string)
 }
 
@@ -28,8 +29,8 @@ type entry struct {
 
 func NewBucket() *Bucket { return &Bucket{objects: map[string]entry{}, Now: time.Now} }
 
-func (b *Bucket) PutFile(ctx context.Context, key, path, contentType string) error {
-	data, err := os.ReadFile(path)
+func (b *Bucket) Put(ctx context.Context, key string, f *os.File, contentType string) error {
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -83,8 +84,8 @@ func (b *Bucket) Keys(prefix string) []string {
 	return out
 }
 
-// Put stores data directly, for seeding orphans.
-func (b *Bucket) Put(key string, data []byte, modified time.Time) {
+// Seed stores data directly, for seeding orphans.
+func (b *Bucket) Seed(key string, data []byte, modified time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.objects[key] = entry{data: data, modified: modified}

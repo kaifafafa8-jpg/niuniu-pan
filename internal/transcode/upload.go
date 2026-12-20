@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/tus/tusd/v2/pkg/filestore"
 	tusd "github.com/tus/tusd/v2/pkg/handler"
 	"github.com/tus/tusd/v2/pkg/memorylocker"
 	expslog "golang.org/x/exp/slog"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
@@ -72,24 +74,40 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 		return nil, err
 	}
 	tus := http.StripPrefix(strings.TrimSuffix(basePath, "/"), h)
-	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPatch || r.Method == http.MethodHead {
-			if id := strings.TrimPrefix(r.URL.Path, basePath); id != r.URL.Path && !strings.ContainsAny(id, "/\\.") {
-				if up, err := store.GetUpload(r.Context(), id); err == nil {
-					info, err := up.GetInfo(r.Context())
-					if err == nil {
-						_, err = w.claims(info)
-					}
-					if err != nil {
-						writeTusError(rw, r, w.Origin, err)
-						return
-					}
-				}
-			}
+	return httpx.Log(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		// tusd would turn a POST into PATCH or HEAD after this check has looked at the method.
+		r.Header.Del("X-HTTP-Method-Override")
+		if r.Method == http.MethodOptions || r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == strings.Trim(basePath, "/") {
+			tus.ServeHTTP(rw, r)
+			return
+		}
+		// Every other request names an upload. Its stored token is checked before tusd sees it; the id is
+		// normalised the way tusd does (surrounding slashes trimmed) and must be one tusd could have made.
+		id, ok := strings.CutPrefix(r.URL.Path, basePath)
+		id = strings.Trim(id, "/")
+		if !ok || !uploadID.MatchString(id) {
+			writeTusError(rw, r, w.Origin, errNotFound)
+			return
+		}
+		up, err := store.GetUpload(r.Context(), id)
+		if err != nil {
+			writeTusError(rw, r, w.Origin, errNotFound)
+			return
+		}
+		info, err := up.GetInfo(r.Context())
+		if err == nil {
+			_, err = w.claims(info)
+		}
+		if err != nil {
+			writeTusError(rw, r, w.Origin, err)
+			return
 		}
 		tus.ServeHTTP(rw, r)
-	}), nil
+	})), nil
 }
+
+// uploadID is the shape of the ids tusd's filestore generates (16 random bytes in hex).
+var uploadID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // writeTusError answers before tusd sees the request, so it adds the CORS header tusd would have added.
 func writeTusError(rw http.ResponseWriter, r *http.Request, origin string, err error) {
@@ -158,37 +176,80 @@ func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInf
 	if err == nil {
 		_, err = w.target(hook.Context, c)
 	}
+	if err == nil {
+		err = w.supersede(c)
+	}
 	return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
+}
+
+// supersede deletes unfinished uploads for the same target and slot: a new upload replaces them. So one
+// token can hold at most one partial file on disk, however often it is used.
+func (w *Worker) supersede(c sign.UploadClaims) error {
+	dir := filepath.Join(w.Dir, "tus")
+	infos, err := filepath.Glob(filepath.Join(dir, "*.info"))
+	if err != nil {
+		return err
+	}
+	for _, path := range infos {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue // finished or superseded concurrently
+		}
+		var info tusd.FileInfo
+		if json.Unmarshal(b, &info) != nil {
+			continue
+		}
+		old, err := sign.ParseUploadToken(w.UploadKey, info.MetaData["token"], time.Unix(0, 0))
+		if err == nil && old.Kind == c.Kind && old.TargetID == c.TargetID && old.Slot == c.Slot {
+			os.Remove(strings.TrimSuffix(path, ".info"))
+			os.Remove(path)
+		}
+	}
+	return nil
 }
 
 // preFinish runs when the last byte arrived, before the client gets its response. Whatever happens, the
 // tus copy is gone afterwards: moved to originals/ for a video, or deleted.
+//
+// It runs without the request's cancellation: a client that disconnects after sending the last byte must
+// not turn a good upload into a failed video.
 func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
+	ctx := context.WithoutCancel(hook.Context)
 	path := hook.Upload.Storage[filestore.StorageKeyPath]
 	defer os.Remove(path)
 	defer os.Remove(hook.Upload.Storage[filestore.StorageKeyInfoPath])
 	c, err := w.claims(hook.Upload)
-	var id uint64
-	if err == nil {
-		id, err = w.target(hook.Context, c)
+	if err != nil {
+		return tusd.HTTPResponse{}, err
 	}
+	if c.Kind == sign.KindVideo {
+		if id, ok := parseID(c.TargetID); ok {
+			defer w.lockVideo(id)()
+		}
+	}
+	id, err := w.target(ctx, c)
 	if err == nil {
 		if c.Kind == sign.KindVideo {
-			err = w.finishVideo(hook.Context, id, path, hook.Upload.Size)
+			err = w.finishVideo(ctx, id, path, hook.Upload.Size)
 		} else {
-			err = w.finishAvatar(hook.Context, id, path)
+			err = w.finishAvatar(ctx, id, path)
 		}
 	}
 	return tusd.HTTPResponse{}, tusErr(err)
 }
 
 // finishVideo checks the format (415/422, which fail the video: the KOL deletes it and uploads again),
-// then moves the file to originals/ and queues it with a conditional 1 -> 2.
+// then moves the file to originals/ and queues it with a conditional 1 -> 2. The caller holds the video's
+// lock and has just seen status 1, so no other finish of this video is between the check and the move.
+// A probe that could not run (timeout, missing tool) is INTERNAL and leaves the video uploading.
 func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size int64) error {
 	if err := w.box.give(path); err != nil {
 		return err
 	}
 	if err := w.box.probeVideo(ctx, path); err != nil {
+		if !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) {
+			return err
+		}
 		slog.Info("video rejected", "video_id", id, "err", err.Error())
 		if _, terr := w.st.transition(ctx, id, videoUploading, videoFailed, ""); terr != nil {
 			return terr
@@ -200,9 +261,9 @@ func (w *Worker) finishVideo(ctx context.Context, id uint64, path string, size i
 	}
 	ok, err := w.st.transition(ctx, id, videoUploading, videoQueued, `, size_bytes = ?`, size)
 	if err != nil || !ok {
-		os.Remove(w.original(id)) // deleted, or another upload of the same video finished first
+		os.Remove(w.original(id)) // deleted since target() checked; under the lock nothing else moved a file here
 		if err == nil {
-			err = errState
+			err = errNotFound
 		}
 		return err
 	}
@@ -238,7 +299,7 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 		return err
 	}
 	key := hex.EncodeToString(b) // a new name per upload, so the CDN never serves a cached old avatar
-	if err := w.Public.PutFile(ctx, media.AvatarObject(kolID, key), out, "image/webp"); err != nil {
+	if err := putOutput(ctx, w.Public, media.AvatarObject(kolID, key), out, "image/webp"); err != nil {
 		return err
 	}
 	_, old, err := w.st.avatarKey(ctx, kolID)

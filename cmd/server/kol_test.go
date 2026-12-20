@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -120,6 +121,35 @@ func TestRule_KolLoginRateLimit(t *testing.T) {
 	e.now = e.now.Add(10 * time.Minute)
 	if st, out := e.do(good); st != http.StatusOK {
 		t.Fatalf("after the window = %d %v", st, out)
+	}
+	// Spellings the case-insensitive column treats as the same account share its budget.
+	e.now = e.now.Add(10 * time.Minute)
+	for i := range 5 {
+		variant := bad
+		variant.body = map[string]string{"account": strings.ToUpper(k.account[:i+1]) + k.account[i+1:], "password": "x"}
+		e.do(variant)
+	}
+	st, out = e.do(good)
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	// Parallel guesses cannot all slip under the limit.
+	e.now = e.now.Add(10 * time.Minute)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	evaluated := 0
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if st, _ := e.do(bad); st == http.StatusUnauthorized {
+				mu.Lock()
+				evaluated++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if evaluated != 5 {
+		t.Fatalf("%d parallel guesses were evaluated, want 5", evaluated)
 	}
 	// A missing account is limited the same way, so the limiter does not reveal which accounts exist.
 	ghost := bad
@@ -249,7 +279,7 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 		}
 	}
 
-	e.videos.Put(media.SegmentObject(e.parseUint(v), 0), []byte("ts"), e.now)
+	e.videos.Seed(media.SegmentObject(e.parseUint(v), 0), []byte("ts"), e.now)
 	e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent)
 	if items := e.list(k.token, "/api/v1/kol/folders/"+f+"/videos"); len(items) != 0 {
 		t.Fatalf("after delete = %v", items)
@@ -298,7 +328,7 @@ func TestAC11_DeletedFolderDisappearsForSavers(t *testing.T) {
 	f := e.kolFolder(k, "to delete")
 	e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at) VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, e.now)
 	v := e.addPlayableVideo(f, 3)
-	e.videos.Put(media.SegmentObject(e.parseUint(v), 0), []byte("ts"), e.now)
+	e.videos.Seed(media.SegmentObject(e.parseUint(v), 0), []byte("ts"), e.now)
 	u := e.createUser()
 	st, out := e.save(u.token, f)
 	expectSaved(t, st, out, f, false)
