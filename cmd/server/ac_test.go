@@ -291,6 +291,10 @@ func TestAC26_DriveAPIRejectsForeignOrigin(t *testing.T) {
 	st, out = e.do(call{method: "POST", path: "/api/v1/sessions", body: map[string]string{"recovery_code": u.code}, origin: "null"})
 	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
 
+	// v1.3: the KOL back office is a foreign origin to the drive API too.
+	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + kolHost})
+	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
+
 	if st, _ := e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + driveHost}); st != http.StatusOK {
 		t.Fatalf("same-origin request got %d", st)
 	}
@@ -373,6 +377,7 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: kolHost, method: "GET", path: "/api/v1/me", token: u.token},
 		{host: kolHost, method: "POST", path: "/api/v1/users"},
 		{host: kolHost, method: "GET", path: "/api/v1/feed"},
+		{host: kolHost, method: "GET", path: "/api/v1/hls/1.m3u8"},
 	} {
 		st, out := e.do(c)
 		if st != http.StatusNotFound || errCode(out) != "NOT_FOUND" {
