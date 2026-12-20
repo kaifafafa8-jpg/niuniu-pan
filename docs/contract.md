@@ -127,7 +127,7 @@ Dec 20, 2026 · @Niubility
 | `UNAUTHENTICATED` | 401 | 凭证缺失或无效，或者恢复码错误 |
 | `KOL_LOGIN_FAILED` | 401 | KOL 账号或密码错误 |
 | `USER_BANNED` | 403 | 账号不可用 |
-| `FORBIDDEN_ORIGIN` | 403 | 网盘接口收到了来自其他域名的请求 |
+| `FORBIDDEN_ORIGIN` | 403 | 网盘接口或 KOL 接口收到了来自其他来源的请求 |
 | `SIGNATURE_INVALID` | 403 | HLS 或上传的签名无效或已过期，签名里的 uid 不存在，或者登录状态已变（被踢下线） |
 | `NOT_FOUND` | 404 | 资源不存在，或者你无权访问。两者故意不区分，避免被借机探测 |
 | `NOT_SAVABLE` | 409 | 帖子不在“已发布”状态，不能保存 |
@@ -559,7 +559,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `TestRule_SingleSession` | 新登录让旧凭证返回 401，旧 sid 签发的 m3u8 和密钥返回 `SIGNATURE_INVALID` |
 | `TestRule_BanOnHLS` | 封禁后，已签发的 m3u8 和密钥立即返回 `USER_BANNED` |
 | `TestRule_DiscoverTokenScope` | `discover_token` 在域名2 上返回 401；在域名1 上只能用于关注 |
-| `TestRule_HostWhitelist` | 域名1 上访问网盘路径返回 404 |
+| `TestRule_HostWhitelist` | 域名1 上访问网盘路径返回 404；域名2 上访问 KOL 路径、kol.域名2 上访问网盘路径同样 404 |
 | `TestRule_ConditionalUpdate` | 转码中删除视频，转码机收尾时清理已上传的对象 |
 | `TestRule_UploadToken` | 凭证篡改、过期、超长、状态不是“上传中”时都被拒 |
 | `TestRule_PostComplete` | 多张图片同时完成时，帖子只进入 5 一次 |
