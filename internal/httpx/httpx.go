@@ -29,6 +29,7 @@ var (
 	ErrUserBanned      = &AppError{Code: "USER_BANNED", Status: http.StatusForbidden, Message: "账号不可用"}
 	ErrForbiddenOrigin = &AppError{Code: "FORBIDDEN_ORIGIN", Status: http.StatusForbidden, Message: "来源不允许"}
 	ErrNotFound        = &AppError{Code: "NOT_FOUND", Status: http.StatusNotFound, Message: "不存在"}
+	ErrNotSavable      = &AppError{Code: "NOT_SAVABLE", Status: http.StatusConflict, Message: "该文件夹暂不可保存"}
 	ErrRateLimited     = &AppError{Code: "RATE_LIMITED", Status: http.StatusTooManyRequests, Message: "请求太频繁"}
 	errInternal        = &AppError{Code: "INTERNAL", Status: http.StatusInternalServerError, Message: "服务端错误"}
 )

@@ -17,6 +17,7 @@ import (
 	migratemysql "github.com/golang-migrate/migrate/v4/database/mysql"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/drive"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
@@ -36,20 +37,24 @@ func main() {
 	if driveHost == "" {
 		log.Fatal("DRIVE_HOST is required")
 	}
+	staticHost := strings.ToLower(os.Getenv("STATIC_HOST"))
+	if staticHost == "" {
+		log.Fatal("STATIC_HOST is required")
+	}
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err != nil {
 		log.Fatal(err)
 	}
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           newServer(db, driveHost, master, time.Now),
+		Handler:           newServer(db, driveHost, staticHost, master, time.Now),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())
 }
 
 // newServer wires every route. A route not registered here for its Host answers 404 (rule 26 whitelist).
-func newServer(db *sql.DB, driveHost string, signMaster []byte, now func() time.Time) http.Handler {
+func newServer(db *sql.DB, driveHost, staticHost string, signMaster []byte, now func() time.Time) http.Handler {
 	users := &user.Handler{
 		Store:       &user.Store{DB: db},
 		Now:         now,
@@ -57,11 +62,18 @@ func newServer(db *sql.DB, driveHost string, signMaster []byte, now func() time.
 		AuthFails:   httpx.NewLimiter(30, time.Minute, now),
 		Creates:     httpx.NewLimiter(200, time.Minute, now),
 	}
+	drives := &drive.Handler{Store: &drive.Store{DB: db}, Now: now, StaticHost: staticHost}
 	origin := "https://" + driveHost
+	// authed is a drive-domain endpoint behind Origin check, auth and ban check, in the contract's order.
+	authed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(origin, users.Auth(h)) }
 	mux := http.NewServeMux()
 	mux.Handle("POST "+driveHost+"/api/v1/users", httpx.CheckOrigin(origin, http.HandlerFunc(users.CreateUser)))
 	mux.Handle("POST "+driveHost+"/api/v1/sessions", httpx.CheckOrigin(origin, http.HandlerFunc(users.CreateSession)))
-	mux.Handle("GET "+driveHost+"/api/v1/me", httpx.CheckOrigin(origin, users.Auth(http.HandlerFunc(users.GetMe))))
+	mux.Handle("GET "+driveHost+"/api/v1/me", authed(users.GetMe))
+	mux.Handle("POST "+driveHost+"/api/v1/saves", authed(drives.CreateSave))
+	mux.Handle("GET "+driveHost+"/api/v1/saves", authed(drives.ListSaves))
+	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}", authed(drives.DeleteSave))
+	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.ListVideos))
 	mux.HandleFunc("/", httpx.NotFound)
 	return httpx.Log(httpx.CanonicalPath(mux))
 }

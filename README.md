@@ -19,6 +19,11 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | --- | --- |
 | `MYSQL_DSN` | 例如 `app:pw@tcp(rds-host:3306)/niuniu`；时区参数由程序强制设为 UTC |
 | `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin |
+| `STATIC_HOST` | static.域名1，例如 `static.example.com`，公开媒体（头像、帖子媒体）的 CDN 域名 |
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
 
 服务监听 `127.0.0.1:8080`，由同机 Nginx 终止 TLS 并设置 `X-Real-IP`。启动时自动执行数据库迁移。
+
+## 管理员命令
+
+`go build ./cmd/admin`，在服务器上用同一个 `MYSQL_DSN` 运行，用法见 `cmd/admin/main.go` 文件头。密码从标准输入读取。

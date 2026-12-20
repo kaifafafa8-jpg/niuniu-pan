@@ -69,7 +69,7 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	token := newSessionToken()
 	u, err := h.Store.Login(r.Context(), hash(normalizeRecoveryCode(req.RecoveryCode)), hash(token))
 	switch {
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, ErrNotFound):
 		h.unauthenticated(w, r)
 	case err != nil:
 		httpx.WriteError(w, r, err)
@@ -99,7 +99,7 @@ func (h *Handler) Auth(next http.Handler) http.Handler {
 			return
 		}
 		u, err := h.Store.BySession(r.Context(), hash(token))
-		if errors.Is(err, errNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			h.unauthenticated(w, r)
 			return
 		}

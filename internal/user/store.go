@@ -12,7 +12,8 @@ const (
 	statusBanned = 2
 )
 
-var errNotFound = errors.New("user not found")
+// ErrNotFound means no user matched.
+var ErrNotFound = errors.New("user not found")
 
 type User struct {
 	ID              uint64
@@ -50,7 +51,7 @@ func (s *Store) Login(ctx context.Context, recoveryHash, sessionHash []byte) (*U
 	u, err := s.scan(s.DB.QueryRowContext(ctx,
 		`SELECT id, status, member_expires_at FROM users WHERE recovery_hash = ?`, recoveryHash))
 	if err == nil && n == 0 && u.Status != statusBanned {
-		return nil, errNotFound // unbanned between the two statements; the session was not issued
+		return nil, ErrNotFound // unbanned between the two statements; the session was not issued
 	}
 	return u, err
 }
@@ -65,7 +66,7 @@ func (s *Store) scan(row *sql.Row) (*User, error) {
 	var exp sql.NullTime
 	err := row.Scan(&u.ID, &u.Status, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -74,4 +75,55 @@ func (s *Store) scan(row *sql.Row) (*User, error) {
 		u.MemberExpiresAt = &exp.Time
 	}
 	return &u, nil
+}
+
+// Extend adds days to membership from max(now, current expiry) in one UPDATE, so concurrent renewals
+// both count. The payment module will call this same function. now comes from the injected clock,
+// the same one /me judges membership with.
+func (s *Store) Extend(ctx context.Context, id uint64, days int, now time.Time) error {
+	now = now.UTC().Truncate(time.Second)
+	return s.updateOne(ctx, id,
+		`UPDATE users SET member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL ? DAY WHERE id = ?`,
+		now, now, days, id)
+}
+
+// SetExpiry overwrites the expiry; it exists to correct mistakes.
+func (s *Store) SetExpiry(ctx context.Context, id uint64, at time.Time) error {
+	return s.updateOne(ctx, id, `UPDATE users SET member_expires_at = ? WHERE id = ?`, at.UTC().Truncate(time.Second), id)
+}
+
+// SetBanned takes effect on the next request: every auth path reads status from the database.
+func (s *Store) SetBanned(ctx context.Context, id uint64, banned bool) error {
+	status := statusActive
+	if banned {
+		status = statusBanned
+	}
+	return s.updateOne(ctx, id, `UPDATE users SET status = ? WHERE id = ?`, status, id)
+}
+
+// ResetRecovery replaces the recovery code and clears the session, logging out every device (N6).
+// The new code is returned once and never stored.
+func (s *Store) ResetRecovery(ctx context.Context, id uint64) (string, error) {
+	code := newRecoveryCode()
+	err := s.updateOne(ctx, id, `UPDATE users SET recovery_hash = ?, session_hash = NULL WHERE id = ?`,
+		hash(normalizeRecoveryCode(code)), id)
+	return code, err
+}
+
+// updateOne runs an UPDATE on one user and reports ErrNotFound when the id does not exist.
+// MySQL counts only changed rows, so 0 affected may also mean "already that value"; a lookup tells them apart.
+func (s *Store) updateOne(ctx context.Context, id uint64, query string, args ...any) error {
+	res, err := s.DB.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	var one int
+	err = s.DB.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id = ?`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
