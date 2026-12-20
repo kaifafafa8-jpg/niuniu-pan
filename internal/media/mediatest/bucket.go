@@ -1,0 +1,91 @@
+// Package mediatest is the in-memory stand-in for a COS bucket in tests.
+package mediatest
+
+import (
+	"context"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+)
+
+type Bucket struct {
+	mu      sync.Mutex
+	objects map[string]entry
+	// Now stamps new objects; tests move it to age objects. Defaults to time.Now.
+	Now func() time.Time
+	// OnPut, if set before use, runs after each PutFile stored its object (from the uploader's goroutine).
+	OnPut func(key string)
+}
+
+type entry struct {
+	data     []byte
+	modified time.Time
+}
+
+func NewBucket() *Bucket { return &Bucket{objects: map[string]entry{}, Now: time.Now} }
+
+func (b *Bucket) PutFile(ctx context.Context, key, path, contentType string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.objects[key] = entry{data: data, modified: b.Now()}
+	b.mu.Unlock()
+	if b.OnPut != nil {
+		b.OnPut(key)
+	}
+	return nil
+}
+
+func (b *Bucket) Delete(ctx context.Context, keys []string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, k := range keys {
+		delete(b.objects, k)
+	}
+	return nil
+}
+
+func (b *Bucket) List(ctx context.Context, prefix string, fn func(media.Object) error) error {
+	b.mu.Lock()
+	var objs []media.Object
+	for k, e := range b.objects {
+		if strings.HasPrefix(k, prefix) {
+			objs = append(objs, media.Object{Key: k, Modified: e.modified})
+		}
+	}
+	b.mu.Unlock()
+	sort.Slice(objs, func(i, j int) bool { return objs[i].Key < objs[j].Key })
+	for _, o := range objs {
+		if err := fn(o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Get returns an object's bytes, or nil when absent.
+func (b *Bucket) Get(key string) []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.objects[key].data
+}
+
+// Keys lists the keys under prefix, sorted.
+func (b *Bucket) Keys(prefix string) []string {
+	var out []string
+	b.List(context.Background(), prefix, func(o media.Object) error { out = append(out, o.Key); return nil })
+	return out
+}
+
+// Put stores data directly, for seeding orphans.
+func (b *Bucket) Put(key string, data []byte, modified time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.objects[key] = entry{data: data, modified: modified}
+}

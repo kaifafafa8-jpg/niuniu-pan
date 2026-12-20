@@ -18,8 +18,21 @@ func AvatarURL(staticHost string, kolID uint64, avatarKey *string) *string {
 	if avatarKey == nil {
 		return nil
 	}
-	u := "https://" + staticHost + "/kols/" + strconv.FormatUint(kolID, 10) + "/" + *avatarKey + ".webp"
+	u := "https://" + staticHost + "/" + AvatarObject(kolID, *avatarKey)
 	return &u
+}
+
+// AvatarObject is the public-bucket key of a KOL avatar.
+func AvatarObject(kolID uint64, avatarKey string) string {
+	return "kols/" + strconv.FormatUint(kolID, 10) + "/" + avatarKey + ".webp"
+}
+
+// VideoPrefix holds every object of one paid video.
+func VideoPrefix(videoID uint64) string { return "videos/" + strconv.FormatUint(videoID, 10) + "/" }
+
+// SegmentObject is the private-bucket key of HLS segment n (0-based) of a paid video.
+func SegmentObject(videoID uint64, n int) string {
+	return VideoPrefix(videoID) + strconv.Itoa(n) + ".ts"
 }
 
 // cdnAuthWindow is the validity configured in the CDN console for type-A auth (assumption, T9).
@@ -35,7 +48,7 @@ const cdnAuthWindow = 6 * time.Hour
 // forgery, and fixed values keep a segment's URL identical within a play window. T9 must confirm the
 // formula, the parameter name, the timestamp/expiry semantics and "ignore query string when caching".
 func SegmentURL(cdnHost, cdnKey string, videoID uint64, n int, exp time.Time) string {
-	path := "/videos/" + strconv.FormatUint(videoID, 10) + "/" + strconv.Itoa(n) + ".ts"
+	path := "/" + SegmentObject(videoID, n)
 	ts := strconv.FormatInt(exp.Add(-cdnAuthWindow).Unix(), 10)
 	sum := md5.Sum([]byte(path + "-" + ts + "-0-0-" + cdnKey))
 	return "https://" + cdnHost + path + "?sign=" + ts + "-0-0-" + hex.EncodeToString(sum[:])

@@ -1,4 +1,4 @@
-// Package kol is M4, the KOL back office. For now it holds only what the admin commands need.
+// Package kol is M4, the KOL back office: login, profile, folders and their videos.
 package kol
 
 import (
@@ -65,4 +65,272 @@ func (s *Store) updateOne(ctx context.Context, id uint64, query string, args ...
 		return ErrNotFound
 	}
 	return err
+}
+
+// videoUploading is status 1 of table videos: created, waiting for its file.
+const videoUploading = 1
+
+// Credentials returns the id and bcrypt hash for an account; ErrNotFound when there is no such account.
+func (s *Store) Credentials(ctx context.Context, account string) (uint64, string, error) {
+	var id uint64
+	var hash string
+	err := s.DB.QueryRowContext(ctx, `SELECT id, password_hash FROM kols WHERE account = ?`, account).Scan(&id, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+	return id, hash, err
+}
+
+// SetToken replaces the login token, which ends any other session of this KOL (D5).
+func (s *Store) SetToken(ctx context.Context, id uint64, tokenHash []byte) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE kols SET token_hash = ? WHERE id = ?`, tokenHash, id)
+	return err
+}
+
+func (s *Store) ByToken(ctx context.Context, tokenHash []byte) (uint64, error) {
+	var id uint64
+	err := s.DB.QueryRowContext(ctx, `SELECT id FROM kols WHERE token_hash = ?`, tokenHash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return id, err
+}
+
+type profile struct {
+	ID             uint64
+	Account, Name  string
+	Bio            string
+	AvatarKey      *string
+	FansBase, Fans uint64
+}
+
+// Profile counts follows live: there is no counter column to drift (data rule 1).
+func (s *Store) Profile(ctx context.Context, id uint64) (*profile, error) {
+	var p profile
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, account, name, bio, avatar_key, fans_base, fans_base + (SELECT COUNT(*) FROM follows WHERE kol_id = k.id)
+		 FROM kols k WHERE id = ?`, id).Scan(&p.ID, &p.Account, &p.Name, &p.Bio, &p.AvatarKey, &p.FansBase, &p.Fans)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &p, err
+}
+
+// UpdateProfile sets the fields that are not nil.
+func (s *Store) UpdateProfile(ctx context.Context, id uint64, name, bio *string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE kols SET name = COALESCE(?, name), bio = COALESCE(?, bio) WHERE id = ?`, name, bio, id)
+	return err
+}
+
+type folderRow struct {
+	ID        uint64
+	Name      string
+	PostID    *uint64
+	CreatedAt time.Time
+}
+
+// Folders lists this KOL's folders by id descending; beforeID 0 means the first page.
+func (s *Store) Folders(ctx context.Context, kolID, beforeID uint64, limit int) ([]folderRow, error) {
+	if beforeID == 0 {
+		beforeID = 1<<64 - 1
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT f.id, f.name, p.id, f.created_at FROM folders f LEFT JOIN posts p ON p.folder_id = f.id
+		 WHERE f.kol_id = ? AND f.id < ? ORDER BY f.id DESC LIMIT ?`, kolID, beforeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []folderRow
+	for rows.Next() {
+		var f folderRow
+		if err := rows.Scan(&f.ID, &f.Name, &f.PostID, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreateFolder(ctx context.Context, kolID uint64, name string, now time.Time) (uint64, error) {
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO folders (kol_id, name, created_at) VALUES (?, ?, ?)`, kolID, name, now)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	return uint64(id), err
+}
+
+// RenameFolder reports ErrNotFound when the folder does not exist or is not this KOL's.
+func (s *Store) RenameFolder(ctx context.Context, kolID, folderID uint64, name string) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE folders SET name = ? WHERE id = ? AND kol_id = ?`, name, folderID, kolID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return s.ownsFolder(ctx, s.DB, kolID, folderID, "") // 0 rows may only mean "same name"
+}
+
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// ownsFolder is the ownership check; lock is "" or a locking clause such as "FOR UPDATE".
+func (s *Store) ownsFolder(ctx context.Context, q queryer, kolID, folderID uint64, lock string) error {
+	var one int
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM folders WHERE id = ? AND kol_id = ? `+lock, folderID, kolID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+var ErrFolderHasPost = errors.New("folder has a post")
+
+// DeleteFolder refuses a folder with a post (D1); otherwise it deletes the folder, its videos and every
+// save of it in one transaction (data rule 3). The folder row is locked first, as video creation and
+// posting do, so neither can slip in between the check and the delete. It returns the deleted video ids
+// so their objects can be removed after commit.
+func (s *Store) DeleteFolder(ctx context.Context, kolID, folderID uint64) ([]uint64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := s.ownsFolder(ctx, tx, kolID, folderID, "FOR UPDATE"); err != nil {
+		return nil, err
+	}
+	var one int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM posts WHERE folder_id = ?`, folderID).Scan(&one)
+	if err == nil {
+		return nil, ErrFolderHasPost
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM videos WHERE folder_id = ? FOR UPDATE`, folderID)
+	if err != nil {
+		return nil, err
+	}
+	var videoIDs []uint64
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		videoIDs = append(videoIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, q := range []string{
+		`DELETE FROM videos WHERE folder_id = ?`,
+		`DELETE FROM user_saves WHERE folder_id = ?`,
+		`DELETE FROM folders WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, folderID); err != nil {
+			return nil, err
+		}
+	}
+	return videoIDs, tx.Commit()
+}
+
+type videoRow struct {
+	ID          uint64
+	Title       string
+	DurationSec *uint32
+	Status      int
+	SizeBytes   uint64
+	CreatedAt   time.Time
+}
+
+const videoColumns = `v.id, v.title, v.duration_sec, v.status, v.size_bytes, v.created_at`
+
+func scanVideo(sc interface{ Scan(...any) error }) (videoRow, error) {
+	var v videoRow
+	err := sc.Scan(&v.ID, &v.Title, &v.DurationSec, &v.Status, &v.SizeBytes, &v.CreatedAt)
+	return v, err
+}
+
+// FolderVideos lists every video of the folder, any status, by id ascending.
+func (s *Store) FolderVideos(ctx context.Context, kolID, folderID, afterID uint64, limit int) ([]videoRow, error) {
+	if err := s.ownsFolder(ctx, s.DB, kolID, folderID, ""); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+videoColumns+` FROM videos v WHERE v.folder_id = ? AND v.id > ? ORDER BY v.id LIMIT ?`,
+		folderID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []videoRow{}
+	for rows.Next() {
+		v, err := scanVideo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// CreateVideo inserts an uploading video. The folder is locked first so a concurrent folder delete
+// cannot leave the new row pointing at nothing (concurrency rule 2).
+func (s *Store) CreateVideo(ctx context.Context, kolID, folderID uint64, title string, size uint64, now time.Time) (videoRow, error) {
+	v := videoRow{Title: title, Status: videoUploading, SizeBytes: size, CreatedAt: now}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return v, err
+	}
+	defer tx.Rollback()
+	if err := s.ownsFolder(ctx, tx, kolID, folderID, "FOR UPDATE"); err != nil {
+		return v, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO videos (folder_id, title, status, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)`,
+		folderID, title, videoUploading, size, now)
+	if err != nil {
+		return v, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return v, err
+	}
+	v.ID = uint64(id)
+	return v, tx.Commit()
+}
+
+// RenameVideo sets the title of one of this KOL's videos and returns the row.
+func (s *Store) RenameVideo(ctx context.Context, kolID, videoID uint64, title string) (videoRow, error) {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE videos v JOIN folders f ON f.id = v.folder_id SET v.title = ? WHERE v.id = ? AND f.kol_id = ?`,
+		title, videoID, kolID)
+	if err != nil {
+		return videoRow{}, err
+	}
+	v, err := scanVideo(s.DB.QueryRowContext(ctx,
+		`SELECT `+videoColumns+` FROM videos v JOIN folders f ON f.id = v.folder_id WHERE v.id = ? AND f.kol_id = ?`,
+		videoID, kolID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	return v, err
+}
+
+// DeleteVideo removes one of this KOL's videos in any status. A transcode still running finds the row
+// gone at its conditional update and removes what it uploaded (concurrency rule 1).
+func (s *Store) DeleteVideo(ctx context.Context, kolID, videoID uint64) error {
+	res, err := s.DB.ExecContext(ctx,
+		`DELETE v FROM videos v JOIN folders f ON f.id = v.folder_id WHERE v.id = ? AND f.kol_id = ?`, videoID, kolID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	return ErrNotFound
 }
