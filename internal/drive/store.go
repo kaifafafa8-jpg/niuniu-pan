@@ -23,12 +23,11 @@ const (
 
 type Store struct{ DB *sql.DB }
 
-// isSaved joins folders so a save row left behind by a deleted folder never counts (rule 11).
+// isSaved needs no join: deleting a folder deletes its saves in the same transaction (data rule 3).
 func (s *Store) isSaved(ctx context.Context, userID, folderID uint64) (bool, error) {
 	var one int
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT 1 FROM user_saves s JOIN folders f ON f.id = s.folder_id WHERE s.user_id = ? AND s.folder_id = ?`,
-		userID, folderID).Scan(&one)
+		`SELECT 1 FROM user_saves WHERE user_id = ? AND folder_id = ?`, userID, folderID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -37,10 +36,13 @@ func (s *Store) isSaved(ctx context.Context, userID, folderID uint64) (bool, err
 
 // Save checks "already saved" before the post status, so a saver still gets already_saved after the
 // post is hidden. The folder row is read FOR SHARE so a concurrent folder delete (FOR UPDATE, then
-// delete its saves) cannot interleave and leave a save pointing at nothing.
+// delete its saves) cannot interleave and leave a save pointing at nothing. The post row is share-locked
+// too, on purpose: a concurrent hide waits, so a save never lands after the post stopped being savable.
 func (s *Store) Save(ctx context.Context, userID, folderID uint64, now time.Time) (saveResult, error) {
-	if ok, err := s.isSaved(ctx, userID, folderID); err != nil || ok {
-		return saveAlready, err
+	if ok, err := s.isSaved(ctx, userID, folderID); err != nil {
+		return 0, err
+	} else if ok {
+		return saveAlready, nil
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -129,7 +131,7 @@ type videoRow struct {
 }
 
 // Videos lists playable videos of a folder the user saved, by id ascending, read live (rules 10, 11).
-// ok is false when the user has not saved the folder or the folder is gone.
+// ok is false when the user has not saved the folder.
 func (s *Store) Videos(ctx context.Context, userID, folderID, afterID uint64, limit int) (rows []videoRow, ok bool, err error) {
 	if ok, err = s.isSaved(ctx, userID, folderID); err != nil || !ok {
 		return nil, ok, err

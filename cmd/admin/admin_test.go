@@ -126,7 +126,7 @@ func expiry(t *testing.T, id string) time.Time {
 	return at.Time
 }
 
-func TestAdmin_UserExtendFromMaxOfNowAndExpiry(t *testing.T) {
+func TestRule_ExtendFromMaxOfNowAndExpiry(t *testing.T) {
 	past, future := now.Add(-48*time.Hour), now.Add(48*time.Hour)
 	for _, c := range []struct {
 		name  string
@@ -143,8 +143,10 @@ func TestAdmin_UserExtendFromMaxOfNowAndExpiry(t *testing.T) {
 			t.Errorf("%s: expiry %v, want %v", c.name, got, c.want)
 		}
 	}
+}
 
-	// One UPDATE per renewal: concurrent renewals all count.
+// Concurrency rule 3: one UPDATE per renewal, so concurrent renewals all count.
+func TestRule_ExtendIsOneUpdate(t *testing.T) {
 	id, _, _ := newUser(t, nil)
 	var wg sync.WaitGroup
 	for range 10 {
@@ -162,14 +164,14 @@ func TestAdmin_UserExtendFromMaxOfNowAndExpiry(t *testing.T) {
 	}
 }
 
-func TestAC15_SetExpiry(t *testing.T) {
+func TestRule_AdminSetExpiry(t *testing.T) {
 	id, token, _ := newUser(t, nil)
 	mustAdmin(t, "", "user", "set-expiry", "--id", id, "--at", "2027-01-05T08:00:00+08:00")
 	want := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
 	if got := expiry(t, id); !got.Equal(want) {
 		t.Fatalf("expiry %v, want %v", got, want)
 	}
-	// The API reads the expiry live on every request (AC12/AC15), through the same store.
+	// GET /me reading it on the next request is TestAC15 in cmd/server.
 	u, err := (&user.Store{DB: testDB}).BySession(context.Background(), sha(token))
 	if err != nil || u.MemberExpiresAt == nil || !u.MemberExpiresAt.Equal(want) {
 		t.Fatalf("BySession = %+v, %v", u, err)
@@ -180,7 +182,7 @@ func TestAC15_SetExpiry(t *testing.T) {
 	}
 }
 
-func TestAdmin_BanAndUnban(t *testing.T) {
+func TestRule_AdminBanAndUnban(t *testing.T) {
 	id, token, _ := newUser(t, nil)
 	s := &user.Store{DB: testDB}
 	status := func() int {
@@ -201,7 +203,7 @@ func TestAdmin_BanAndUnban(t *testing.T) {
 	}
 }
 
-func TestAdmin_ResetRecoveryLogsOutAllDevices(t *testing.T) {
+func TestRule_AdminResetRecoveryLogsOutAllDevices(t *testing.T) {
 	id, token, oldCode := newUser(t, nil)
 	out := mustAdmin(t, "", "user", "reset-recovery", "--id", id)
 	newCode := out[strings.LastIndex(out, " ")+1 : len(out)-1]
@@ -218,10 +220,12 @@ func TestAdmin_ResetRecoveryLogsOutAllDevices(t *testing.T) {
 	}
 }
 
-func TestAdmin_KolCreateAndSet(t *testing.T) {
+func TestRule_AdminKolCreateAndSet(t *testing.T) {
 	out := mustAdmin(t, "s3cret pass\n", "kol", "create", "--account", " alice ", "--name", "爱丽丝", "--fans-base", "1000")
 	var id string
-	fmt.Sscanf(out, "kol created, id %s", &id)
+	if _, err := fmt.Sscanf(out, "kol created, id %s", &id); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
 	var account, hash string
 	var fans int
 	var token []byte
@@ -238,7 +242,9 @@ func TestAdmin_KolCreateAndSet(t *testing.T) {
 		t.Fatalf("duplicate account: %v", err)
 	}
 
-	testDB.Exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, sha("kol-token"), id)
+	if _, err := testDB.Exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, sha("kol-token"), id); err != nil {
+		t.Fatal(err)
+	}
 	mustAdmin(t, "new pw\r\n", "kol", "set", "--id", id, "--password", "--fans-base", "0")
 	if err := testDB.QueryRow(`SELECT password_hash, fans_base, token_hash FROM kols WHERE id = ?`, id).Scan(&hash, &fans, &token); err != nil {
 		t.Fatal(err)
@@ -248,7 +254,7 @@ func TestAdmin_KolCreateAndSet(t *testing.T) {
 	}
 }
 
-func TestAdmin_RejectsBadInput(t *testing.T) {
+func TestRule_AdminRejectsBadInput(t *testing.T) {
 	for _, c := range []struct {
 		stdin string
 		args  []string
@@ -260,6 +266,8 @@ func TestAdmin_RejectsBadInput(t *testing.T) {
 		{"", []string{"user", "ban", "--id", "1", "extra"}},
 		{"", []string{"user", "extend", "--id", "1", "--days", "0"}},
 		{"", []string{"user", "extend", "--id", "1", "--days", "-3"}},
+		{"", []string{"user", "extend", "--id", "1", "--days", "36501"}},
+		{"pw", []string{"kol", "create", "--id", "9", "--account", "a", "--name", "n"}},
 		{"", []string{"user", "set-expiry", "--id", "1"}},
 		{"pw", []string{"kol", "create", "--account", "", "--name", "n"}},
 		{"pw", []string{"kol", "create", "--account", "a", "--name", "  "}},

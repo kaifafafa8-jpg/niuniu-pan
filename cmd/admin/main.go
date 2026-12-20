@@ -56,6 +56,9 @@ func openDB(dsn string) (*sql.DB, error) {
 	return sql.Open("mysql", cfg.FormatDSN())
 }
 
+// maxDays keeps the expiry inside DATETIME; no real grant comes close.
+const maxDays = 36500
+
 var errUsage = errors.New("usage: admin kol create|set, admin user extend|set-expiry|ban|unban|reset-recovery (see source header)")
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, db *sql.DB, now func() time.Time) error {
@@ -64,7 +67,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 	}
 	fs := flag.NewFlagSet(args[0]+" "+args[1], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	id := fs.Uint64("id", 0, "")
+	id := new(uint64)
+	if args[0]+" "+args[1] != "kol create" {
+		fs.Uint64Var(id, "id", 0, "")
+	}
 	switch args[0] + " " + args[1] {
 	case "kol create":
 		account := fs.String("account", "", "")
@@ -86,8 +92,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 		if err := parse(fs, args[2:], id); err != nil {
 			return err
 		}
-		if *days < 1 {
-			return errors.New("--days must be at least 1")
+		if *days < 1 || *days > maxDays {
+			return fmt.Errorf("--days must be 1-%d", maxDays)
 		}
 		return report(stdout, (&user.Store{DB: db}).Extend(ctx, *id, *days, now()), "extended")
 	case "user set-expiry":
@@ -162,6 +168,8 @@ func kolCreate(ctx context.Context, s *kol.Store, stdin io.Reader, stdout io.Wri
 	return report(stdout, err, fmt.Sprintf("kol created, id %d", id))
 }
 
+// kolSet applies --password then --fans-base as two statements; each prints when it succeeds,
+// so a failure of the second still shows that the first took effect.
 func kolSet(ctx context.Context, s *kol.Store, stdin io.Reader, stdout io.Writer, id uint64, password, setFans bool, fansBase uint) error {
 	if !password && !setFans {
 		return errors.New("nothing to set: give --password and/or --fans-base")

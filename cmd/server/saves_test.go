@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -121,10 +122,13 @@ func TestAC07_SaveTwiceIsIdempotent(t *testing.T) {
 	var wg sync.WaitGroup
 	for range n {
 		wg.Add(1)
-		go func() {
+		go func() { // no t.Fatal off the test goroutine: report through the channel
 			defer wg.Done()
-			st, out := e.save(u.token, g)
-			fresh <- st == http.StatusOK && out["already_saved"] == false
+			r := httptest.NewRequest("POST", "http://"+driveHost+"/api/v1/saves", strings.NewReader(`{"folder_id":"`+g+`"}`))
+			r.Header.Set("Authorization", "Bearer "+u.token)
+			w := httptest.NewRecorder()
+			e.h.ServeHTTP(w, r)
+			fresh <- w.Code == http.StatusOK && strings.Contains(w.Body.String(), `"already_saved":false`)
 		}()
 	}
 	wg.Wait()
@@ -225,9 +229,8 @@ func TestAC10_NewVideosShowForSavers(t *testing.T) {
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 }
 
-// The folder cascade itself (delete videos and saves in one transaction) belongs to M4 and is tested
-// there; here a folder row vanishing on its own must already hide everything from savers.
-func TestAC11_DeletedVideoOrFolderDisappearsForSavers(t *testing.T) {
+// Only the video half of AC11: deleting a folder is M4's cascade transaction, and its test lives there.
+func TestAC11_DeletedVideoDisappearsForSavers(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
 	_, f := e.folderWithPost(5)
@@ -237,15 +240,53 @@ func TestAC11_DeletedVideoOrFolderDisappearsForSavers(t *testing.T) {
 	if got := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v2 {
 		t.Fatalf("videos = %s, want %s", got, v2)
 	}
+}
 
-	e.exec(`DELETE FROM folders WHERE id = ?`, f)
-	if got := e.list(u.token, "/api/v1/saves"); len(got) != 0 {
-		t.Fatalf("saves = %v, want empty", got)
+// Concurrency rule 2: a save takes the folder row FOR SHARE, so it waits for a folder delete holding
+// FOR UPDATE and then sees the folder gone, instead of inserting a save that points at nothing.
+func TestRule_SaveWaitsForFolderDelete(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	_, f := e.folderWithPost(5)
+	tx, err := testDB.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos", token: u.token})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	st, out = e.save(u.token, f)
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	defer tx.Rollback()
+	var id uint64
+	if err := tx.QueryRow(`SELECT id FROM folders WHERE id = ? FOR UPDATE`, f).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		r := httptest.NewRequest("POST", "http://"+driveHost+"/api/v1/saves", strings.NewReader(`{"folder_id":"`+f+`"}`))
+		r.Header.Set("Authorization", "Bearer "+u.token)
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		done <- w.Code
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("save finished with %d while the folder was locked for delete", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	for _, q := range []string{`DELETE FROM posts WHERE folder_id = ?`, `DELETE FROM videos WHERE folder_id = ?`,
+		`DELETE FROM user_saves WHERE folder_id = ?`, `DELETE FROM folders WHERE id = ?`} {
+		if _, err := tx.Exec(q, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != http.StatusNotFound {
+		t.Fatalf("save after the delete = %d, want 404", code)
+	}
+	var rows int
+	testDB.QueryRow(`SELECT COUNT(*) FROM user_saves WHERE folder_id = ?`, f).Scan(&rows)
+	if rows != 0 {
+		t.Fatalf("%d orphan saves left", rows)
+	}
 }
 
 func TestRule_Pagination(t *testing.T) {
@@ -303,6 +344,9 @@ func TestRule_Pagination(t *testing.T) {
 		st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos?" + q, token: u.token})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/saves?cursor=eA", token: u.token})
-	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+	// Well-formed but outside DATETIME's range: must be 400, not a driver error turned into 500.
+	for _, cur := range []string{"eA", "OTk5OTk5OTk5OTk5OTl8MQ", "LTF8MQ", "MjUzNDAyMzAwODAwfDE"} {
+		st, out := e.do(call{method: "GET", path: "/api/v1/saves?cursor=" + cur, token: u.token})
+		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+	}
 }

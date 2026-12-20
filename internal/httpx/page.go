@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,12 +19,12 @@ type Page struct {
 func ParsePage(r *http.Request, want int) (Page, error) {
 	p := Page{Limit: 20}
 	q := r.URL.Query()
-	if s := q.Get("limit"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 {
+	if q.Has("limit") {
+		n, err := strconv.ParseUint(q.Get("limit"), 10, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) || n < 1 {
 			return p, InvalidArgument("limit")
 		}
-		p.Limit = min(n, 50)
+		p.Limit = int(min(n, 50)) // an overflowing number is still "over 50"
 	}
 	if s := q.Get("cursor"); s != "" {
 		b, err := base64.RawURLEncoding.DecodeString(s)

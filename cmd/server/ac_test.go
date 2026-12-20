@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -9,12 +10,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
 
 // Acceptance tests run against a real MySQL. TEST_MYSQL_DSN points at a server where the
@@ -388,5 +392,25 @@ func TestRule_RateLimitHoldsUnderConcurrency(t *testing.T) {
 	}
 	if count[http.StatusUnauthorized] != 30 || count[http.StatusTooManyRequests] != n-30 {
 		t.Fatalf("got %v, want exactly 30 x 401 and %d x 429", count, n-30)
+	}
+}
+
+// The /play half of AC15 belongs to M3; here the admin path (same store function) takes effect on the next request.
+func TestAC15_ExpiryChangeAppliesToNextRequest(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	id, _ := strconv.ParseUint(u.id, 10, 64)
+	s := &user.Store{DB: testDB}
+	if err := s.SetExpiry(context.Background(), id, e.now.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := e.me(u.token); st != http.StatusOK || out["is_member"] != true || out["member_days_left"] != 2.0 {
+		t.Fatalf("after set-expiry: %d %v", st, out)
+	}
+	if err := s.SetExpiry(context.Background(), id, e.now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := e.me(u.token); st != http.StatusOK || out["is_member"] != false || out["member_days_left"] != 0.0 {
+		t.Fatalf("after moving expiry to the past: %d %v", st, out)
 	}
 }
