@@ -1,0 +1,26 @@
+// Package sign derives per-purpose sub-keys and produces the contract's single signature format.
+package sign
+
+import (
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"strings"
+)
+
+// Key derives the sub-key for one purpose: HKDF-SHA256(master, info=purpose).
+func Key(master []byte, purpose string) []byte {
+	k, err := hkdf.Key(sha256.New, master, nil, purpose, 32)
+	if err != nil {
+		panic(err) // Only fails for output lengths above 255*32 bytes.
+	}
+	return k
+}
+
+// Sign returns base64url(HMAC-SHA256(key, f1|f2|...)).
+func Sign(key []byte, fields ...string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(strings.Join(fields, "|")))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}

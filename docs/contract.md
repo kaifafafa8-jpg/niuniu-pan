@@ -1,12 +1,18 @@
-# 牛牛网盘 数据模型与接口契约 v1
+# 牛牛网盘 数据模型与接口契约 v1.1
 
 Dec 20, 2026 · @Niubility
 
 ## 状态与待确认项
 
-**契约 v1（重写版，2026-12-21）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没写完的是“HLS 参数”一节，要等实测 T9 后写入。这一节只影响转码参数和 CDN 签名这两个函数，T9 必须在 M3 播放模块做集成验收之前完成。
+**契约 v1.1（在 v1 重写版基础上的工程修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没写完的是“HLS 参数”一节，要等实测 T9 后写入。这一节只影响转码参数和 CDN 签名这两个函数，T9 必须在 M3 播放模块做集成验收之前完成。
 
 契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.1、v1.2。
+
+### 版本记录
+
+| 版本 | 改动 | 原因 |
+| --- | --- | --- |
+| v1.1 | 1. Go 1.23 → 1.27<br>2. 用户鉴权中间件从 httpx 移到 user<br>3. 迁移文件按 golang-migrate 命名，只写 up<br>4. API 服务启动时自动执行迁移<br>5. `AppError` 增加 `Field` | 1. Go 1.23 已于 2025-08 停止维护，不再有安全补丁<br>2. 鉴权要查 users 表，放在 user 里 httpx 才能不碰数据库<br>3. `0001_init.sql` 不符合 golang-migrate 的文件名格式，无法执行<br>4. API 只有一个实例，省掉一个部署步骤；代价是 API 的数据库账号要有建表权限，迁移用单独的连接（开 multiStatements），业务连接不开<br>5. 契约要求 `error.field`，原定义里没有地方放它 |
 
 ### 决策记录（D1–D8，全部已定）
 
@@ -545,7 +551,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 ### 技术栈
 
-- **Go 1.23**，路由只用标准库 `net/http`。
+- **Go 1.27**，路由只用标准库 `net/http`。
 - **MySQL 8.0（阿里云 RDS）**，手写 SQL，不用 ORM。表结构变更用 golang-migrate 管理编号的迁移文件。
 - **转码机**：ffmpeg 和 vips，运行在一台 16 核 32G、500GB 数据盘的阿里云机器上，与 API 服务和 RDS 在同一个 VPC。断点续传用 tusd 的 Go 库。
 - **存储和分发**：腾讯 COS + CDN，两个桶，不使用任何云媒体处理服务。
@@ -559,15 +565,15 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 cmd/server/         API 服务：读配置、组装、按域名分路由
 cmd/worker/         转码机：tus 上传入口、任务处理、每日清理
 cmd/admin/          管理员命令
-internal/httpx/     路由白名单、Origin 校验、鉴权、限流、错误输出、分页游标
-internal/user/      M1 用户、会话、会员判定和续费
+internal/httpx/     路由白名单、Origin 校验、限流、错误输出、请求日志、分页游标（不碰数据库）
+internal/user/      M1 用户、会话、用户鉴权中间件、会员判定和续费
 internal/drive/     M2 保存、M3 播放（/play、m3u8、密钥）
 internal/kol/       M4 KOL 后台
 internal/discover/  M5 发现页、关注
 internal/sign/      子密钥派生和各类签名
 internal/media/     路径推导、内容密钥的加解密
 internal/transcode/ ffmpeg 和 vips 调用、队列、COS 上传
-migrations/         0001_init.sql ...
+migrations/         0001_users.up.sql ...（golang-migrate 命名；只写 up，回滚靠新迁移）
 docs/contract.md    本契约的定稿副本，和代码一起提交
 ```
 
@@ -585,7 +591,7 @@ docs/contract.md    本契约的定稿副本，和代码一起提交
 
 ### 错误处理与日志
 
-- 全局只有一个错误类型 `AppError{Code, Status, Message}`，由一个地方统一转成 HTTP 响应。其他错误一律按 `INTERNAL` 处理，完整信息只写日志。
+- 全局只有一个错误类型 `AppError{Code, Status, Message, Field}`（`Field` 只用于 `INVALID_ARGUMENT` 的 `error.field`），由一个地方统一转成 HTTP 响应。其他错误一律按 `INTERNAL` 处理，完整信息只写日志。
 - 跨表的写操作必须放在一个事务里。不吃掉错误；唯一的例外是对象存储的异步删除。
 - 每个请求输出一行 JSON 日志：`request_id, user_id 或 kol_id, method, path, status, 耗时`。**path 不带查询串**，因为里面有签名。绝不记录凭证、恢复码、密码和密钥。
 
