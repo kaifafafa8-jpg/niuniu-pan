@@ -57,27 +57,27 @@ async function pickAvatar(ev: Event) {
 <template>
   <section v-if="me">
     <h2>基本资料</h2>
-    <div class="row" style="gap: 16px">
-      <img v-if="me.avatar_url" :src="me.avatar_url" alt="头像" width="80" height="80" style="border-radius: 50%; object-fit: cover" />
-      <div v-else style="width: 80px; height: 80px; border-radius: 50%; background: #ddd" />
+    <div class="row" style="gap: 20px">
+      <img v-if="me.avatar_url" :src="me.avatar_url" alt="头像" class="avatar" />
+      <div v-else class="avatar" />
       <div>
-        <label class="link" style="margin: 0; color: #06c; cursor: pointer">
+        <label class="btn">
           更换头像<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" hidden @change="pickAvatar" />
         </label>
-        <div class="muted">jpg / png / webp / heic，不超过 2MB</div>
+        <div class="muted" style="margin-top: 6px">jpg、png、webp 或 heic，不超过 2MB</div>
         <div v-if="uploads.get('avatar')" :class="{ err: uploads.get('avatar')!.error }">
           {{ uploads.get('avatar')!.error ?? `上传中 ${uploads.get('avatar')!.percent}%` }}
         </div>
       </div>
     </div>
-    <p>账号：{{ me.account }}　粉丝：{{ me.fans }}<span class="muted">（其中冷启动 {{ me.fans_base }}）</span></p>
+    <p class="muted" style="margin: 20px 0 0">账号：{{ me.account }}　粉丝：{{ me.fans }}（其中冷启动 {{ me.fans_base }}）</p>
     <form @submit.prevent="save">
       <label>名称</label>
       <input v-model="name" type="text" maxlength="32" required />
       <label>简介</label>
       <textarea v-model="bio" maxlength="500" />
       <p v-if="error" class="err">{{ error }}</p>
-      <p class="row"><button class="primary" :disabled="busy">保存</button><span v-if="saved" class="muted">已保存</span></p>
+      <p class="row" style="margin-top: 20px"><button class="primary" :disabled="busy">保存</button><span v-if="saved" class="muted">已保存</span></p>
     </form>
   </section>
   <p v-else-if="error" class="err">{{ error }}</p>

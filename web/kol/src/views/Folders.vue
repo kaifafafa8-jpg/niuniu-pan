@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, fetchAll, loader, remove as del, run, type Folder } from '../api'
+import { api, pager, remove as del, run, type Folder } from '../api'
 import { time } from '../format'
 import { cancel } from '../upload'
 
 const folders = ref<Folder[]>([])
 const newName = ref('')
 const error = ref('')
-const load = loader(() => fetchAll<Folder>('/folders'), v => (folders.value = v), error)
+const { load, more, next } = pager('/folders', folders, error)
 onMounted(load)
 
 const create = () => run(error, load, async () => {
@@ -41,7 +41,7 @@ function remove(f: Folder) {
       <tr><th>名称</th><th>帖子</th><th>创建时间</th><th></th></tr>
       <tr v-for="f in folders" :key="f.id">
         <td><RouterLink :to="`/folders/${f.id}`">{{ f.name }}</RouterLink></td>
-        <td>{{ f.post_id ? '已发帖' : '' }}</td>
+        <td><span v-if="f.post_id" class="tag">已发帖</span></td>
         <td class="muted">{{ time(f.created_at) }}</td>
         <td class="actions">
           <button @click="rename(f)">改名</button>
@@ -49,6 +49,7 @@ function remove(f: Folder) {
         </td>
       </tr>
     </table>
-    <p v-else class="muted">还没有文件夹</p>
+    <p v-else class="empty">还没有文件夹。新建一个，再往里上传视频。</p>
+    <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 </template>

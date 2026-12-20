@@ -71,4 +71,4 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`，由域名2 的 Nginx 作为静态文件放在 `https://域名2/kol/` 下（hash 路由，不需要回退规则）。必须和 `/api/v1/kol/` 同源，否则接口返回 `FORBIDDEN_ORIGIN`。
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
-- 列表一次拉完所有分页：alpha 阶段单个 KOL 的文件夹、帖子和单个文件夹的视频都不多，这样轮询转码状态时整表刷新最简单。
+- 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。

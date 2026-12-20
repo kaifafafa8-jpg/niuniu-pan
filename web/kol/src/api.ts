@@ -1,4 +1,4 @@
-import { onUnmounted, type Ref } from 'vue'
+import { onUnmounted, ref, type Ref } from 'vue'
 
 // Every call goes to the KOL API on this same origin; the token lives in localStorage until the next
 // login elsewhere or a password reset makes the server answer 401.
@@ -38,18 +38,53 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T
 }
 
-// fetchAll walks every page. A KOL's folders, posts and the videos of one folder are few enough in
-// alpha that one full list is simpler than paging UI and lets polling refresh everything at once.
+type Page<T> = { items: T[]; next_cursor: string | null }
+
+const pagePath = (path: string, cursor: string | null) =>
+  `${path}?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+
+// fetchAll walks every page. Only for the folder picker of a new post and a folder's own name, which
+// need the KOL's whole folder list; lists on screen use pager.
 export async function fetchAll<T>(path: string): Promise<T[]> {
   const items: T[] = []
   let cursor: string | null = null
   do {
-    const q: string = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
-    const page: { items: T[]; next_cursor: string | null } = await api('GET', `${path}?limit=50${q}`)
+    const page: Page<T> = await api('GET', pagePath(path, cursor))
     items.push(...page.items)
     cursor = page.next_cursor
   } while (cursor)
   return items
+}
+
+// pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen,
+// so polling and actions refresh what the KOL sees. Loads may overlap (a poll tick and an action) and
+// answer out of order, so only the newest one is applied.
+export function pager<T>(path: string, items: Ref<T[]>, error: Ref<string>) {
+  const more = ref(false)
+  let pages = 1
+  let seq = 0
+  async function load() {
+    const n = ++seq
+    try {
+      const out: T[] = []
+      let cursor: string | null = null
+      for (let i = 0; i < pages; i++) {
+        const page: Page<T> = await api('GET', pagePath(path, cursor))
+        out.push(...page.items)
+        cursor = page.next_cursor
+        if (!cursor) break
+      }
+      if (n !== seq) return
+      items.value = out
+      more.value = cursor !== null
+    } catch (e) {
+      if (n === seq) error.value = errorText(e)
+    }
+  }
+  // next shows one more page; all shows every page (new videos are appended at the end of a folder).
+  const next = () => (pages++, load())
+  const all = () => ((pages = Infinity), load())
+  return { load, more, next, all }
 }
 
 const fieldNames: Record<string, string> = {
@@ -106,21 +141,6 @@ export function poll(load: () => Promise<void>, needed: () => boolean) {
     busy = false
   }, 5000)
   onUnmounted(() => clearInterval(timer))
-}
-
-// loader builds a page's load function. Loads may overlap (a poll tick and an action), and their
-// responses may arrive out of order, so only the newest one is applied.
-export function loader<T>(fetch: () => Promise<T>, apply: (v: T) => void, error: Ref<string>): () => Promise<void> {
-  let seq = 0
-  return async () => {
-    const n = ++seq
-    try {
-      const v = await fetch()
-      if (n === seq) apply(v)
-    } catch (e) {
-      if (n === seq) error.value = errorText(e)
-    }
-  }
 }
 
 export type Upload = { url: string; token: string; max_bytes: number; expires_at: string }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { ApiError, api, errorText, fetchAll, loader, poll, remove as del, run, type Folder, type KolVideo, type Upload } from '../api'
+import { ApiError, api, errorText, fetchAll, pager, poll, remove as del, run, type Folder, type KolVideo, type Upload } from '../api'
 import { bytes, duration, time, videoStatus } from '../format'
 import { active, cancel, send, uploads } from '../upload'
 
@@ -10,7 +10,7 @@ const videos = ref<KolVideo[]>([])
 const error = ref('')
 const MAX = 4 * 1024 ** 3
 const key = (videoID: string) => `video:${props.id}:${videoID}`
-const load = loader(() => fetchAll<KolVideo>(`/folders/${props.id}/videos`), v => (videos.value = v), error)
+const { load, more, next, all } = pager(`/folders/${props.id}/videos`, videos, error)
 
 poll(load, () => videos.value.some(v => v.status === 2))
 watch(active, load) // includes uploads started before the KOL left this page and came back
@@ -54,7 +54,7 @@ async function pick(ev: Event) {
       if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') return // already sent to the login page
     }
   }
-  await load()
+  await all() // new videos sit at the end of the list
   for (const [id, file, up] of queued) {
     if (uploads.has(key(id)) && (await send(key(id), file, up, true))) uploaded(id) // gone: deleted while queued
   }
@@ -86,13 +86,14 @@ function remove(v: KolVideo) {
 
 <template>
   <section>
-    <p><RouterLink to="/folders">← 全部文件夹</RouterLink></p>
+    <RouterLink to="/folders" class="back">返回全部文件夹</RouterLink>
     <h2>{{ folderName }}</h2>
-    <label class="row" style="display: inline-flex">
-      <span style="padding: 5px 14px; background: #e60; color: #fff; border-radius: 4px; cursor: pointer">上传视频</span>
-      <input type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple hidden @change="pick" />
-      <span class="muted">mp4 / mov / mkv / webm，单个不超过 4GB，可多选。上传期间不要关闭页面</span>
-    </label>
+    <div class="row">
+      <label class="btn primary">
+        上传视频<input type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple hidden @change="pick" />
+      </label>
+      <span class="muted">mp4、mov、mkv 或 webm，单个不超过 4GB，可多选。上传期间不要关闭页面。</span>
+    </div>
     <p v-if="error" class="err">{{ error }}</p>
     <table v-if="videos.length">
       <tr><th>标题</th><th>状态</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
@@ -104,7 +105,7 @@ function remove(v: KolVideo) {
           </template>
           <template v-else-if="v.status === 1">
             <span class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</span>
-            <label class="link" style="margin: 0; color: #06c; cursor: pointer">
+            <label class="btn quiet" style="margin-left: 8px">
               续传（选同一个文件）<input type="file" hidden @change="resume(v, $event)" />
             </label>
             <div class="muted">续传不了就删除后重新上传</div>
@@ -120,6 +121,7 @@ function remove(v: KolVideo) {
         </td>
       </tr>
     </table>
-    <p v-else class="muted">文件夹里还没有视频</p>
+    <p v-else class="empty">文件夹里还没有视频。</p>
+    <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 </template>

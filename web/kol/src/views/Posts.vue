@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, errorText, fetchAll, loader, poll, remove as del, run, type Folder, type KolPost, type Upload } from '../api'
+import { api, errorText, fetchAll, pager, poll, remove as del, run, type Folder, type KolPost, type Upload } from '../api'
 import { postStatus, time } from '../format'
 import { active, cancel, send, uploads } from '../upload'
 
@@ -16,14 +16,17 @@ const files = ref<File[]>([])
 const formError = ref('')
 const busy = ref(false)
 
-const load = loader(
-  () => Promise.all([fetchAll<KolPost>('/posts'), fetchAll<Folder>('/folders')]),
-  ([p, f]) => {
-    posts.value = p
-    folders.value = f
-  },
-  error,
-)
+const list = pager('/posts', posts, error)
+const { more, next } = list
+// The folder picker needs every folder without a post, wherever it is in the list.
+async function load() {
+  await list.load()
+  try {
+    folders.value = await fetchAll<Folder>('/folders')
+  } catch (e) {
+    error.value = errorText(e)
+  }
+}
 
 poll(load, () => posts.value.some(p => p.status === 2))
 watch(active, load) // includes uploads started before the KOL left this page and came back
@@ -107,28 +110,28 @@ function remove(p: KolPost) {
       <label>正文</label>
       <textarea v-model="text" maxlength="2000" />
       <label>媒体</label>
-      <div class="row">
-        <label class="row" style="margin: 0"><input v-model="mediaType" type="radio" :value="0" @change="files = []" />纯文字</label>
-        <label class="row" style="margin: 0"><input v-model="mediaType" type="radio" :value="1" @change="files = []" />图片（1–9 张，每张 ≤20MB）</label>
-        <label class="row" style="margin: 0"><input v-model="mediaType" type="radio" :value="2" @change="files = []" />视频（1 个，≤50MB）</label>
+      <div>
+        <label class="choice"><input v-model="mediaType" type="radio" :value="0" @change="files = []" />纯文字</label>
+        <label class="choice"><input v-model="mediaType" type="radio" :value="1" @change="files = []" />图片（1–9 张，每张不超过 20MB）</label>
+        <label class="choice"><input v-model="mediaType" type="radio" :value="2" @change="files = []" />视频（1 个，不超过 50MB）</label>
       </div>
       <input v-if="mediaType === 1" :key="1" type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" multiple @change="pickFiles" />
       <input v-if="mediaType === 2" :key="2" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" @change="pickFiles" />
       <p v-if="formError" class="err">{{ formError }}</p>
-      <p><button class="primary" :disabled="busy">发布</button></p>
+      <p style="margin-top: 20px"><button class="primary" :disabled="busy">发布</button></p>
     </form>
   </section>
 
   <section>
-    <h2>我的帖子</h2>
+    <h3>我的帖子</h3>
     <p v-if="error" class="err">{{ error }}</p>
     <table v-if="posts.length">
       <tr><th></th><th>正文</th><th>文件夹</th><th>状态</th><th>发布时间</th><th></th></tr>
       <tr v-for="p in posts" :key="p.id">
         <td style="width: 64px">
           <template v-if="p.status >= 5">
-            <img v-if="p.media_type === 1" :src="p.image_urls[0]" width="56" height="56" style="object-fit: cover" />
-            <video v-if="p.media_type === 2 && p.video_url" :src="p.video_url" width="56" height="56" preload="metadata" />
+            <img v-if="p.media_type === 1" :src="p.image_urls[0]" class="thumb" alt="" />
+            <video v-if="p.media_type === 2 && p.video_url" :src="p.video_url" class="thumb" preload="metadata" />
           </template>
         </td>
         <td style="white-space: pre-wrap; max-width: 360px">{{ p.text.length > 80 ? p.text.slice(0, 80) + '…' : p.text }}</td>
@@ -142,6 +145,7 @@ function remove(p: KolPost) {
         </td>
       </tr>
     </table>
-    <p v-else class="muted">还没有帖子</p>
+    <p v-else class="empty">还没有帖子。</p>
+    <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 </template>

@@ -25,8 +25,8 @@ async function submit() {
 </script>
 
 <template>
-  <section style="max-width: 360px; margin: 80px auto">
-    <h2>KOL 后台登录</h2>
+  <section class="login">
+    <h2>登录 KOL 后台</h2>
     <form @submit.prevent="submit">
       <label>账号</label>
       <input v-model="account" type="text" autocomplete="username" required />
