@@ -7,13 +7,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"hash/fnv"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
@@ -54,16 +54,34 @@ type Worker struct {
 	// current is the one live tus upload per slot (see preCreate); guarded by mu.
 	current map[string]string
 	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, move, 1 -> 2) and
-	// the cleanup of a video's local files. Striped by hash: one worker, few slots busy at once.
-	slotLocks [64]sync.Mutex
+	// the cleanup of a video's local files. One lock per busy slot, so a slow finish (ffprobe, an avatar's
+	// COS upload) never holds up another slot. Guarded by mu.
+	slotLocks map[string]*slotLock
+}
+
+type slotLock struct {
+	sync.Mutex
+	users int
 }
 
 func (w *Worker) lockSlot(key string) func() {
-	h := fnv.New32a()
-	h.Write([]byte(key))
-	m := &w.slotLocks[h.Sum32()%uint32(len(w.slotLocks))]
-	m.Lock()
-	return m.Unlock
+	w.mu.Lock()
+	l := w.slotLocks[key]
+	if l == nil {
+		l = &slotLock{}
+		w.slotLocks[key] = l
+	}
+	l.users++
+	w.mu.Unlock()
+	l.Lock()
+	return func() {
+		l.Unlock()
+		w.mu.Lock()
+		if l.users--; l.users == 0 {
+			delete(w.slotLocks, key)
+		}
+		w.mu.Unlock()
+	}
 }
 
 // videoSlot is the slot key of a video's file.
@@ -72,18 +90,21 @@ func videoSlot(id uint64) string { return sign.KindVideo + "|" + strconv.FormatU
 // Init creates the data directories and, with a sandbox user, proves the sandbox holds. The directories
 // are traversable but not listable by the sandbox user, which only gets the files handed to it.
 func (w *Worker) Init() error {
-	w.st, w.box = &store{db: w.DB}, sandbox{user: w.Sandbox}
-	if w.Sandbox != nil {
-		if err := w.box.checkSandbox(context.Background()); err != nil {
-			return err
-		}
-	}
+	w.st, w.box = &store{db: w.DB}, sandbox{user: w.Sandbox, tmp: filepath.Join(w.Dir, "work")}
+	// Outputs the sandbox user writes must stay readable to the worker, whatever umask the service got.
+	syscall.Umask(0o022)
 	w.running, w.kick, w.current = map[uint64]bool{}, make(chan struct{}, 1), map[string]string{}
+	w.slotLocks = map[string]*slotLock{}
 	for _, d := range []string{"", "tus", "originals", "work", "starts"} {
 		if err := os.MkdirAll(filepath.Join(w.Dir, d), 0o711); err != nil {
 			return err
 		}
 		if err := os.Chmod(filepath.Join(w.Dir, d), 0o711); err != nil {
+			return err
+		}
+	}
+	if w.Sandbox != nil {
+		if err := w.box.checkSandbox(context.Background()); err != nil {
 			return err
 		}
 	}
@@ -186,7 +207,7 @@ func (w *Worker) Process(ctx context.Context, id uint64) {
 	if ctx.Err() != nil {
 		// Shutting down: this start was not a crash, so it does not count against the file.
 		w.uncountStart(id, starts)
-		os.RemoveAll(w.workDir(id))
+		w.box.removeTree(w.workDir(id))
 		return
 	}
 	if err != nil {
@@ -200,11 +221,11 @@ func (w *Worker) Process(ctx context.Context, id uint64) {
 // encode runs ffmpeg, stores the segments and commits status 3.
 func (w *Worker) encode(ctx context.Context, id uint64) error {
 	dir := w.workDir(id)
-	os.RemoveAll(dir) // leftovers of a crashed start
+	w.box.removeTree(dir) // leftovers of a crashed start
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer w.box.removeTree(dir)
 	key := make([]byte, 16)
 	if _, err := rand.Read(key); err != nil {
 		return err
@@ -224,7 +245,7 @@ func (w *Worker) encode(ctx context.Context, id uint64) error {
 		return err
 	}
 	defer root.Close()
-	pl, err := readOutput(root, "index.m3u8")
+	pl, err := w.readOutput(root, "index.m3u8")
 	if err != nil {
 		return err
 	}
@@ -264,7 +285,7 @@ func (w *Worker) putSegments(ctx context.Context, id uint64, root *os.Root, segs
 		go func() {
 			defer wg.Done()
 			for n := range next {
-				err := putOutput(ctx, w.Videos, media.SegmentObject(id, n), root, strconv.Itoa(n)+".ts", "video/mp2t")
+				err := w.putOutput(ctx, w.Videos, media.SegmentObject(id, n), root, strconv.Itoa(n)+".ts", "video/mp2t")
 				if err != nil {
 					errs <- err
 					cancel()
@@ -311,7 +332,9 @@ func (w *Worker) removeObjects(id uint64) {
 
 func (w *Worker) cleanLocal(id uint64) {
 	os.Remove(w.original(id))
-	os.RemoveAll(w.workDir(id))
+	if err := w.box.removeTree(w.workDir(id)); err != nil {
+		slog.Error("remove job directory", "video_id", id, "err", err.Error())
+	}
 	os.Remove(w.startsFile(id))
 }
 
@@ -336,8 +359,8 @@ func (w *Worker) uncountStart(id uint64, starts int) {
 const maxPlaylist = 4 << 20
 
 // readOutput and putOutput read what a sandboxed tool wrote, refusing anything but a plain file.
-func readOutput(root *os.Root, name string) ([]byte, error) {
-	f, err := openOutput(root, name)
+func (w *Worker) readOutput(root *os.Root, name string) ([]byte, error) {
+	f, err := w.box.openOutput(root, name)
 	if err != nil {
 		return nil, err
 	}
@@ -345,8 +368,8 @@ func readOutput(root *os.Root, name string) ([]byte, error) {
 	return readHead(f, maxPlaylist)
 }
 
-func putOutput(ctx context.Context, b media.Bucket, key string, root *os.Root, name, contentType string) error {
-	f, err := openOutput(root, name)
+func (w *Worker) putOutput(ctx context.Context, b media.Bucket, key string, root *os.Root, name, contentType string) error {
+	f, err := w.box.openOutput(root, name)
 	if err != nil {
 		return err
 	}

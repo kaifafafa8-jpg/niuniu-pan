@@ -111,7 +111,7 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 	dirs, _ := filepath.Glob(filepath.Join(w.Dir, "work", "avatar-*"))
 	for _, d := range dirs {
 		if fi, err := os.Stat(d); err == nil && w.Now().Sub(fi.ModTime()) > time.Hour {
-			os.RemoveAll(d)
+			w.box.removeTree(d)
 		}
 	}
 	return nil

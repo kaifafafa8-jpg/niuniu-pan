@@ -37,14 +37,15 @@ func appError(status int, code, message string) tusd.Error {
 }
 
 var (
-	errSignature   = appError(http.StatusForbidden, "SIGNATURE_INVALID", "上传凭证无效或已过期")
-	errTooLarge    = appError(http.StatusRequestEntityTooLarge, "MEDIA_INVALID", "文件超过大小上限")
-	errBadType     = appError(http.StatusUnsupportedMediaType, "MEDIA_INVALID", "文件格式不支持")
-	errUnprocessed = appError(http.StatusUnprocessableEntity, "MEDIA_INVALID", "文件处理失败")
-	errNotFound    = appError(http.StatusNotFound, "NOT_FOUND", "不存在")
-	errState       = appError(http.StatusConflict, "INVALID_STATE", "当前状态不允许上传")
-	errDeferred    = appError(http.StatusBadRequest, "INVALID_ARGUMENT", "必须声明文件长度")
-	errInternal    = appError(http.StatusInternalServerError, "INTERNAL", "服务端错误")
+	errSignature            = appError(http.StatusForbidden, "SIGNATURE_INVALID", "上传凭证无效或已过期")
+	errTooLarge             = appError(http.StatusRequestEntityTooLarge, "MEDIA_INVALID", "文件超过大小上限")
+	errBadType              = appError(http.StatusUnsupportedMediaType, "MEDIA_INVALID", "文件格式不支持")
+	errUnprocessed          = appError(http.StatusUnprocessableEntity, "MEDIA_INVALID", "文件处理失败")
+	errNotFound             = appError(http.StatusNotFound, "NOT_FOUND", "不存在")
+	errState                = appError(http.StatusConflict, "INVALID_STATE", "当前状态不允许上传")
+	errDeferred             = appError(http.StatusBadRequest, "INVALID_ARGUMENT", "必须声明文件长度")
+	errNoCreationWithUpload = appError(http.StatusBadRequest, "INVALID_ARGUMENT", "创建上传时不能带数据")
+	errInternal             = appError(http.StatusInternalServerError, "INTERNAL", "服务端错误")
 )
 
 // UploadHandler is the tus entry (upload.<domain2>/files/). The token travels in Upload-Metadata "token"
@@ -78,7 +79,16 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 	return httpx.Log(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		// tusd would turn a POST into PATCH or HEAD after this check has looked at the method.
 		r.Header.Del("X-HTTP-Method-Override")
-		if r.Method == http.MethodOptions || r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == strings.Trim(basePath, "/") {
+		if r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == strings.Trim(basePath, "/") {
+			// No creation-with-upload: bytes may only arrive by PATCH to the slot's current upload.
+			if r.Header.Get("Content-Type") == "application/offset+octet-stream" {
+				writeTusError(rw, r, w.Origin, errNoCreationWithUpload)
+				return
+			}
+			tus.ServeHTTP(rw, r)
+			return
+		}
+		if r.Method == http.MethodOptions {
 			tus.ServeHTTP(rw, r)
 			return
 		}
@@ -254,6 +264,13 @@ func (w *Worker) loadCurrent() error {
 		if err != nil {
 			continue
 		}
+		// All bytes arrived but the process died before finishing: tusd would answer the client's resume
+		// with "complete" without finishing again, so drop it and let the client upload anew (404).
+		if data, err := os.Stat(strings.TrimSuffix(path, ".info")); err != nil || data.Size() >= info.Size {
+			os.Remove(strings.TrimSuffix(path, ".info"))
+			os.Remove(path)
+			continue
+		}
 		key := slotKey(c)
 		if t, ok := newest[key]; ok && t.After(fi.ModTime()) {
 			os.Remove(strings.TrimSuffix(path, ".info"))
@@ -349,7 +366,7 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer w.box.removeTree(dir)
 	if err := w.box.giveFile(path); err != nil {
 		return err
 	}
@@ -374,7 +391,7 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 		return err
 	}
 	key := hex.EncodeToString(b) // a new name per upload, so the CDN never serves a cached old avatar
-	if err := putOutput(ctx, w.Public, media.AvatarObject(kolID, key), root, "avatar.webp", "image/webp"); err != nil {
+	if err := w.putOutput(ctx, w.Public, media.AvatarObject(kolID, key), root, "avatar.webp", "image/webp"); err != nil {
 		return err
 	}
 	_, old, err := w.st.avatarKey(ctx, kolID)

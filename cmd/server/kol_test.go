@@ -125,9 +125,11 @@ func TestRule_KolLoginRateLimit(t *testing.T) {
 	// Accounts match exactly: another spelling is another (missing) account and cannot log in.
 	variant := good
 	variant.ip = "10.8.0.3"
-	variant.body = map[string]string{"account": strings.ToUpper(k.account), "password": k.password}
-	st, out = e.do(variant)
-	expectErr(t, st, out, http.StatusUnauthorized, "KOL_LOGIN_FAILED")
+	for _, a := range []string{strings.ToUpper(k.account), k.account + " ", k.account + "  "} {
+		variant.body = map[string]string{"account": a, "password": k.password}
+		st, out = e.do(variant)
+		expectErr(t, st, out, http.StatusUnauthorized, "KOL_LOGIN_FAILED")
+	}
 	// Parallel guesses cannot all slip under the limit.
 	e.now = e.now.Add(10 * time.Minute)
 	var wg sync.WaitGroup
