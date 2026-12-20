@@ -1,0 +1,125 @@
+// Package httpx holds the HTTP plumbing shared by every module: errors, JSON, origin check,
+// rate limiting and the per-request log line.
+package httpx
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+)
+
+// AppError is the only error type that reaches the client; everything else becomes INTERNAL.
+type AppError struct {
+	Code    string
+	Status  int
+	Message string
+	Field   string
+}
+
+func (e *AppError) Error() string { return e.Code }
+
+var (
+	ErrUnauthenticated = &AppError{Code: "UNAUTHENTICATED", Status: http.StatusUnauthorized, Message: "凭证无效"}
+	ErrUserBanned      = &AppError{Code: "USER_BANNED", Status: http.StatusForbidden, Message: "账号不可用"}
+	ErrForbiddenOrigin = &AppError{Code: "FORBIDDEN_ORIGIN", Status: http.StatusForbidden, Message: "来源不允许"}
+	ErrNotFound        = &AppError{Code: "NOT_FOUND", Status: http.StatusNotFound, Message: "不存在"}
+	ErrRateLimited     = &AppError{Code: "RATE_LIMITED", Status: http.StatusTooManyRequests, Message: "请求太频繁"}
+	errInternal        = &AppError{Code: "INTERNAL", Status: http.StatusInternalServerError, Message: "服务端错误"}
+)
+
+func InvalidArgument(field string) *AppError {
+	return &AppError{Code: "INVALID_ARGUMENT", Status: http.StatusBadRequest, Message: "参数不合法", Field: field}
+}
+
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func WriteError(w http.ResponseWriter, r *http.Request, err error) {
+	var ae *AppError
+	if !errors.As(err, &ae) {
+		slog.Error("internal", "request_id", requestID(r.Context()), "err", err.Error())
+		ae = errInternal
+	}
+	body := map[string]string{"code": ae.Code, "message": ae.Message}
+	if ae.Field != "" {
+		body["field"] = ae.Field
+	}
+	WriteJSON(w, ae.Status, map[string]any{"error": body})
+}
+
+// DecodeJSON reads a small JSON body; request bodies in this API are never more than a few fields.
+func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(v); err != nil {
+		return InvalidArgument("body")
+	}
+	return nil
+}
+
+func NotFound(w http.ResponseWriter, r *http.Request) { WriteError(w, r, ErrNotFound) }
+
+// ClientIP trusts only the X-Real-IP set by Nginx, never client-supplied X-Forwarded-For.
+func ClientIP(r *http.Request) string { return r.Header.Get("X-Real-IP") }
+
+// CheckOrigin rejects browser requests coming from any origin other than allowed (rule 26).
+func CheckOrigin(allowed string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o := r.Header.Get("Origin"); o != "" && o != allowed {
+			WriteError(w, r, ErrForbiddenOrigin)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type reqInfo struct {
+	id      string
+	actorID uint64
+}
+
+type infoKey struct{}
+
+// SetActorID records the authenticated user or KOL id for the request log line.
+func SetActorID(ctx context.Context, id uint64) {
+	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
+		info.actorID = id
+	}
+}
+
+func requestID(ctx context.Context) string {
+	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
+		return info.id
+	}
+	return ""
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// Log writes one JSON line per request. The path is logged without its query, which may carry signatures.
+func Log(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		b := make([]byte, 8)
+		rand.Read(b)
+		info := &reqInfo{id: hex.EncodeToString(b)}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), infoKey{}, info)))
+		slog.Info("request", "request_id", info.id, "actor_id", info.actorID, "method", r.Method,
+			"path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+	})
+}
