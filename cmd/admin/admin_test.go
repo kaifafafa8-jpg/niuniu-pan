@@ -258,33 +258,36 @@ func TestRule_AdminKolCreateAndSet(t *testing.T) {
 }
 
 func TestRule_AdminRejectsBadInput(t *testing.T) {
+	// Each case must fail for its own reason, so every other argument is valid, the password included.
+	const pw = "a valid password"
 	for _, c := range []struct {
 		stdin string
 		args  []string
+		want  string
 	}{
-		{"", nil},
-		{"", []string{"user"}},
-		{"", []string{"user", "delete", "--id", "1"}},
-		{"", []string{"user", "ban"}},
-		{"", []string{"user", "ban", "--id", "1", "extra"}},
-		{"", []string{"user", "extend", "--id", "1", "--days", "0"}},
-		{"", []string{"user", "extend", "--id", "1", "--days", "-3"}},
-		{"", []string{"user", "extend", "--id", "1", "--days", "36501"}},
-		{"pw", []string{"kol", "create", "--id", "9", "--account", "a", "--name", "n"}},
-		{"", []string{"user", "set-expiry", "--id", "1"}},
-		{"pw", []string{"kol", "create", "--account", "", "--name", "n"}},
-		{"pw", []string{"kol", "create", "--account", "a", "--name", "  "}},
-		{"pw", []string{"kol", "create", "--account", "a", "--name", strings.Repeat("长", 33)}},
-		{"", []string{"kol", "create", "--account", "nopw", "--name", "n"}},
-		{"elevenchars", []string{"kol", "create", "--account", "shortpw", "--name", "n"}},
-		{"十一个字的密码还差一", []string{"kol", "create", "--account", "shortpw", "--name", "n"}},
-		{"\n", []string{"kol", "create", "--account", "nopw", "--name", "n"}},
-		{"pw", []string{"kol", "create", "--account", "a", "--name", "n", "--fans-base", "4294967296"}},
-		{"", []string{"kol", "set", "--id", "1"}},
-		{"pw", []string{"kol", "set", "--password"}},
+		{"", nil, "usage"},
+		{"", []string{"user"}, "usage"},
+		{"", []string{"user", "delete", "--id", "1"}, "usage"},
+		{"", []string{"user", "ban"}, "--id is required"},
+		{"", []string{"user", "ban", "--id", "1", "extra"}, "unexpected argument"},
+		{"", []string{"user", "extend", "--id", "1", "--days", "0"}, "--days must be"},
+		{"", []string{"user", "extend", "--id", "1", "--days", "-3"}, "--days must be"},
+		{"", []string{"user", "extend", "--id", "1", "--days", "36501"}, "--days must be"},
+		{pw, []string{"kol", "create", "--id", "9", "--account", "a", "--name", "n"}, "-id"},
+		{"", []string{"user", "set-expiry", "--id", "1"}, "--at must be"},
+		{pw, []string{"kol", "create", "--account", "", "--name", "n"}, "--account must be"},
+		{pw, []string{"kol", "create", "--account", "a", "--name", "  "}, "--name must be"},
+		{pw, []string{"kol", "create", "--account", "a", "--name", strings.Repeat("长", 33)}, "--name must be"},
+		{"", []string{"kol", "create", "--account", "nopw", "--name", "n"}, "password must be given"},
+		{"elevenchars", []string{"kol", "create", "--account", "shortpw", "--name", "n"}, "at least 12"},
+		{"十一个字的密码还差一", []string{"kol", "create", "--account", "shortpw", "--name", "n"}, "at least 12"},
+		{"\n", []string{"kol", "create", "--account", "nopw", "--name", "n"}, "password must be given"},
+		{pw, []string{"kol", "create", "--account", "a", "--name", "n", "--fans-base", "4294967296"}, "--fans-base is too large"},
+		{"", []string{"kol", "set", "--id", "1"}, "nothing to set"},
+		{pw, []string{"kol", "set", "--password"}, "--id is required"},
 	} {
-		if _, err := admin(t, c.stdin, c.args...); err == nil {
-			t.Errorf("admin %q must fail", c.args)
+		if _, err := admin(t, c.stdin, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("admin %q = %v, want an error about %q", c.args, err, c.want)
 		}
 	}
 	for _, args := range [][]string{
