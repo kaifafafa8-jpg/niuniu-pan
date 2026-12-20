@@ -171,6 +171,9 @@ func TestJobErrorClasses(t *testing.T) {
 		verdict, crashed bool
 	}{
 		{"exit 1", run(time.Minute, "/bin/sh", "-c", "exit 1"), true, false},
+		{"exit 187 (ffmpeg's AVERROR codes)", run(time.Minute, "/bin/sh", "-c", "exit 187"), true, false},
+		{"exit 255 (ffmpeg after a signal)", run(time.Minute, "/bin/sh", "-c", "exit 255"), false, true},
+		{"exit 126", run(time.Minute, "/bin/sh", "-c", "exit 126"), false, false},
 		{"over its time limit", run(100*time.Millisecond, "/bin/sh", "-c", "sleep 30"), true, false},
 		{"bad playlist", fmt.Errorf("x: %w", errPlaylist), true, false},
 		{"planted symlink", planted, true, false},

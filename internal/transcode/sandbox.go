@@ -92,8 +92,11 @@ func (s sandbox) run(ctx context.Context, timeout time.Duration, name string, ar
 		err = fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(msg)))
 		var ee *exec.ExitError
 		// 126/127 and a "setpriv:" message are setpriv failing to become the sandbox user or to start the
-		// tool; -1 is death by signal. None of them is a verdict on the file.
-		if errors.As(err, &ee) && ee.ExitCode() > 0 && ee.ExitCode() < 126 && !strings.HasPrefix(string(msg), "setpriv:") {
+		// tool; -1 is death by signal and 255 is ffmpeg's exit after one (see crashed). None of them is a
+		// verdict on the file. Every other non-zero exit is: ffmpeg exits with its negative error codes,
+		// e.g. 187 or 234.
+		if errors.As(err, &ee) && ee.ExitCode() > 0 && ee.ExitCode() != 126 && ee.ExitCode() != 127 &&
+			ee.ExitCode() != 255 && !strings.HasPrefix(string(msg), "setpriv:") {
 			return nil, &toolError{err}
 		}
 		return nil, err
@@ -164,11 +167,12 @@ func verdict(err error) bool {
 	return refused(err) || errors.Is(err, errToolTimeout) || errors.Is(err, errPlaylist) || errors.Is(err, errOutput)
 }
 
-// crashed reports whether a tool died by a signal: a crash on this file, or the machine (the OOM killer).
-// The job is retried, but the start counts, so a file that crashes the tool fails after maxStarts.
+// crashed reports whether a tool died by a signal (exit 255 is ffmpeg's way of reporting one): a crash on
+// this file, or the machine (the OOM killer). The job is retried, but the start counts, so a file that
+// crashes the tool fails after maxStarts.
 func crashed(err error) bool {
 	var ee *exec.ExitError
-	return errors.As(err, &ee) && ee.ExitCode() == -1
+	return errors.As(err, &ee) && (ee.ExitCode() == -1 || ee.ExitCode() == 255)
 }
 
 // checkSandbox refuses to start the worker unless a sandboxed process is really the sandbox user with no

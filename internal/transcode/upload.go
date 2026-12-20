@@ -339,6 +339,12 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 		return errNotFound // replaced by a newer upload of the same slot
 	}
 	path := filepath.Join(w.Dir, "tus", info.ID)
+	if _, err := os.Stat(path); err != nil {
+		// Gone with the daily cleanup of stale uploads: nothing is left to finish.
+		w.dropCurrent(key, info.ID)
+		w.removeUpload(info.ID)
+		return errNotFound
+	}
 	id, p, err := w.target(ctx, c)
 	if err == nil {
 		switch {
@@ -363,10 +369,13 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 	return err
 }
 
-// retryable is an error of the finish that is neither a contract error nor a verdict on the file.
+// retryable is an error of the finish that says nothing about the upload: not a contract error, not a
+// verdict on the file, and not a tool that crashed or overran its time limit on it (retrying those at
+// every poll would re-run them for a day). Those last two end the upload as INTERNAL.
 func retryable(err error) bool {
 	var te tusd.Error
-	return err != nil && !errors.As(err, &te) && !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid)
+	return err != nil && !errors.As(err, &te) && !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) &&
+		!crashed(err) && !errors.Is(err, errToolTimeout)
 }
 
 // finishPending finishes the pending uploads again (see finish).
@@ -418,15 +427,20 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 		return err
 	}
 	ok, err := w.st.transition(ctx, j.table(), id, rowUploading, rowQueued, set, args...)
-	if err != nil {
-		// The UPDATE may have committed before the connection failed. Unless the row says so, both names
-		// stay: the queue finds the original if it did, the next finish commits again if it did not.
-		if st, serr := w.st.statuses(ctx, j.table(), []uint64{id}); serr != nil || st[id] != rowQueued {
-			return err
+	if err != nil || !ok {
+		// This UPDATE may have committed although its answer was lost, or an earlier one whose answer was
+		// lost may have committed only now: the row decides.
+		st, serr := w.st.statuses(ctx, j.table(), []uint64{id})
+		switch {
+		case serr == nil && st[id] == rowQueued:
+		case err != nil || serr != nil:
+			// Unknown, or not committed: both names stay. The queue finds the original if it did commit,
+			// the next finish commits again if it did not.
+			return errors.Join(err, serr)
+		default:
+			os.Remove(w.original(j)) // deleted or failed since target() checked
+			return errNotFound
 		}
-	} else if !ok {
-		os.Remove(w.original(j)) // deleted since target() checked
-		return errNotFound
 	}
 	w.Kick()
 	return nil
@@ -467,7 +481,7 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, p
 		return w.storedImages(lctx, prefix, count)
 	}, w.Now().UTC().Truncate(time.Second))
 	if err != nil {
-		return err // the post stays uploading; the client retries this slot
+		return err // the post stays uploading; this image is finished again later (see finish)
 	}
 	switch status {
 	case postUploading, postPublished, postHidden:

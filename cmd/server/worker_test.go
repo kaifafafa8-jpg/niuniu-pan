@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -711,19 +712,23 @@ func TestRule_LostCommitAnswerKeepsVideo(t *testing.T) {
 	we.expectLocalEmpty("originals", "work", "starts")
 }
 
-// Concurrency rule 1 at the 2 -> 3: when the update finds the row changed, what this run stored goes only
-// if the row is gone (or failed); a row settled meanwhile keeps its objects. The row is changed with SQL,
-// so the API's own after-commit delete plays no part.
+// Concurrency rule 1 at the 2 -> 3 and 2 -> 5: when the update finds the row changed, what this run stored
+// goes only if the row is gone (or failed); a row settled meanwhile keeps its objects, and so does a row
+// whose status cannot be read. The row is changed with SQL, so the API's own after-commit delete plays no
+// part.
 func TestRule_CommitFindsRowChanged(t *testing.T) {
 	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
 	k := we.newKol()
 	f := we.kolFolder(k, "f")
 	for _, c := range []struct {
-		change string
-		left   int
+		change     string
+		unreadable bool
+		left       int
 	}{
-		{"UPDATE videos SET status = 3 WHERE id = ?", 7},
-		{"DELETE FROM videos WHERE id = ?", 0},
+		{"UPDATE videos SET status = 3 WHERE id = ?", false, 7},
+		{"DELETE FROM videos WHERE id = ?", false, 0},
+		{"DELETE FROM videos WHERE id = ?", true, 7},
 	} {
 		_, id := we.queuedVideo(k, f)
 		var once sync.Once
@@ -732,14 +737,89 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 				if _, err := testDB.Exec(c.change, id); err != nil {
 					t.Error(err)
 				}
+				if c.unreadable { // the next status read is the one after the 2 -> 3
+					we.db.setFault(failOnce(statusRead("videos"), false))
+				}
 			})
 		}
 		we.w.Process(context.Background(), id)
 		we.videos.OnPut = nil
+		we.db.setFault(nil)
 		if got := len(we.videos.Keys(media.VideoPrefix(id))); got != c.left {
-			t.Fatalf("%s during the run: %d segments left, want %d", c.change, got, c.left)
+			t.Fatalf("%s during the run (status unreadable: %v): %d segments left, want %d", c.change, c.unreadable, got, c.left)
 		}
 	}
+	for _, c := range []struct {
+		change string
+		left   int
+	}{
+		{"UPDATE posts SET status = 6 WHERE id = ?", 1},
+		{"DELETE FROM posts WHERE id = ?", 0},
+	} {
+		post, tokens := we.kolPost(k, we.kolFolder(k, "p"+c.change[:6]), "看视频", 2, 1)
+		pid := post["id"].(string)
+		if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
+			t.Fatalf("upload = %d %s", w.Code, w.Body)
+		}
+		we.public.OnPut = func(string) {
+			if _, err := testDB.Exec(c.change, pid); err != nil {
+				t.Error(err)
+			}
+		}
+		we.w.ProcessPost(context.Background(), we.parseUint(pid))
+		we.public.OnPut = nil
+		if got := len(we.public.Keys(we.postPrefix(pid))); got != c.left {
+			t.Fatalf("%s during the run: %d objects left, want %d", c.change, got, c.left)
+		}
+	}
+}
+
+// A file ffprobe accepts but the encoder refuses (here a width libx264 cannot encode; ffmpeg exits 187)
+// fails at its first start, instead of being retried at every poll and blocking the queue.
+func TestRule_EncoderRejectionFailsJob(t *testing.T) {
+	we := newWorkerEnv(t)
+	wide := filepath.Join(t.TempDir(), "wide.mkv")
+	if b, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=16400x16:rate=5", "-t", "1",
+		"-c:v", "ffv1", wide).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, b)
+	}
+	data, err := os.ReadFile(wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := we.newKol()
+	vid, up := we.kolVideo(k, we.kolFolder(k, "f"), int64(len(data)))
+	if w := we.upload(up["token"].(string), data); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	we.w.Process(context.Background(), we.parseUint(vid))
+	if st := we.videoStatus(vid); st != 4 {
+		t.Fatalf("status %d after the first start, want 4", st)
+	}
+	we.expectLocalEmpty("originals", "work", "starts")
+}
+
+// A probe that crashes on an upload ends the upload (INTERNAL): it is not kept for a retry, which would
+// re-run the crash at every poll for a day.
+func TestRule_ProbeCrashEndsUpload(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
+	k := we.newKol()
+	vid, up := we.kolVideo(k, we.kolFolder(k, "f"), int64(len(mp4)))
+	bin := t.TempDir()
+	runs := filepath.Join(bin, "runs")
+	if err := os.WriteFile(filepath.Join(bin, "ffprobe"), []byte("#!/bin/sh\necho >> "+runs+"\nkill -KILL $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	expectTusErr(t, we.upload(up["token"].(string), mp4), http.StatusInternalServerError, "INTERNAL")
+	if b, _ := os.ReadFile(runs); len(b) != 1 {
+		t.Fatalf("probe ran %d times, want 1", len(b))
+	}
+	if st := we.videoStatus(vid); st != 1 {
+		t.Fatalf("status %d, want 1", st)
+	}
+	we.expectLocalEmpty("tus", "originals") // a kept (pending) upload keeps its files here
 }
 
 // A tool that dies by a signal is a crash: the job is retried, but every crash counts, so a file that
@@ -800,23 +880,22 @@ func TestRule_TransientFailureRetriesJob(t *testing.T) {
 }
 
 // A job interrupted by a lasting outage waits for the next poll instead of starting again at once, so the
-// outage does not spin the queue; once storage is back the job finishes.
+// outage does not spin the queue; once the database is back the job finishes.
 func TestRule_QueueRetriesAtNextPoll(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	vid, id := we.queuedVideo(k, we.kolFolder(k, "f"))
+	vid, _ := we.queuedVideo(k, we.kolFolder(k, "f"))
 	var attempts atomic.Int32
 	var down atomic.Bool
 	down.Store(true)
-	we.videos.PutErr = func(key string) error {
-		if key == media.SegmentObject(id, 0) {
-			attempts.Add(1)
+	read := statusRead("videos")
+	we.db.setFault(func(q string, args []driver.NamedValue) (bool, error) {
+		if !read(q, args) || !down.Load() {
+			return true, nil
 		}
-		if down.Load() {
-			return errors.New("cos: connection refused")
-		}
-		return nil
-	}
+		attempts.Add(1) // every start of the job reads its status first
+		return false, errConnLost
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { we.w.RunQueue(ctx); close(stopped) }()
@@ -824,18 +903,19 @@ func TestRule_QueueRetriesAtNextPoll(t *testing.T) {
 	for deadline := time.Now().Add(time.Minute); attempts.Load() == 0 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(2 * time.Second) // an immediate restart would encode again and retry within this
-	if n := attempts.Load(); n != 1 {
-		t.Fatalf("%d attempts before the next poll, want 1", n)
+	time.Sleep(200 * time.Millisecond) // the upload's own kick may still be waiting and start it once more
+	before := attempts.Load()
+	time.Sleep(time.Second) // an immediate restart would fail again within microseconds
+	if n := attempts.Load(); n != before || n > 2 {
+		t.Fatalf("%d starts, %d of them in the last second; want no start until the next poll", n, n-before)
 	}
-	we.expectRetried(vid)
 	down.Store(false)
 	we.w.Kick()
 	for deadline := time.Now().Add(time.Minute); we.videoStatus(vid) != 3 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("after storage came back: status %d, want 3", st)
+		t.Fatalf("after the database came back: status %d, want 3", st)
 	}
 }
 
@@ -858,6 +938,27 @@ func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
 		t.Fatalf("status %d, want 2", st)
 	}
 	we.expectLocalEmpty("tus")
+	we.w.Process(context.Background(), we.parseUint(vid))
+
+	// An earlier 1 -> 2 whose answer was lost commits only now, just before this one: the row is already 2.
+	vid, up = we.kolVideo(k, f, int64(len(mp4)))
+	update := statusUpdate("videos", 2)
+	we.db.setFault(func(q string, args []driver.NamedValue) (bool, error) {
+		if update(q, args) {
+			if _, err := testDB.Exec(`UPDATE videos SET status = 2 WHERE id = ?`, vid); err != nil {
+				t.Error(err)
+			}
+		}
+		return true, nil
+	})
+	if w := we.upload(up["token"].(string), mp4); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	we.db.setFault(nil)
+	we.w.Process(context.Background(), we.parseUint(vid))
+	if st := we.videoStatus(vid); st != 3 {
+		t.Fatalf("status %d, want 3 (the original must be kept for the queue)", st)
+	}
 
 	// The 1 -> 2 commits, but its answer and the re-read both fail: the queue must find the original.
 	vid, up = we.kolVideo(k, f, int64(len(mp4)))
@@ -873,6 +974,7 @@ func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
 	}
 	// The kept upload is cleared at the next poll, once the queue sees its video is past uploading.
 	we.runQueue(we.w, func() bool { left, _ := os.ReadDir(filepath.Join(we.w.Dir, "tus")); return len(left) == 0 })
+	we.expectLocalEmpty("tus", "originals", "work", "starts")
 
 	// The 1 -> 2 never reaches the database.
 	vid, up = we.kolVideo(k, f, int64(len(mp4)))

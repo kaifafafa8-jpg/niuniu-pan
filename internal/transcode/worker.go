@@ -62,7 +62,7 @@ type Worker struct {
 	// pending are the complete uploads whose finish failed for a reason other than the upload itself; the
 	// queue finishes them again at every poll (see finish). Guarded by mu.
 	pending map[string]tusd.FileInfo
-	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, move, 1 -> 2) and
+	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, link, 1 -> 2) and
 	// the cleanup of a video's local files. One lock per busy slot, so a slow finish (ffprobe, an avatar's
 	// COS upload) never holds up another slot. Guarded by mu.
 	slotLocks map[string]*slotLock
@@ -282,14 +282,14 @@ func (w *Worker) process(ctx context.Context, j job) (settled bool) {
 		err = w.encode(ctx, j)
 	}
 	switch {
+	case err == nil:
+		w.cleanLocal(j)
+		return true
 	case ctx.Err() != nil:
 		// Shutting down: this start was not a crash, so it does not count against the file.
 		w.uncountStart(j, starts)
 		w.box.removeTree(w.workDir(j))
 		return false
-	case err == nil:
-		w.cleanLocal(j)
-		return true
 	case verdict(err):
 		log.Error("transcode failed", "err", err.Error())
 		return w.fail(ctx, j)
