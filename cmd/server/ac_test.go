@@ -29,7 +29,10 @@ const (
 	driveHost    = "drive.test"
 	discoverHost = "discover.test"
 	staticHost   = "static.discover.test"
+	cdnHost      = "cdn.test"
 )
+
+var testContentKey = bytes.Repeat([]byte{9}, 32)
 
 var testDB *sql.DB
 
@@ -72,7 +75,8 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
-	e.h = newServer(testDB, driveHost, staticHost, bytes.Repeat([]byte{7}, 32), func() time.Time { return e.now })
+	e.h = newServer(testDB, config{driveHost: driveHost, staticHost: staticHost, cdnHost: cdnHost, cdnKey: "cdnkey",
+		signMaster: bytes.Repeat([]byte{7}, 32), contentKey: testContentKey}, func() time.Time { return e.now })
 	return e
 }
 
@@ -214,6 +218,7 @@ func TestAC05_BannedUserIsRejectedEverywhere(t *testing.T) {
 		{method: "GET", path: "/api/v1/saves"},
 		{method: "DELETE", path: "/api/v1/saves/1"},
 		{method: "GET", path: "/api/v1/saves/1/videos"},
+		{method: "GET", path: "/api/v1/videos/1/play"},
 	} {
 		c.token = u.token
 		st, out = e.do(c)
@@ -295,7 +300,19 @@ func TestRule_SingleSession(t *testing.T) {
 	if st, _ := e.me(newToken); st != http.StatusOK {
 		t.Fatalf("latest token got %d", st)
 	}
-	// The m3u8/key half of this rule (old sid -> SIGNATURE_INVALID) is tested with /play in M3.
+
+	// The m3u8/key half: a play URL issued before the new login stops working; one issued after works.
+	u2, v := e.savedVideo(3)
+	oldM3u8 := e.playURL(u2.token, v, "preview")
+	oldKey := keyURLOf(t, expectM3u8(t, e.fetch(oldM3u8), 3))
+	st, out = e.login(u2.code)
+	if st != http.StatusOK {
+		t.Fatalf("login %d %v", st, out)
+	}
+	expectHLSErr(t, e.fetch(oldM3u8), http.StatusForbidden, "SIGNATURE_INVALID")
+	expectHLSErr(t, e.fetch(oldKey), http.StatusForbidden, "SIGNATURE_INVALID")
+	fresh := e.playURL(out["session_token"].(string), v, "preview")
+	expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(fresh), 3))))
 }
 
 func TestRule_HostWhitelist(t *testing.T) {
@@ -306,6 +323,10 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: discoverHost, method: "POST", path: "/api/v1/users"},
 		{host: discoverHost, method: "GET", path: "/api/v1/saves", token: u.token},
 		{host: discoverHost, method: "POST", path: "/api/v1/saves", token: u.token},
+		{host: discoverHost, method: "GET", path: "/api/v1/videos/1/play", token: u.token},
+		{host: discoverHost, method: "GET", path: "/api/v1/hls/1.m3u8"},
+		{method: "POST", path: "/api/v1/hls/1.m3u8"},
+		{method: "GET", path: "/api/v1/hls/1/x.m3u8"},
 		{host: "evil.test", method: "GET", path: "/api/v1/me", token: u.token},
 		{method: "GET", path: "/api/v1/nope", token: u.token},
 		{method: "GET", path: "/api/v1/users"},

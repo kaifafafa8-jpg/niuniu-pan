@@ -21,6 +21,9 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin |
 | `STATIC_HOST` | static.域名1，例如 `static.example.com`，公开媒体（头像、帖子媒体）的 CDN 域名 |
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
+| `CDN_HOST` | 域名3，付费视频分片的腾讯 CDN 域名（私有桶） |
+| `CDN_AUTH_KEY` | 域名3 的 A 型鉴权密钥。CDN 控制台的鉴权有效时间必须设为 6 小时（签名时间戳 = `/play` 签发时间）；公式待 T9 实测确认 |
+| `CONTENT_MASTER_KEY` | 内容主密钥（版本 1），十六进制，恰好 32 字节，用于解开 `videos.enc_key`；转码机用同一把加密 |
 
 服务监听 `127.0.0.1:8080`，由同机 Nginx 终止 TLS 并设置 `X-Real-IP`。启动时自动执行数据库迁移。
 

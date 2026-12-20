@@ -152,3 +152,37 @@ func (s *Store) Videos(ctx context.Context, userID, folderID, afterID uint64, li
 	}
 	return rows, true, r.Err()
 }
+
+// SavedPlayableVideo reports whether the video is playable and in a folder this user saved.
+func (s *Store) SavedPlayableVideo(ctx context.Context, userID, videoID uint64) (bool, error) {
+	var one int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM videos v JOIN user_saves s ON s.folder_id = v.folder_id AND s.user_id = ?
+		 WHERE v.id = ? AND v.status = ?`, userID, videoID, videoPlayable).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Playlist is the stored segment list of a playable video, nil when there is none.
+func (s *Store) Playlist(ctx context.Context, videoID uint64) (*string, error) {
+	var p sql.NullString
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT playlist FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !p.Valid {
+		return nil, nil
+	}
+	return &p.String, err
+}
+
+// EncKey is the sealed content key of a playable video, nil when there is none.
+func (s *Store) EncKey(ctx context.Context, videoID uint64) ([]byte, error) {
+	var k []byte
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT enc_key FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(&k)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return k, err
+}

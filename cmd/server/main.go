@@ -27,19 +27,35 @@ import (
 // Nginx on the same machine terminates TLS and proxies here.
 const listenAddr = "127.0.0.1:8080"
 
+// config is everything read from the environment; secrets never live in the repository.
+type config struct {
+	driveHost, staticHost string
+	// cdnHost is domain3 (paid HLS segments); cdnKey is its type-A auth key (shape unverified until T9).
+	cdnHost, cdnKey string
+	signMaster      []byte
+	contentKey      []byte // opens videos.enc_key
+}
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	master, err := hex.DecodeString(os.Getenv("SIGN_MASTER_KEY"))
-	if err != nil || len(master) < 32 {
+	cfg := config{
+		driveHost:  strings.ToLower(os.Getenv("DRIVE_HOST")),
+		staticHost: strings.ToLower(os.Getenv("STATIC_HOST")),
+		cdnHost:    strings.ToLower(os.Getenv("CDN_HOST")),
+		cdnKey:     os.Getenv("CDN_AUTH_KEY"),
+	}
+	for name, v := range map[string]string{"DRIVE_HOST": cfg.driveHost, "STATIC_HOST": cfg.staticHost,
+		"CDN_HOST": cfg.cdnHost, "CDN_AUTH_KEY": cfg.cdnKey} {
+		if v == "" {
+			log.Fatal(name + " is required")
+		}
+	}
+	var err error
+	if cfg.signMaster, err = hex.DecodeString(os.Getenv("SIGN_MASTER_KEY")); err != nil || len(cfg.signMaster) < 32 {
 		log.Fatal("SIGN_MASTER_KEY must be at least 32 bytes, hex encoded")
 	}
-	driveHost := strings.ToLower(os.Getenv("DRIVE_HOST"))
-	if driveHost == "" {
-		log.Fatal("DRIVE_HOST is required")
-	}
-	staticHost := strings.ToLower(os.Getenv("STATIC_HOST"))
-	if staticHost == "" {
-		log.Fatal("STATIC_HOST is required")
+	if cfg.contentKey, err = hex.DecodeString(os.Getenv("CONTENT_MASTER_KEY")); err != nil || len(cfg.contentKey) != 32 {
+		log.Fatal("CONTENT_MASTER_KEY must be exactly 32 bytes, hex encoded")
 	}
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err != nil {
@@ -47,22 +63,35 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           newServer(db, driveHost, staticHost, master, time.Now),
+		Handler:           newServer(db, cfg, time.Now),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())
 }
 
 // newServer wires every route. A route not registered here for its Host answers 404 (rule 26 whitelist).
-func newServer(db *sql.DB, driveHost, staticHost string, signMaster []byte, now func() time.Time) http.Handler {
+func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
+	userStore := &user.Store{DB: db}
 	users := &user.Handler{
-		Store:       &user.Store{DB: db},
+		Store:       userStore,
 		Now:         now,
-		DiscoverKey: sign.Key(signMaster, "discover"),
+		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
 		AuthFails:   httpx.NewLimiter(30, time.Minute, now),
 		Creates:     httpx.NewLimiter(200, time.Minute, now),
 	}
-	drives := &drive.Handler{Store: &drive.Store{DB: db}, Now: now, StaticHost: staticHost}
+	drives := &drive.Handler{
+		Store:      &drive.Store{DB: db},
+		Users:      userStore,
+		Now:        now,
+		StaticHost: cfg.staticHost,
+		DriveHost:  cfg.driveHost,
+		CDNHost:    cfg.cdnHost,
+		CDNKey:     cfg.cdnKey,
+		M3u8Key:    sign.Key(cfg.signMaster, "m3u8"),
+		KeyKey:     sign.Key(cfg.signMaster, "key"),
+		ContentKey: cfg.contentKey,
+	}
+	driveHost := cfg.driveHost
 	origin := "https://" + driveHost
 	// authed is a drive-domain endpoint behind Origin check, auth and ban check, in the contract's order.
 	authed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(origin, users.Auth(h)) }
@@ -74,6 +103,9 @@ func newServer(db *sql.DB, driveHost, staticHost string, signMaster []byte, now 
 	mux.Handle("GET "+driveHost+"/api/v1/saves", authed(drives.ListSaves))
 	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}", authed(drives.DeleteSave))
 	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.ListVideos))
+	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", authed(drives.Play))
+	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
+	mux.HandleFunc("GET "+driveHost+"/api/v1/hls/{name}", drives.HLS)
 	mux.HandleFunc("/", httpx.NotFound)
 	return httpx.Log(httpx.CanonicalPath(mux))
 }
