@@ -1,17 +1,18 @@
-# 牛牛网盘 数据模型与接口契约 v1.1
+# 牛牛网盘 数据模型与接口契约 v1.2
 
 Dec 20, 2026 · @Niubility
 
 ## 状态与待确认项
 
-**契约 v1.1（在 v1 重写版基础上的工程修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没写完的是“HLS 参数”一节，要等实测 T9 后写入。这一节只影响转码参数和 CDN 签名这两个函数，T9 必须在 M3 播放模块做集成验收之前完成。
+**契约 v1.2（在 v1 重写版基础上的两次工程修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
 
-契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.1、v1.2。
+契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.3、v1.4。
 
 ### 版本记录
 
 | 版本 | 改动 | 原因 |
 | --- | --- | --- |
+| v1.2 | M2–M5 实现中发现、经你确认的偏差，原地写入各节：<br>1. 新增环境变量（见“配置”）<br>2. `admin user extend` 用程序时钟，不用 `UTC_TIMESTAMP()`<br>3. 播放链接、密钥链接、CDN 分片签名统一用 `/play` 签发时算出的失效时间，拉 m3u8 时不续期<br>4. 补全错误码：HLS 签名里的 uid 不存在返回 `SIGNATURE_INVALID`；“可播放”的视频缺分片列表或密钥返回 `INTERNAL`；tus 入口的完整错误码<br>5. tus：续传和查询重新校验创建时存下的凭证；同一目标的新上传替换未完成的旧上传；不支持创建时带数据；视频凭证的 `max_bytes` 等于声明的 `size_bytes`<br>6. `kols.account` 改为区分大小写的精确匹配<br>7. 图片处理：头像最长边 512，帖子图片最长边 2048，并去掉元数据；视频帖同样去掉元数据<br>8. 图片帖的发布改为条件更新，并说明迟到重传的处理<br>9. 孤儿清理覆盖帖子媒体；单次超过 1000 个对象就整体中止；活帖子目录名不符时只告警<br>10. `discover_token` 放在 `Authorization: Bearer` 里，无效令牌计入 401 限流<br>11. 请求体上限：4KB，发帖接口 32KB<br>12. KOL 密码至少 12 个字符<br>13. ffmpeg 必须加 `periodic_rekey`，IV 才等于分片序号<br>14. 两条已接受的让步：清理超上限即中止；转码沙箱共用一个系统用户<br>15. 开发规范的两处例外：对象存储接口、转码包的文件划分 | 1. 契约原先没写部署配置<br>2. 与 `/me` 判定会员用同一个时钟，测试可控；仍是一条 UPDATE<br>3. 6 小时宽限从签发算起，不能被反复拉 m3u8 无限延长<br>4. 原文没覆盖这些情况<br>5. 防止过期凭证续传，也防止一个凭证在磁盘上堆出多个残片<br>6. 默认排序规则不分大小写和重音，同一账号的不同写法能共用登录，限流也会泄露账号是否存在<br>7. 原图直接进 feed 太大；EXIF 里可能有拍摄地点<br>8. 契约要求所有状态写入都是条件更新；隐藏的帖子必须能恢复原样<br>9. 防止一个 bug 或配错密钥删光内容<br>10. 和其他凭证同一种传法；防止暴力猜测<br>11. 2000 字正文转义后可达 24KB<br>12. KOL 后台对公网开放<br>13. 不加时 ffmpeg 给所有分片用 IV=0，播放端按序号推导 IV 会解密失败<br>14. 见“已知让步”<br>15. COS 在测试里连不上，必须有替身；转码包的职责比其他模块多 |
 | v1.1 | 1. Go 1.23 → 1.27<br>2. 用户鉴权中间件从 httpx 移到 user<br>3. 迁移文件按 golang-migrate 命名，只写 up<br>4. API 服务启动时自动执行迁移<br>5. `AppError` 增加 `Field` | 1. Go 1.23 已于 2025-08 停止维护，不再有安全补丁<br>2. 鉴权要查 users 表，放在 user 里 httpx 才能不碰数据库<br>3. `0001_init.sql` 不符合 golang-migrate 的文件名格式，无法执行<br>4. API 只有一个实例，省掉一个部署步骤；代价是 API 的数据库账号要有建表权限，迁移用单独的连接（开 multiStatements），业务连接不开<br>5. 契约要求 `error.field`，原定义里没有地方放它 |
 
 ### 决策记录（D1–D8，全部已定）
@@ -36,8 +37,8 @@ Dec 20, 2026 · @Niubility
 | C | 恢复码与登录凭证分离，一次只允许一台设备在线 | 已定 |
 | D | `/me` 返回 `id`，页面在 T7 上线前不显示 | 已定 |
 | E | 删除 `users.last_active_at` 和帖子状态 4 | 已定 |
-| N4 | 登录状态绑进播放签名：被踢下线的设备不能再开始新的播放 | 按推荐写入，待你确认 |
-| N6 | 增加管理员命令 `admin user reset-recovery` | 按推荐写入，待你确认 |
+| N4 | 登录状态绑进播放签名：被踢下线的设备不能再开始新的播放 | 已定 |
+| N6 | 增加管理员命令 `admin user reset-recovery` | 已定 |
 
 ## 架构与视频链路
 
@@ -77,7 +78,7 @@ Dec 20, 2026 · @Niubility
 | --- | --- | --- | --- |
 | 恢复码 | 10 字节随机数，编成 16 位 Crockford Base32，展示时每 4 位一组，例如 `7K3Q-M9XD-2HTW-B4NP` | `users.recovery_hash = SHA-256(规范化后的恢复码)` | 只用于 `POST /sessions` 登录。永久不变，只有管理员能重置 |
 | 登录凭证 | 32 字节随机数，base64url 编码 | `users.session_hash = SHA-256(凭证)` | 网盘接口的 `Authorization: Bearer`。每次登录都会覆盖，所以同一时刻只有一台设备在线 |
-| discover\_token | `uid.签名`，签名用途为 `discover`，见“签名” | 不存 | 只用于发现域名上的关注和取关 |
+| discover\_token | `uid.签名`，签名用途为 `discover`，见“签名” | 不存 | 只用于发现域名上的关注和取关，放在 `Authorization: Bearer` 里 |
 | KOL 凭证 | 32 字节随机数，base64url 编码 | `kols.token_hash` | KOL 后台。重新登录或重置密码后失效，没有过期时间 |
 
 - 恢复码的规范化：转成大写，去掉空格和 `-`，把 I、L 当成 1，把 O 当成 0。
@@ -103,7 +104,7 @@ Dec 20, 2026 · @Niubility
 
 | 计数对象 | 上限 | 超出后 |
 | --- | --- | --- |
-| 每个 IP 产生的 401（包括 `POST /sessions` 失败） | 30 次/分钟 | 这个窗口内，该 IP 的 `POST /sessions` 和所有带无效凭证的请求都返回 `429 RATE_LIMITED`；带有效凭证的请求不受影响 |
+| 每个 IP 产生的 401（包括 `POST /sessions` 失败、无效的 KOL 凭证和 `discover_token`） | 30 次/分钟 | 这个窗口内，该 IP 的 `POST /sessions` 和所有带无效凭证的请求都返回 `429 RATE_LIMITED`；带有效凭证的请求不受影响 |
 | 每个 IP 创建用户 | 200 次/分钟 | `POST /users` 返回 429 |
 | 每个“KOL 账号 + IP”的登录失败 | 5 次/10 分钟 | 该组合的登录返回 429。账号不存在时也做一次 bcrypt 运算，使响应时间一致 |
 
@@ -114,7 +115,9 @@ Dec 20, 2026 · @Niubility
 
 ### 响应和错误
 
-成功时返回 HTTP 2xx，响应体直接就是数据。失败时返回 `{"error": {"code": "...", "message": "..."}}`，前端只按 `code` 判断。
+成功时返回 HTTP 2xx，响应体直接就是数据。失败时返回 `{"error": {"code": "...", "message": "..."}}`，前端只按 `code` 判断。可为空的字段返回 `null`，不省略，例如没有头像时 `avatar_url` 为 `null`。
+
+请求体是 JSON，上限 4KB；`POST /kol/posts` 例外，上限 32KB，因为 2000 字的正文经 JSON 转义后最多约 24KB。超过上限按 `INVALID_ARGUMENT`（`field` 为 `body`）处理。
 
 | code | HTTP | 含义 |
 | --- | --- | --- |
@@ -123,14 +126,14 @@ Dec 20, 2026 · @Niubility
 | `KOL_LOGIN_FAILED` | 401 | KOL 账号或密码错误 |
 | `USER_BANNED` | 403 | 账号不可用 |
 | `FORBIDDEN_ORIGIN` | 403 | 网盘接口收到了来自其他域名的请求 |
-| `SIGNATURE_INVALID` | 403 | HLS 或上传的签名无效或已过期，或者登录状态已变（被踢下线） |
+| `SIGNATURE_INVALID` | 403 | HLS 或上传的签名无效或已过期，签名里的 uid 不存在，或者登录状态已变（被踢下线） |
 | `NOT_FOUND` | 404 | 资源不存在，或者你无权访问。两者故意不区分，避免被借机探测 |
 | `NOT_SAVABLE` | 409 | 帖子不在“已发布”状态，不能保存 |
 | `FOLDER_HAS_POST` | 409 | 文件夹已挂了帖子，不能再发帖，也不能删除 |
 | `INVALID_STATE` | 409 | 当前状态不允许这个操作 |
-| `MEDIA_INVALID` | 413 / 415 / 422 | 只由转码机的 tus 入口返回：文件超过大小上限（413）、格式不在白名单里（415）、处理失败（422） |
+| `MEDIA_INVALID` | 413 / 415 / 422 | 只由转码机的 tus 入口返回：文件超过大小上限（413）、格式不在白名单里（415）、处理失败（422）。tus 入口另外只会返回 `SIGNATURE_INVALID`、`NOT_FOUND`（目标不存在，或这次上传已被同一目标的新上传替换）、`INVALID_STATE`（目标不在“上传中”）、`INVALID_ARGUMENT`（没声明长度，或创建时带了数据）和 `INTERNAL` |
 | `RATE_LIMITED` | 429 | 请求太频繁 |
-| `INTERNAL` | 500 | 服务端错误，详细原因只写进日志 |
+| `INTERNAL` | 500 | 服务端错误，详细原因只写进日志。包括状态为“可播放”但缺少分片列表或密钥的视频 |
 
 ### 分页
 
@@ -149,11 +152,11 @@ Dec 20, 2026 · @Niubility
 
 | 用途 | 字段 | 说明 |
 | --- | --- | --- |
-| `m3u8` | video\_id, mode, uid, sid, exp | `sid` 是该用户当前 `session_hash` 的前 8 字节（十六进制） |
-| `key` | video\_id, uid, sid, exp | 同上 |
+| `m3u8` | video\_id, mode, uid, sid, exp | `sid` 是该用户当前 `session_hash` 的前 8 字节（十六进制）。`exp` 是 `/play` 签发时间加 6 小时 |
+| `key` | video\_id, uid, sid, exp | 同上。`exp` 原样沿用 m3u8 的，拉 m3u8 不会续期；CDN 分片签名也用这个失效时间 |
 | `upload` | kind（video / post / avatar）, target\_id, slot, max\_bytes, exp | `slot` 是第几个文件，从 0 开始；视频和头像固定为 0 |
 | `discover` | uid | `discover_token = uid + "." + 签名` |
-| `post-dir` | post\_id | 唯一的例外：取签名结果的前 16 位十六进制，用作公开目录名 |
+| `post-dir` | post\_id | 唯一的例外：取 HMAC 结果的十六进制形式的前 16 位，用作公开目录名 |
 
 上传凭证 `Upload.token` 的格式为 `base64url(JSON{kind, target_id, slot, max_bytes, exp}) + "." + 签名`。转码机先验签，再从 JSON 里读出这些字段。
 
@@ -168,6 +171,8 @@ Dec 20, 2026 · @Niubility
 | 帖子图片 | 公开桶 `posts/{id}-{post-dir}/img/{n}.webp` | static.域名1 |
 | 帖子视频 | 公开桶 `posts/{id}-{post-dir}/video.mp4`（faststart） | static.域名1 |
 | KOL 头像 | 公开桶 `kols/{id}/{avatar_key}.webp` | static.域名1 |
+
+KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端按 `status` 决定是否展示。
 
 帖子目录名带上签名，外人就无法通过递增 ID 猜到还在处理中或已经隐藏的帖子的文件。
 
@@ -195,7 +200,7 @@ Dec 20, 2026 · @Niubility
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
 | id | BIGINT UNSIGNED | PK，自增 |  |
-| account | VARCHAR(64) | UNIQUE，NOT NULL | 登录账号 |
+| account | VARCHAR(64) | UNIQUE，NOT NULL，排序规则 `utf8mb4_0900_bin` | 登录账号，区分大小写、精确匹配（NO PAD，末尾空格也不同） |
 | password\_hash | VARCHAR(100) | NOT NULL | bcrypt，cost 12 |
 | token\_hash | BINARY(32) | UNIQUE，NULL | 当前登录的凭证，重新登录时覆盖（D5） |
 | name | VARCHAR(32) | NOT NULL |  |
@@ -235,7 +240,7 @@ Dec 20, 2026 · @Niubility
 | status | TINYINT | NOT NULL，INDEX | 1 上传中，2 转码中，3 可播放，4 失败 |
 | size\_bytes | BIGINT UNSIGNED | NOT NULL | 原文件大小，上限 4GB |
 | duration\_sec | INT UNSIGNED | NULL | 转码完成后写入 |
-| enc\_key | VARBINARY(64) | NULL | 格式为：1 字节主密钥版本 + 12 字节 nonce + AES-256-GCM 密文和校验值，AAD 为 video\_id |
+| enc\_key | VARBINARY(64) | NULL | 格式为：1 字节主密钥版本 + 12 字节 nonce + AES-256-GCM 密文和校验值，AAD 为 video\_id 的十进制字符串。目前只有版本 1，不做轮换 |
 | playlist | MEDIUMTEXT | NULL | ffmpeg 输出的分片列表，发放 m3u8 时在它的基础上改写。列表查询一律不读这个字段 |
 | created\_at | DATETIME | NOT NULL |  |
 
@@ -288,7 +293,7 @@ Dec 20, 2026 · @Niubility
 
 ### 上传凭证
 
-API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/", "token": "...", "max_bytes": ..., "expires_at": "..."}`，24 小时内有效。
+API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/", "token": "...", "max_bytes": ..., "expires_at": "..."}`，24 小时内有效。文件夹视频的 `max_bytes` 等于创建时声明的 `size_bytes`，所以上传完成后 `size_bytes` 就是真实大小；其他文件的 `max_bytes` 是下表的上限。
 
 | 文件 | 上限 | 格式白名单 |
 | --- | --- | --- |
@@ -299,10 +304,11 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 ### tus 规则
 
-- 凭证放在 `Upload-Metadata` 的 `token` 里。创建、续传（PATCH）、查询（HEAD）都要校验凭证。
+- 凭证放在 `Upload-Metadata` 的 `token` 里，只在创建时传。续传（PATCH）和查询（HEAD）重新校验创建时存下的凭证，凭证过期后不能再续传。
+- 不支持创建时带数据：数据只能经 PATCH 到达。
 - 禁止“延迟声明长度”。`Upload-Length` 超过 `max_bytes` 时返回 413。
 - 创建上传和上传完成时，都要查库确认目标仍然存在，并且处于“上传中”。头像例外，只校验 KOL 是否存在。
-- 帖子的同一个 slot 再次上传时，覆盖之前的文件。
+- 同一个目标（类型 + id + slot）同一时刻只有一个上传：新建上传会删除该目标未完成的旧上传，旧上传的续传返回 `NOT_FOUND`。帖子的同一个 slot 再次上传完成时，覆盖之前的文件。
 - CORS 只允许 `https://域名2`，暴露 `Location`、`Upload-Offset`、`Upload-Length`、`Tus-Resumable` 这几个响应头。
 - 未完成的上传残片 24 小时后清理。
 
@@ -314,9 +320,13 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 视频帖 | 1 →（上传完成）2 →（转码成功）5，或 →（失败）3 | 上传完成后进队列，由 ffmpeg 转成 faststart 的 mp4（公开，不加密） |
 | 图片帖 | 1 → 5，或 1 → 3 | 每张图片上传完成后立即同步转成 webp。任何一张失败，帖子直接变为 3 |
 | 纯文字帖 | 创建时就是 5 | 无 |
-| 头像 | 无状态 | 上传完成后同步转成 webp。成功就更新 `avatar_key`；失败就由 tus 返回 422，头像不变 |
+| 头像 | 无状态 | 上传完成后同步转成 webp。成功就更新 `avatar_key`；失败就由 tus 返回 415 或 422，头像不变 |
 
-**图片帖什么时候算“传齐”：** 每处理完一张图片，转码机就在一个事务里执行 `SELECT ... FROM posts WHERE id=? FOR UPDATE`，然后列出 COS 里该帖子 `img/` 目录下的文件数。文件数等于 `media_count` 就把状态改为 5。用 COS 计数，而不是在数据库里存计数，是因为 COS 里的文件本身就是事实。加行锁，是为了避免多张图片同时完成时互相抢。
+图片一律转正方向、去掉全部元数据（EXIF 里可能有拍摄地点），头像缩到最长边 512 像素，帖子图片缩到最长边 2048 像素，只缩不放。视频帖转成 H.264 + AAC 的 faststart mp4，清晰度规则和文件夹视频相同，同样去掉元数据。视频帖的上传完成后先用 ffprobe 检查，不合格直接 1 → 3。
+
+**图片帖什么时候算“传齐”：** 每处理完一张图片，转码机先把它存进 COS，再在一个事务里执行 `SELECT ... FROM posts WHERE id=? FOR UPDATE`，然后列出 COS 里该帖子 `img/` 目录下 `0` 到 `media_count-1` 号文件的个数。个数等于 `media_count` 就执行条件更新 `UPDATE posts SET status=5, published_at=? WHERE id=? AND status=1`。用 COS 计数，而不是在数据库里存计数，是因为 COS 里的文件本身就是事实。加行锁，是为了避免多张图片同时完成时互相抢。持锁期间的 COS 列举限时 10 秒，超时就保持“上传中”，由客户端重传这一张。
+
+锁内看到的状态不是 1 时：帖子已删除或已失败，就删掉刚存的这张图；帖子已发布或已隐藏（同一 slot 的重传和最后一张图赛跑），就保留新文件，因为它覆盖的是同一个文件名，删掉会让这个位置没有图，隐藏也就无法原样恢复。任何一张图片被判定为格式不对或处理失败，帖子 1 → 3，并删除已存的图片。
 
 ### 队列、重跑和清理
 
@@ -325,20 +335,21 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - 失败不自动重试，KOL 只能删除后重新上传。
 - **每日清理任务**由转码机进程在每天 04:00（北京时间）执行：
   1. 删除超过 24 小时的 tus 残片。
-  2. “上传中”超过 24 小时的记录改为失败。
-  3. 清理孤儿对象：按前缀遍历 COS，把没有对应数据库记录的对象删掉。为了防止一个 bug 删光付费视频，只删创建超过 24 小时的对象；单次最多删 1000 个，超出就中止并打告警日志；上线后的头两周只打日志、不真删。
+  2. “上传中”超过 24 小时的视频和帖子改为失败（视频 4，帖子 3）。
+  3. 清理孤儿对象：按前缀遍历 COS，删掉没有数据库记录可以解释的对象，即视频不在“转码中”或“可播放”的分片、不是 KOL 当前头像的头像文件、帖子已删除或已失败的帖子媒体。帖子在“上传中”“处理中”“已发布”“已隐藏”时，媒体一律保留。
+  4. 保护措施，防止一个 bug 删光内容：只删创建超过 24 小时的对象；单次超过 1000 个就一个都不删，整次中止并打告警日志，等人处理（已接受的让步，见“已知让步”）；帖子还在、但对象不在它的目录 `posts/{id}-{post-dir}/` 下时，只告警不删，因为这说明转码机的 `post-dir` 密钥配错了，删下去会删光所有帖子媒体；上线后的头两周只打日志、不真删。
 
 ### 并发规则
 
 1. 转码机所有的状态写入都用条件更新，例如 `UPDATE videos SET status=3 ... WHERE id=? AND status=2`。影响 0 行，说明记录已被删除或状态已变，这时转码机删掉自己刚上传的对象。
 2. 删除文件夹、创建视频、发帖，这三类事务的第一步都是 `SELECT ... FROM folders WHERE id=? FOR UPDATE`。保存操作用 `FOR SHARE`。
-3. `admin user extend` 用一条 UPDATE 完成：`member_expires_at = GREATEST(COALESCE(member_expires_at, UTC_TIMESTAMP()), UTC_TIMESTAMP()) + INTERVAL N DAY`。
+3. `admin user extend` 用一条 UPDATE 完成：`member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL N DAY`，两个 `?` 都是程序注入时钟的当前时间（UTC，截到秒）。用程序时钟而不是 `UTC_TIMESTAMP()`，是为了和 `/me` 判定会员用同一个时钟，并且测试可控。
 
 ### 转码机安全
 
 1. 先用 ffprobe 检查文件，格式不在白名单里就返回 415。
-2. 视频用 ffmpeg，必须加 `-protocol_whitelist file,crypto`。图片用 `vips` 命令行（依赖 libheif 和 libwebp）。
-3. ffmpeg 和 vips 都以一个独立的低权限系统用户运行，传入空的环境变量，不继承任何密钥。
+2. 视频用 ffmpeg：转加密 HLS 时必须加 `-protocol_whitelist file,crypto`；转视频帖 mp4 时只加 `-protocol_whitelist file`，因为用不到 crypto，越少越安全。图片用 `vips` 命令行（依赖 libheif 和 libwebp）。
+3. ffmpeg 和 vips 都以一个独立的低权限系统用户运行，传入空的环境变量，不继承任何密钥。alpha 阶段所有任务共用这一个用户（已知让步）；公开上线前改成每个任务槽一个用户。
 4. 硬性限制：视频时长不超过 4 小时；单个任务超过 3 小时即终止并标记失败；图片不超过 5000 万像素。
 5. 转码机使用单独的数据库账号，只授予 videos、posts、kols 三张表的 SELECT 和 UPDATE 权限。
 
@@ -375,7 +386,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 | 接口 | 鉴权 | 请求 | 响应 | 特有错误 |
 | --- | --- | --- | --- | --- |
-| `POST /api/v1/saves` | 登录凭证 | `{folder_id}` | `{folder_id, already_saved}` | `NOT_FOUND`, `NOT_SAVABLE` |
+| `POST /api/v1/saves` | 登录凭证 | `{folder_id}` | `200 {folder_id, already_saved}`，新保存和已保存都是 200 | `NOT_FOUND`, `NOT_SAVABLE` |
 | `GET /api/v1/saves` | 登录凭证 | 分页 | `SavedFolder[]` |  |
 | `DELETE /api/v1/saves/{folder_id}` | 登录凭证 | 无 | `204`；记录不存在也返回 204 |  |
 | `GET /api/v1/saves/{folder_id}/videos` | 登录凭证 | 分页 | `Video[]`，只含可播放的 | `NOT_FOUND`（没保存过） |
@@ -401,7 +412,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 **m3u8 和密钥接口的校验：**
 
 1. 校验签名和过期时间。
-2. 按 uid 做一次主键查询：用户被封禁就返回 `USER_BANNED`（B）；`sid` 和当前 `session_hash` 的前 8 字节不一致，就返回 `SIGNATURE_INVALID`（N4，被踢下线的设备不能再开始新的播放）。
+2. 按 uid 做一次主键查询：uid 不存在返回 `SIGNATURE_INVALID`；用户被封禁就返回 `USER_BANNED`（B）；`sid` 和当前 `session_hash` 的前 8 字节不一致，就返回 `SIGNATURE_INVALID`（N4，被踢下线的设备不能再开始新的播放）。
 3. 视频不存在或已删除时返回 `NOT_FOUND`。
 4. 这里不重新判定会员身份，从而保证 6 小时的宽限。
 
@@ -419,7 +430,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `DELETE /api/v1/kols/{id}/follow` | `discover_token` | 无 | `204` | `USER_BANNED` |
 
 - `fans = fans_base + 关注人数`。
-- `discover_token` 校验签名后，还要按 uid 查一次封禁状态（第 5 条）。可选鉴权的接口，遇到无效或已封禁的令牌时按匿名处理，`followed` 返回 false。
+- `discover_token` 放在 `Authorization: Bearer` 里。校验签名后，还要按 uid 查一次封禁状态（第 5 条）；令牌无效或 uid 不存在返回 `UNAUTHENTICATED`，计入 401 限流。可选鉴权的接口，遇到无效或已封禁的令牌时按匿名处理，`followed` 返回 false。
+- 发现域名的接口不做 Origin 校验，也不返回 CORS 头。
 - KOL 主页的帖子列表复用 `GET /feed?kol_id=`。
 
 ### postMessage 协议（外壳 ↔ 发现页 iframe）
@@ -466,9 +478,9 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 | 命令 | 作用 |
 | --- | --- |
-| `admin kol create --account --name --fans-base` | 创建 KOL，密码从标准输入读取 |
-| `admin kol set --id [--password] [--fans-base]` | 重置密码（同时让当前登录失效，密码从标准输入读取），或修改冷启动粉丝数 |
-| `admin user extend --id --days N` | 到期时间 = max(当前时间, 原到期时间) + N 天，用一条 UPDATE 完成。将来支付模块调用的是同一个函数 |
+| `admin kol create --account --name --fans-base` | 创建 KOL，密码从标准输入读取，至少 12 个字符（KOL 后台对公网开放） |
+| `admin kol set --id [--password] [--fans-base]` | 重置密码（同时让当前登录失效，密码从标准输入读取，至少 12 个字符），或修改冷启动粉丝数 |
+| `admin user extend --id --days N` | 到期时间 = max(当前时间, 原到期时间) + N 天，用一条 UPDATE 完成，当前时间取程序时钟。将来支付模块调用的是同一个函数 |
 | `admin user set-expiry --id --at <时间>` | 直接设置到期时间，用于纠错 |
 | `admin user ban --id` / `unban --id` | 封禁或解封 |
 | `admin user reset-recovery --id` | 生成新恢复码并只打印这一次，同时清空 `session_hash`，所有设备下线（N6） |
@@ -484,22 +496,25 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 帖子隐藏后公开文件不删除，已经拿到链接的人仍可访问 | 隐藏可以撤销，删文件就撤销不了了 |
 | `discover_token` 不过期、不能吊销 | 权限只有关注，并且每次都检查封禁 |
 | KOL 凭证没有过期时间 | 重新登录或重置密码就会失效 |
+| 孤儿清理单次超过 1000 个对象就整体中止，一个不删 | 宁可停下等人处理，也不冒险删光付费内容。代价：一个超过约 33 分钟的视频删除失败，就足以让每天的清理一直中止，直到人工处理 |
+| 转码沙箱在 alpha 阶段共用一个系统用户 | 被攻破的工具如果用 setsid 脱离进程组，超时后不会被杀，并且能读到同时在跑的另一个任务的原片。alpha 阶段内容都来自手工创建的 KOL，风险可控；公开上线前改成每个任务槽一个用户 |
 
 ## HLS 参数（待 T9 实测后写入）
 
 已确定的部分：
 
-- 编码统一转为 H.264 + AAC，单一清晰度（暂定 1080p，码率待定）。
+- 编码统一转为 H.264 + AAC，单一清晰度，短边最多 1080；`libx264 -preset veryfast -crf 23 -maxrate 5M`，音频 128k 双声道。
 - 每 2 秒强制一个关键帧，保证分片等长。
-- 不写 IV，由分片序号推导，`MEDIA-SEQUENCE` 从 0 开始。
+- IV 等于分片序号，`MEDIA-SEQUENCE` 从 0 开始。ffmpeg 必须加 `-hls_flags periodic_rekey` 才会按序号写 IV，否则所有分片都用 IV=0。转码机入库前校验每个分片的 IV；数据库里存的分片列表每行 `#EXT-X-KEY` 都带 `IV=`，下发 m3u8 时丢掉，由播放器按序号推导。
+- **T9 实测必须用转码机产出的文件**，手工跑 ffmpeg 得到的结论不适用。
+- CDN A 型签名暂按：时间戳 = 失效时间 − 6 小时，控制台鉴权有效期设为 6 小时，rand 和 uid 固定为 0。
 
 待实测确定：
 
-- 完整的 ffmpeg 命令行。
-- CDN A 型鉴权的有效期和签名时间戳的关系。
+- CDN A 型签名的公式、参数名，以及时间戳和有效期的关系。
 - “缓存时忽略查询参数”的设置。
 
-这一节只影响转码参数和 CDN 签名这两个函数，不改变任何接口和表结构。
+这一节剩下的部分只影响 CDN 签名这一个函数，不改变任何接口和表结构。
 
 ## 验收标准映射
 
@@ -577,7 +592,18 @@ migrations/         0001_users.up.sql ...（golang-migrate 命名；只写 up，
 docs/contract.md    本契约的定稿副本，和代码一起提交
 ```
 
-每个模块里只有 `handler.go`（解析请求、调用业务、输出响应）和 `store.go`（SQL）两类文件。纯计算的逻辑写成不碰数据库的普通函数。
+每个模块里只有 `handler.go`（解析请求、调用业务、输出响应）和 `store.go`（SQL）两类文件。纯计算的逻辑写成不碰数据库的普通函数。例外是 `internal/transcode`，按职责分成上传入口、队列、外部工具调用、沙箱和清理几个文件。
+
+### 配置
+
+全部通过环境变量传入，详细说明见 README。
+
+| 进程 | 变量 |
+| --- | --- |
+| API 服务 | `MYSQL_DSN`, `DRIVE_HOST`, `DISCOVER_HOST`, `STATIC_HOST`, `CDN_HOST`, `CDN_AUTH_KEY`, `SIGN_MASTER_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY` |
+| 转码机 | `MYSQL_DSN`, `DRIVE_HOST`, `UPLOAD_SIGN_KEY`, `POST_DIR_SIGN_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY`, `ORPHAN_DELETE` |
+
+API 服务只用 COS 凭证删除已删视频的分片和已删帖子的媒体。转码机只拿 `upload` 和 `post-dir` 两把子密钥，由运维在 API 服务器上派生后填入。
 
 ### 命名
 
@@ -605,11 +631,11 @@ docs/contract.md    本契约的定稿副本，和代码一起提交
 ### 提交
 
 - 格式为 `类型(模块): 一句话`，类型只有 feat、fix、refactor、test、docs、chore 六种。一次提交只做一件事。
-- 修改契约单独提交，写成 `docs(contract): v1.1 加上 xxx`，并且必须在实现它的代码之前提交。
+- 修改契约单独提交，写成 `docs(contract): v1.3 加上 xxx`，并且必须在实现它的代码之前提交。
 
 ### “简洁”的具体含义
 
-1. 只有一个实现的东西，不写接口（interface）；只有一个取值的东西，不做成配置项。
+1. 只有一个实现的东西，不写接口（interface）；只有一个取值的东西，不做成配置项。例外有两个：可注入的时钟，以及对象存储 `media.Bucket`，因为测试连不上腾讯 COS，要用内存替身。
 2. 同样的代码出现第三次才抽象。
 3. 一个函数只做一件事，超过 50 行就要检查是不是做了两件事。
 4. 不为“将来可能用得上”加字段、参数或接口。
@@ -622,6 +648,6 @@ docs/contract.md    本契约的定稿副本，和代码一起提交
 
 1. 接口 p95 延迟小于 200ms。
 2. 上线前压测到 500 QPS，压测时仍要满足第 1 条。
-3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。
+3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知一处：`GET /kol/posts` 按 id 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受；需要时再通过契约变更加 `(kol_id, id)` 索引。
 4. 列表接口不允许 N+1 查询，关联数据批量查询。
 5. 在指标真的不达标之前，不加缓存层。

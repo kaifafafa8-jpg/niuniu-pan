@@ -200,7 +200,10 @@ func fansBaseValue(v uint) (uint32, error) {
 	return uint32(v), nil
 }
 
-// readPassword takes the first line of stdin, without its line ending, and bcrypts it.
+// minPassword is the shortest KOL password (contract v1.2): the KOL back office faces the internet.
+const minPassword = 12
+
+// readPassword takes the first line of stdin, without its line ending, checks its length and bcrypts it.
 func readPassword(stdin io.Reader) (string, error) {
 	line, err := bufio.NewReader(stdin).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -209,6 +212,9 @@ func readPassword(stdin io.Reader) (string, error) {
 	pw := strings.TrimRight(line, "\r\n")
 	if pw == "" {
 		return "", errors.New("password must be given on stdin")
+	}
+	if utf8.RuneCountInString(pw) < minPassword {
+		return "", fmt.Errorf("password must be at least %d characters", minPassword)
 	}
 	return kol.HashPassword(pw)
 }

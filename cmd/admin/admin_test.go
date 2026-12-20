@@ -221,7 +221,7 @@ func TestRule_AdminResetRecoveryLogsOutAllDevices(t *testing.T) {
 }
 
 func TestRule_AdminKolCreateAndSet(t *testing.T) {
-	out := mustAdmin(t, "s3cret pass\n", "kol", "create", "--account", " alice ", "--name", "爱丽丝", "--fans-base", "1000")
+	out := mustAdmin(t, "s3cret passphrase\n", "kol", "create", "--account", " alice ", "--name", "爱丽丝", "--fans-base", "1000")
 	var id string
 	if _, err := fmt.Sscanf(out, "kol created, id %s", &id); err != nil {
 		t.Fatalf("output %q: %v", out, err)
@@ -232,24 +232,27 @@ func TestRule_AdminKolCreateAndSet(t *testing.T) {
 	if err := testDB.QueryRow(`SELECT account, password_hash, fans_base FROM kols WHERE id = ?`, id).Scan(&account, &hash, &fans); err != nil {
 		t.Fatal(err)
 	}
-	if account != "alice" || fans != 1000 || bcrypt.CompareHashAndPassword([]byte(hash), []byte("s3cret pass")) != nil {
+	if account != "alice" || fans != 1000 || bcrypt.CompareHashAndPassword([]byte(hash), []byte("s3cret passphrase")) != nil {
 		t.Fatalf("got account %q fans %d", account, fans)
 	}
 	if cost, _ := bcrypt.Cost([]byte(hash)); cost != 12 {
 		t.Fatalf("bcrypt cost %d, want 12", cost)
 	}
-	if _, err := admin(t, "pw\n", "kol", "create", "--account", "alice", "--name", "x"); !errors.Is(err, kol.ErrAccountExists) {
+	if _, err := admin(t, "another password\n", "kol", "create", "--account", "alice", "--name", "x"); !errors.Is(err, kol.ErrAccountExists) {
 		t.Fatalf("duplicate account: %v", err)
 	}
 
 	if _, err := testDB.Exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, sha("kol-token"), id); err != nil {
 		t.Fatal(err)
 	}
-	mustAdmin(t, "new pw\r\n", "kol", "set", "--id", id, "--password", "--fans-base", "0")
+	if _, err := admin(t, "elevenchars\n", "kol", "set", "--id", id, "--password"); err == nil {
+		t.Fatal("11-character password accepted")
+	}
+	mustAdmin(t, "new password\r\n", "kol", "set", "--id", id, "--password", "--fans-base", "0")
 	if err := testDB.QueryRow(`SELECT password_hash, fans_base, token_hash FROM kols WHERE id = ?`, id).Scan(&hash, &fans, &token); err != nil {
 		t.Fatal(err)
 	}
-	if token != nil || fans != 0 || bcrypt.CompareHashAndPassword([]byte(hash), []byte("new pw")) != nil {
+	if token != nil || fans != 0 || bcrypt.CompareHashAndPassword([]byte(hash), []byte("new password")) != nil {
 		t.Fatalf("after set: token %x fans %d", token, fans)
 	}
 }
@@ -273,6 +276,8 @@ func TestRule_AdminRejectsBadInput(t *testing.T) {
 		{"pw", []string{"kol", "create", "--account", "a", "--name", "  "}},
 		{"pw", []string{"kol", "create", "--account", "a", "--name", strings.Repeat("长", 33)}},
 		{"", []string{"kol", "create", "--account", "nopw", "--name", "n"}},
+		{"elevenchars", []string{"kol", "create", "--account", "shortpw", "--name", "n"}},
+		{"十一个字的密码还差一", []string{"kol", "create", "--account", "shortpw", "--name", "n"}},
 		{"\n", []string{"kol", "create", "--account", "nopw", "--name", "n"}},
 		{"pw", []string{"kol", "create", "--account", "a", "--name", "n", "--fans-base", "4294967296"}},
 		{"", []string{"kol", "set", "--id", "1"}},
