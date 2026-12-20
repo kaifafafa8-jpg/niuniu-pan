@@ -65,3 +65,10 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 - 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。
 - Nginx 反代 upload.域名2 时关闭请求缓冲、不限请求体大小（`proxy_request_buffering off; client_max_body_size 0;`），否则 4GB 的分片会先落到 Nginx 的临时目录。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。
+
+## KOL 后台网页（`web/kol`）
+
+Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`，由域名2 的 Nginx 作为静态文件放在 `https://域名2/kol/` 下（hash 路由，不需要回退规则）。必须和 `/api/v1/kol/` 同源，否则接口返回 `FORBIDDEN_ORIGIN`。
+
+- 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
+- 列表一次拉完所有分页：alpha 阶段单个 KOL 的文件夹、帖子和单个文件夹的视频都不多，这样轮询转码状态时整表刷新最简单。

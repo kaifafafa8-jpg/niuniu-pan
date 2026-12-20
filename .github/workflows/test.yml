@@ -26,3 +26,17 @@ jobs:
       - run: go test -count=1 ./...
         env:
           TEST_MYSQL_DSN: root:test@tcp(127.0.0.1:3306)/
+  kol-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/kol
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/kol/package-lock.json
+      - run: npm ci
+      - run: npm run build
