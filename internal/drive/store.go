@@ -165,24 +165,39 @@ func (s *Store) SavedPlayableVideo(ctx context.Context, userID, videoID uint64) 
 	return err == nil, err
 }
 
-// Playlist is the stored segment list of a playable video, nil when there is none.
+var errBrokenVideo = errors.New("playable video lacks playlist or enc_key")
+
+// Playlist is the stored segment list of a playable video, nil when no playable video has that id.
 func (s *Store) Playlist(ctx context.Context, videoID uint64) (*string, error) {
 	var p sql.NullString
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT playlist FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(&p)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !p.Valid {
-		return nil, nil
+	if found, err := s.playableColumn(ctx, "playlist", videoID, &p); !found || err != nil {
+		return nil, err
 	}
-	return &p.String, err
+	if !p.Valid {
+		return nil, errBrokenVideo
+	}
+	return &p.String, nil
 }
 
-// EncKey is the sealed content key of a playable video, nil when there is none.
+// EncKey is the sealed content key of a playable video, nil when no playable video has that id.
 func (s *Store) EncKey(ctx context.Context, videoID uint64) ([]byte, error) {
 	var k []byte
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT enc_key FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(&k)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	if found, err := s.playableColumn(ctx, "enc_key", videoID, &k); !found || err != nil {
+		return nil, err
 	}
-	return k, err
+	if k == nil {
+		return nil, errBrokenVideo
+	}
+	return k, nil
+}
+
+// playableColumn reads one column of a playable video. A status-3 row with that column NULL is a broken
+// transcode, so the callers turn it into an internal error (logged) rather than NOT_FOUND.
+func (s *Store) playableColumn(ctx context.Context, column string, videoID uint64, dest any) (bool, error) {
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT `+column+` FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(dest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }

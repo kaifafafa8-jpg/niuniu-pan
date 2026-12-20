@@ -87,6 +87,20 @@ type call struct {
 
 func (e *env) do(c call) (int, map[string]any) {
 	e.t.Helper()
+	w := e.raw(c)
+	var out map[string]any
+	if w.Code == http.StatusNoContent && w.Body.Len() == 0 {
+		return w.Code, nil
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		e.t.Fatalf("%s %s: non-JSON body %q", c.method, c.path, w.Body.String())
+	}
+	return w.Code, out
+}
+
+// raw is do without decoding, for tests that check headers.
+func (e *env) raw(c call) *httptest.ResponseRecorder {
+	e.t.Helper()
 	if c.host == "" {
 		c.host = driveHost
 	}
@@ -108,14 +122,7 @@ func (e *env) do(c call) (int, map[string]any) {
 	}
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
-	var out map[string]any
-	if w.Code == http.StatusNoContent && w.Body.Len() == 0 {
-		return w.Code, nil
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		e.t.Fatalf("%s %s: non-JSON body %q", c.method, c.path, w.Body.String())
-	}
-	return w.Code, out
+	return w
 }
 
 type account struct {

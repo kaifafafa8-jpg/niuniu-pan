@@ -44,10 +44,10 @@ func main() {
 		cdnHost:    strings.ToLower(os.Getenv("CDN_HOST")),
 		cdnKey:     os.Getenv("CDN_AUTH_KEY"),
 	}
-	for name, v := range map[string]string{"DRIVE_HOST": cfg.driveHost, "STATIC_HOST": cfg.staticHost,
-		"CDN_HOST": cfg.cdnHost, "CDN_AUTH_KEY": cfg.cdnKey} {
-		if v == "" {
-			log.Fatal(name + " is required")
+	for _, v := range [][2]string{{"DRIVE_HOST", cfg.driveHost}, {"STATIC_HOST", cfg.staticHost},
+		{"CDN_HOST", cfg.cdnHost}, {"CDN_AUTH_KEY", cfg.cdnKey}} {
+		if v[1] == "" {
+			log.Fatal(v[0] + " is required")
 		}
 	}
 	var err error
@@ -103,9 +103,9 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("GET "+driveHost+"/api/v1/saves", authed(drives.ListSaves))
 	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}", authed(drives.DeleteSave))
 	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.ListVideos))
-	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", authed(drives.Play))
+	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
-	mux.HandleFunc("GET "+driveHost+"/api/v1/hls/{name}", drives.HLS)
+	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
 	mux.HandleFunc("/", httpx.NotFound)
 	return httpx.Log(httpx.CanonicalPath(mux))
 }

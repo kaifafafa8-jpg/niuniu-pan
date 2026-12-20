@@ -44,6 +44,10 @@ func TestRewritePlaylistRejectsMalformed(t *testing.T) {
 		"#EXTM3U\n#EXT-X-ENDLIST\n",
 		"#EXTM3U\na.ts\n",
 		"#EXTM3U\n#EXTINF:x,\na.ts\n",
+		"#EXTM3U\n#EXTINF:NaN,\na.ts\n",
+		"#EXTM3U\n#EXTINF:-2,\na.ts\n",
+		"#EXTM3U\n#EXTINF:0,\na.ts\n",
+		"#EXTM3U\n#EXTINF:+Inf,\na.ts\n",
 	} {
 		if _, err := rewritePlaylist(bad, false, "K", seg); err == nil {
 			t.Errorf("rewritePlaylist(%q) succeeded", bad)

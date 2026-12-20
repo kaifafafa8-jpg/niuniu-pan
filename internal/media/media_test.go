@@ -36,7 +36,7 @@ func TestContentKeyRoundTrip(t *testing.T) {
 // Expected value computed independently: echo -n "/videos/7/3.ts-1797768000-0-0-secret" | md5sum.
 // This pins our reading of the Tencent type-A formula; whether the CDN agrees is spike T9.
 func TestSegmentURL(t *testing.T) {
-	got := SegmentURL("cdn.test", "secret", 7, 3, time.Unix(1797768000, 0))
+	got := SegmentURL("cdn.test", "secret", 7, 3, time.Unix(1797768000, 0).Add(6*time.Hour))
 	want := "https://cdn.test/videos/7/3.ts?sign=1797768000-0-0-634486729f1787cdd19fb322cff36789"
 	if got != want {
 		t.Fatalf("SegmentURL = %s, want %s", got, want)

@@ -4,6 +4,7 @@ package drive
 import (
 	"bufio"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -201,7 +202,6 @@ const (
 // Play issues the signed m3u8 URL. Ban was checked by the middleware. The video must be playable and in
 // a folder this user saved, so a member cannot walk sequential ids into folders they never saved.
 func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
 	videoID, ok := parseID(w, r, r.PathValue("video_id"))
 	if !ok {
 		return
@@ -236,7 +236,6 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 // dispatches on it. Any origin may call it (third-party players, rule 13): the URL signature is the only auth.
 func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Cache-Control", "no-store")
 	name := r.PathValue("name")
 	if s, ok := strings.CutSuffix(name, ".m3u8"); ok {
 		h.m3u8(w, r, s)
@@ -264,9 +263,8 @@ func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
 	// The key URL inherits the play window, so nothing a play URL leads to outlives it.
 	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, idStr, p.uid, p.sid, p.exp)}}
 	keyURL := "https://" + h.DriveHost + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
-	issuedAt := p.expAt.Add(-playTTL)
 	out, err := rewritePlaylist(*playlist, mode == modePreview, keyURL, func(n int) string {
-		return media.SegmentURL(h.CDNHost, h.CDNKey, p.videoID, n, issuedAt)
+		return media.SegmentURL(h.CDNHost, h.CDNKey, p.videoID, n, p.expAt)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -355,7 +353,10 @@ var errBadPlaylist = errors.New("stored playlist has a segment without #EXTINF")
 // derived from it) becomes segURL(n), and the list always ends with #EXT-X-ENDLIST. In preview it stops
 // right after the segment that brings the total duration to previewSec.
 //
-// It depends on ffmpeg's output shape (one #EXTINF before each segment URI), which spike T9 fixes.
+// Assumptions about ffmpeg's output, for spike T9 to confirm: one #EXTINF before each segment URI; the
+// stored URIs are ignored because the n-th segment is uploaded as videos/{id}/{n}.ts; no IV attribute is
+// needed (the contract derives the IV from the sequence number, so any stored IV= is dropped with its
+// #EXT-X-KEY line); MPEG-TS segments only, so no #EXT-X-MAP.
 func rewritePlaylist(stored string, preview bool, keyURL string, segURL func(n int) string) (string, error) {
 	var b strings.Builder
 	sc := bufio.NewScanner(strings.NewReader(stored))
@@ -369,7 +370,8 @@ func rewritePlaylist(stored string, preview bool, keyURL string, segURL func(n i
 			continue
 		case strings.HasPrefix(line, "#EXTINF:"):
 			d, err := strconv.ParseFloat(strings.SplitN(line[len("#EXTINF:"):], ",", 2)[0], 64)
-			if err != nil {
+			// NaN would never reach previewSec and leak the whole video into a preview.
+			if err != nil || !(d > 0) || math.IsInf(d, 0) {
 				return "", errBadPlaylist
 			}
 			if !keyWritten {

@@ -80,6 +80,14 @@ func CanonicalPath(next http.Handler) http.Handler {
 	})
 }
 
+// NoStore marks every response of next, error responses from earlier middleware included, uncacheable.
+func NoStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ClientIP trusts only the X-Real-IP set by Nginx, never client-supplied X-Forwarded-For.
 func ClientIP(r *http.Request) string { return r.Header.Get("X-Real-IP") }
 

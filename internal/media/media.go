@@ -22,17 +22,21 @@ func AvatarURL(staticHost string, kolID uint64, avatarKey *string) *string {
 	return &u
 }
 
-// SegmentURL is the CDN-signed address of HLS segment n of a paid video: videos/{id}/{n}.ts on domain3.
+// cdnAuthWindow is the validity configured in the CDN console for type-A auth (assumption, T9).
+const cdnAuthWindow = 6 * time.Hour
+
+// SegmentURL is the CDN-signed address of HLS segment n of a paid video: videos/{id}/{n}.ts on domain3,
+// valid until exp.
 //
-// UNVERIFIED until spike T9. It implements Tencent CDN type-A auth as documented
-// (sign=timestamp-rand-uid-md5("/path-timestamp-rand-uid-key")), where timestamp is when the URL was
-// issued and the CDN console's validity window decides expiry, so that window must be set to the play
-// URL lifetime (6h). rand and uid are fixed to "0": the key, not randomness, is what prevents forgery,
-// and fixed values keep one segment's URL identical within a play window. T9 must confirm the formula,
-// the timestamp/expiry semantics and "ignore query string when caching" before M3 integration acceptance.
-func SegmentURL(cdnHost, cdnKey string, videoID uint64, n int, issuedAt time.Time) string {
+// UNVERIFIED until spike T9; everything T9 may change is inside this function. It implements Tencent CDN
+// type-A auth as documented (sign=timestamp-rand-uid-md5("/path-timestamp-rand-uid-key")), where the
+// timestamp is the signing time and the console's validity window (cdnAuthWindow) decides expiry, so the
+// timestamp is exp - cdnAuthWindow. rand and uid are fixed to "0": the key, not randomness, prevents
+// forgery, and fixed values keep a segment's URL identical within a play window. T9 must confirm the
+// formula, the parameter name, the timestamp/expiry semantics and "ignore query string when caching".
+func SegmentURL(cdnHost, cdnKey string, videoID uint64, n int, exp time.Time) string {
 	path := "/videos/" + strconv.FormatUint(videoID, 10) + "/" + strconv.Itoa(n) + ".ts"
-	ts := strconv.FormatInt(issuedAt.Unix(), 10)
+	ts := strconv.FormatInt(exp.Add(-cdnAuthWindow).Unix(), 10)
 	sum := md5.Sum([]byte(path + "-" + ts + "-0-0-" + cdnKey))
 	return "https://" + cdnHost + path + "?sign=" + ts + "-0-0-" + hex.EncodeToString(sum[:])
 }
