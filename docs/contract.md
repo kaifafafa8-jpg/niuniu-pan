@@ -240,7 +240,7 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
 | id | BIGINT UNSIGNED | PK，自增 |  |
-| folder\_id | BIGINT UNSIGNED | NOT NULL，INDEX(folder\_id, position, id) | 索引里不能放 status：转码机经常改 status，改的时候要动索引，会和按文件夹加锁的事务（删除文件夹、调整顺序）以相反的顺序加锁，造成死锁 |
+| folder\_id | BIGINT UNSIGNED | NOT NULL，INDEX(folder\_id, position, id) | 索引里不能放 status：转码机经常改 status，改的时候要动这个索引，会和通过它加锁的删除文件夹以相反的顺序加锁，造成死锁 |
 | title | VARCHAR(128) | NOT NULL | 默认是上传时的文件名 |
 | status | TINYINT | NOT NULL，INDEX | 1 上传中，2 转码中，3 可播放，4 失败 |
 | size\_bytes | BIGINT UNSIGNED | NOT NULL | 原文件大小，上限 4GB |
@@ -355,7 +355,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 ### 并发规则
 
 1. 转码机所有的状态写入都用条件更新，例如 `UPDATE videos SET status=3 ... WHERE id=? AND status=2`。影响 0 行，说明记录已被删除或状态已变。这时转码机再读一次状态：记录已删除或已失败，才删掉自己上传的对象；处于其他状态（尤其是已完成）就一个都不删。读不到状态时也不删，交给每日清理。
-2. 删除文件夹、创建视频、发帖、调整视频顺序，这四类事务的第一步都是 `SELECT ... FROM folders WHERE id=? FOR UPDATE`。删除视频和改视频标题也先锁它所在的文件夹。保存操作用 `FOR SHARE`。
+2. 删除文件夹、创建视频、发帖、调整视频顺序，这四类事务的第一步都是 `SELECT ... FROM folders WHERE id=? FOR UPDATE`。删除视频和改视频标题也先锁它所在的文件夹。保存操作用 `FOR SHARE`。文件夹锁住后，里面有哪些视频就不会变，所以调整顺序不加锁读出视频，再按主键更新 position。如果通过文件夹索引给视频加锁，会按 position 的顺序锁行，还会锁到和下一个文件夹之间的间隙，和按 id 加锁的写入（转码机、每日过期）以及相邻文件夹的调整顺序死锁。
 3. `admin user extend` 用一条 UPDATE 完成：`member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL N DAY`，两个 `?` 都是程序注入时钟的当前时间（UTC，截到秒）。用程序时钟而不是 `UTC_TIMESTAMP()`，是为了和 `/me` 判定会员用同一个时钟，并且测试可控。
 
 ### 转码机安全
