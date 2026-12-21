@@ -181,10 +181,20 @@ func TestRule_DailyCleanupCovers(t *testing.T) {
 	we.public.Seed(media.CoverObject(vid, "replaced"), []byte("x"), old)
 	we.public.Seed(media.CoverObject(997_000_001, "gone"), []byte("x"), old)
 	we.public.Seed(media.CoverObject(997_000_002, "young"), []byte("x"), we.now.Add(-time.Hour))
+	we.public.Seed("covers/not-a-video/x.webp", []byte("x"), old) // not ours to judge: left alone
 	we.w.Cleanup(context.Background())
-	want := []string{media.CoverObject(vid, "current"), media.CoverObject(997_000_002, "young")}
+	want := []string{media.CoverObject(vid, "current"), media.CoverObject(997_000_002, "young"), "covers/not-a-video/x.webp"}
 	if keys := we.public.Keys("covers/"); fmt.Sprint(sortedCopy(keys)) != fmt.Sprint(sortedCopy(want)) {
 		t.Fatalf("covers after sweep: %v, want %v", keys, want)
+	}
+
+	// Covers count towards the cap: above 1000 orphans nothing is deleted at all.
+	for i := range 1001 {
+		we.public.Seed(media.CoverObject(997_000_003, fmt.Sprint("k", i)), []byte("x"), old)
+	}
+	we.w.Cleanup(context.Background())
+	if got := len(we.public.Keys(media.CoverPrefix(997_000_003))); got != 1001 {
+		t.Fatalf("sweep over the cap deleted %d covers", 1001-got)
 	}
 }
 
@@ -244,6 +254,19 @@ func TestAC39_KolOrderShowsForSavers(t *testing.T) {
 	}
 	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1}, ","); got != want {
 		t.Fatalf("back office order %s, want %s", got, want)
+	}
+	// Another folder's order is its own: reordering this one leaves it as it was.
+	other := e.kolFolder(k, "other")
+	x, _ := e.kolVideo(k, other, 1)
+	y, _ := e.kolVideo(k, other, 1)
+	if st, out := e.setOrder(k, other, y, x); st != http.StatusNoContent {
+		t.Fatalf("set other order = %d %v", st, out)
+	}
+	if st, out := e.setOrder(k, f, b, legacy2, a, legacy1); st != http.StatusNoContent {
+		t.Fatalf("set order again = %d %v", st, out)
+	}
+	if got, want := ids(e.list(k.token, "/api/v1/kol/folders/"+other+"/videos"), "id"), y+","+x; got != want {
+		t.Fatalf("other folder's order %s after this one was reordered, want %s", got, want)
 	}
 	// Savers see playable videos only, in the same order.
 	e.exec(`UPDATE videos SET status = 3 WHERE id = ?`, b)
