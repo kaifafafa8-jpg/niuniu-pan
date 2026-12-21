@@ -107,13 +107,16 @@ func TestCheckStatus(t *testing.T) {
 	}
 }
 
-// Media tools never see the transcoder's environment, which holds its secrets: only vips's switch that
-// blocks its untrusted loaders.
+// Media tools never see the transcoder's environment, which holds its secrets.
 func TestSandboxEmptyEnvironment(t *testing.T) {
 	os.Setenv("NIUNIU_SECRET_FOR_TEST", "leak")
 	defer os.Unsetenv("NIUNIU_SECRET_FOR_TEST")
 	out, err := sandbox{}.run(context.Background(), time.Minute, "/usr/bin/env")
-	if err != nil || strings.TrimSpace(string(out)) != "VIPS_BLOCK_UNTRUSTED=1" {
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("env in sandbox = %q %v", out, err)
+	}
+	out, err = sandbox{}.run(context.Background(), time.Minute, "/usr/bin/env")
+	if err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("env in sandbox = %q %v", out, err)
 	}
 	start := time.Now()

@@ -65,9 +65,7 @@ func (s sandbox) run(ctx context.Context, timeout time.Duration, name string, ar
 	defer stderr.Close()
 	bin, argv := s.as(name, args...)
 	cmd := exec.Command(bin, argv...)
-	// nil would inherit the worker's environment, secrets included. VIPS_BLOCK_UNTRUSTED keeps vips off
-	// the loaders it marks untrusted (ImageMagick, pdf, svg...), whatever a file claims to be.
-	cmd.Env = []string{"VIPS_BLOCK_UNTRUSTED=1"}
+	cmd.Env = []string{} // nil would inherit the worker's environment, secrets included
 	cmd.Dir = "/"
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

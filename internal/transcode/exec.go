@@ -175,13 +175,15 @@ func validatePlaylist(pl string) (int, uint32, error) {
 // imageLoaders are vips's loaders for the whitelisted jpg, png, webp and heic.
 var imageLoaders = map[string]bool{"jpegload": true, "pngload": true, "webpload": true, "heifload": true}
 
-// heicBrands are the ftyp major brands of HEIF files holding HEVC images: "heic" (iPhone photos) and its
-// variants, and the generic HEIF brands "mif1" and "msf1" that some encoders write instead.
-var heicBrands = map[string]bool{"heic": true, "heix": true, "hevc": true, "hevx": true, "mif1": true, "msf1": true}
+// heicBrands are the ftyp major brands of still HEIF images: "heic" and "heix" (iPhone and most phones) and
+// the generic "mif1" some encoders write instead. The brand is the file's own claim: a file that lies
+// about it still reaches only heifload, which also decodes AVIF. That is accepted: same loader, and the
+// output is a webp either way.
+var heicBrands = map[string]bool{"heic": true, "heix": true, "mif1": true}
 
-// imageMagic reports whether head, a file's first 12 bytes, starts like a jpg, png, webp or heic. It is
-// checked before any tool runs, so vips's other loaders (tiff, pdf, svg, ImageMagick...) never parse an
-// upload.
+// imageMagic reports whether head, a file's first 12 bytes, starts like a jpg, png, webp or heic. This is
+// the format gate: it runs before any tool, so vips's other loaders (tiff, pdf, svg, ImageMagick...)
+// never parse an upload.
 func imageMagic(head []byte) bool {
 	if len(head) < 12 {
 		return false
@@ -204,8 +206,11 @@ func (s sandbox) imageWebp(ctx context.Context, in, out string, side int) error 
 		return err
 	}
 	head := make([]byte, 12)
-	n, _ := io.ReadFull(f, head)
+	n, err := io.ReadFull(f, head)
 	f.Close()
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return err // the disk, not the file: retried
+	}
 	if !imageMagic(head[:n]) {
 		return errMediaType
 	}
@@ -222,7 +227,7 @@ func (s sandbox) imageWebp(ctx context.Context, in, out string, side int) error 
 		}
 		fields[i] = strings.TrimSpace(string(v))
 	}
-	if !imageLoaders[fields[0]] {
+	if !imageLoaders[fields[0]] { // second layer, should vips ever pick another loader for these magics
 		return errMediaType
 	}
 	w, err1 := strconv.Atoi(fields[1])
