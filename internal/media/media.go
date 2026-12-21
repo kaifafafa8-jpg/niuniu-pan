@@ -40,7 +40,9 @@ func CoverURL(staticHost string, videoID uint64, coverKey *string) *string {
 func CoverPrefix(videoID uint64) string { return "covers/" + strconv.FormatUint(videoID, 10) + "/" }
 
 // CoverObject is the public-bucket key of a video cover.
-func CoverObject(videoID uint64, coverKey string) string { return CoverPrefix(videoID) + coverKey + ".webp" }
+func CoverObject(videoID uint64, coverKey string) string {
+	return CoverPrefix(videoID) + coverKey + ".webp"
+}
 
 // Post media types (posts.media_type).
 const (
