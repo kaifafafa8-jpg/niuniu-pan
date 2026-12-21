@@ -231,3 +231,26 @@ func imageSize(t *testing.T, img []byte) (int, int) {
 	}
 	return dim("width"), dim("height")
 }
+
+// A chunk sent to an upload while a new upload of the same target replaces it either lands before the
+// replacement (204) or is refused with the contract's NOT_FOUND; it never gets a bare 500, nor anything
+// naming the transcoder's local files.
+func TestRule_ReplacedUploadRaceIsNotFound(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	for i := range 300 {
+		old := we.create(tokens[0], len(png)).Header().Get("Location")
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); we.create(tokens[0], len(png)) }()
+		time.Sleep(time.Duration(i%40) * 25 * time.Microsecond)
+		w := we.patch(old, 0, png[:10])
+		wg.Wait()
+		body := w.Body.String()
+		if strings.Contains(body, we.w.Dir) || w.Code != http.StatusNoContent && !(w.Code == http.StatusNotFound && strings.Contains(body, `"code":"NOT_FOUND"`)) {
+			t.Fatalf("round %d: chunk to a replaced upload = %d %q", i, w.Code, body)
+		}
+	}
+}

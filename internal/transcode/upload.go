@@ -88,11 +88,11 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 				writeTusError(rw, r, origin, errNoCreationWithUpload)
 				return
 			}
-			tus.ServeHTTP(rw, r)
+			tus.ServeHTTP(&tusWriter{ResponseWriter: rw}, r)
 			return
 		}
 		if r.Method == http.MethodOptions {
-			tus.ServeHTTP(rw, r)
+			tus.ServeHTTP(&tusWriter{ResponseWriter: rw}, r)
 			return
 		}
 		// Every other request names an upload. Its stored token is checked before tusd sees it; the id is
@@ -120,8 +120,57 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 			writeTusError(rw, r, origin, err)
 			return
 		}
-		tus.ServeHTTP(rw, r)
+		key := slotKey(c)
+		tus.ServeHTTP(&tusWriter{ResponseWriter: rw, head: r.Method == http.MethodHead,
+			replaced: func() bool { return !w.isCurrent(key, id) }}, r)
 	})), nil
+}
+
+// tusWriter turns the errors tusd answers by itself, a 404 or a 500 in its own plain-text form, into the
+// contract's; errors from the checks and hooks here are already the contract's JSON and pass through.
+// tusd's 500 body is the raw error text, which names the transcoder's local files, so it only goes to
+// the log. A request admitted for an upload that a new upload of the same slot replaced meanwhile finds
+// the files deleted halfway and gets either one from tusd: for it the answer is NOT_FOUND (tus rules),
+// decided by whether the upload is still its slot's current one when tusd answers.
+type tusWriter struct {
+	http.ResponseWriter
+	head     bool
+	replaced func() bool // nil when the request names no upload (creation, OPTIONS)
+	rewrote  bool
+	internal bool
+}
+
+// Unwrap lets http.ResponseController reach the connection (tusd sets read deadlines through it).
+func (t *tusWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+func (t *tusWriter) WriteHeader(code int) {
+	h := t.Header()
+	if code != http.StatusNotFound && code != http.StatusInternalServerError ||
+		strings.HasPrefix(h.Get("Content-Type"), "application/json") {
+		t.ResponseWriter.WriteHeader(code)
+		return
+	}
+	te := errNotFound
+	if code == http.StatusInternalServerError && (t.replaced == nil || !t.replaced()) {
+		te, t.internal = errInternal, true
+	}
+	t.rewrote = true
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Del("Content-Length") // tusd's, for its own body
+	t.ResponseWriter.WriteHeader(te.HTTPResponse.StatusCode)
+	if !t.head {
+		t.ResponseWriter.Write([]byte(te.HTTPResponse.Body))
+	}
+}
+
+func (t *tusWriter) Write(b []byte) (int, error) {
+	if !t.rewrote {
+		return t.ResponseWriter.Write(b)
+	}
+	if t.internal {
+		slog.Error("tus", "err", strings.TrimSpace(string(b)))
+	}
+	return len(b), nil
 }
 
 // uploadID is the shape of the ids tusd's filestore generates (16 random bytes in hex).
