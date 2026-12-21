@@ -1,6 +1,8 @@
 // Preview only, never in the production build: an in-memory stand-in for the KOL API and the tus entry,
-// so the real app runs from one HTML file (node preview/build.mjs <out.html>). It answers like the
-// contract says the server does, including the v1.5 cover rules and the video order.
+// so the real app runs from one HTML file (node preview/build.mjs <out.html>). It models the rules a demo
+// can show: the v1.5 cover rules (formats, thin images, 960x540 crop), the video order (stale order 409,
+// new videos last), paging, upload size limits and the main validation. It is not a test double: other
+// checks are simplified, and its records carry a few bookkeeping fields the real API does not send.
 (function () {
   const now = Date.now()
   const iso = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')
@@ -99,15 +101,23 @@
     if ((x = path.match(/^\/folders\/(\d+)$/))) {
       const f = db.folders.find(f => f.id === x[1])
       if (!f) return err(404, 'NOT_FOUND')
-      if (m === 'PATCH') { f.name = trim(body.name); db.posts.forEach(p => p.folder.id === f.id && (p.folder.name = f.name)); return json(200, { id: f.id, name: f.name }) }
+      if (m === 'PATCH') {
+        if (!trim(body.name)) return err(400, 'INVALID_ARGUMENT', 'name')
+        f.name = trim(body.name)
+        db.posts.forEach(p => p.folder.id === f.id && (p.folder.name = f.name))
+        return json(200, { id: f.id, name: f.name })
+      }
       if (f.post_id) return err(409, 'FOLDER_HAS_POST')
       db.folders = db.folders.filter(g => g !== f)
+      delete db.videos[f.id]
       return json(204)
     }
     if ((x = path.match(/^\/folders\/(\d+)\/videos$/))) {
       const list = db.videos[x[1]]
       if (!list) return err(404, 'NOT_FOUND')
       if (m === 'GET') return json(200, page(ordered(x[1]), query))
+      if (!trim(body.title)) return err(400, 'INVALID_ARGUMENT', 'title')
+      if (!(body.size_bytes > 0 && body.size_bytes <= 4 * 1024 ** 3)) return err(400, 'INVALID_ARGUMENT', 'size_bytes')
       const position = Math.max(0, ...list.map(v => v.position)) + 1 // new videos go last
       const v = { id: String(++id), position, title: trim(body.title), duration_sec: null, status: 1, size_bytes: body.size_bytes, cover_url: null, created_at: iso(Date.now()) }
       list.push(v)
@@ -131,7 +141,11 @@
     if ((x = path.match(/^\/videos\/(\d+)$/))) {
       const found = findVideo(x[1])
       if (!found) return err(404, 'NOT_FOUND')
-      if (m === 'PATCH') { found.v.title = trim(body.title); return json(200, found.v) }
+      if (m === 'PATCH') {
+        if (!trim(body.title)) return err(400, 'INVALID_ARGUMENT', 'title')
+        found.v.title = trim(body.title)
+        return json(200, found.v)
+      }
       found.list.splice(found.i, 1)
       return json(204)
     }
@@ -179,6 +193,8 @@
     try {
       img = await createImageBitmap(blob, { imageOrientation: 'from-image' })
     } catch {
+      // The worker decodes heic; a browser other than Safari cannot, so the demo shows a stand-in.
+      if (s.slice(4, 8) === 'ftyp') return { url: svg(16, 9, '#5b5a55', '#a8a59a') }
       return { status: 422 }
     }
     const { width: w, height: h } = img
@@ -224,7 +240,13 @@
   window.XMLHttpRequest = function () {
     const x = { status: 0, responseText: '', headers: {}, resp: {}, upload: {} }
     let method, url
-    x.open = (m, u) => { method = m; url = u; if (!u.startsWith('https://upload.mock/')) x.real = new RealXHR() }
+    x.open = (m, u, ...rest) => {
+      method = m
+      url = u
+      if (u.startsWith('https://upload.mock/')) return
+      x.real = new RealXHR()
+      x.real.open(m, u, ...rest)
+    }
     x.setRequestHeader = (k, v) => (x.headers[k.toLowerCase()] = v)
     x.getResponseHeader = k => x.resp[k.toLowerCase()] ?? null
     x.getAllResponseHeaders = () => Object.entries(x.resp).map(([k, v]) => `${k}: ${v}`).join('\r\n')
@@ -234,7 +256,8 @@
         if (x.aborted) return
         x.status = status
         x.resp = resp
-        x.responseText = status >= 400 ? JSON.stringify({ error: { code: 'MEDIA_INVALID', message: 'MEDIA_INVALID' } }) : ''
+        const code = { 403: 'SIGNATURE_INVALID', 404: 'NOT_FOUND' }[status] ?? 'MEDIA_INVALID'
+        x.responseText = status >= 400 ? JSON.stringify({ error: { code, message: code } }) : ''
         x.onload && x.onload()
       }, 120)
       if (method === 'POST') {
