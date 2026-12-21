@@ -68,8 +68,8 @@ button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row > input[type=text] { flex: 1; min-width: 200px; }
 .choice { display: inline-flex; gap: 6px; align-items: center; margin: 0 16px 0 0; color: var(--ink); font-size: 14px; }
-.err { color: var(--danger); }
 .muted { color: var(--muted); font-size: 13px; }
+.err { color: var(--danger); } /* after .muted: a small note that is an error stays red */
 .back { display: inline-block; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
 
 table { width: 100%; border-collapse: collapse; margin-top: 20px; font-variant-numeric: tabular-nums; }
