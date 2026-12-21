@@ -395,7 +395,8 @@ func (e *env) waitNoObjects(prefix string) {
 	e.t.Fatalf("objects under %s were not deleted: %v", prefix, e.videos.Keys(prefix))
 }
 
-// Concurrency rule 2: creating a video, posting and deleting a folder each lock the folder row first. Each
+// Concurrency rule 2: creating a video, posting, deleting a folder and setting the video order each lock
+// the folder row first. Each
 // case holds that lock in a transaction of its own, as the competing operation would: the request must
 // wait for it, then see the folder as that transaction left it.
 func TestRule_FolderLockedFirst(t *testing.T) {
@@ -497,5 +498,28 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 	expectErr(t, st, out, http.StatusConflict, "FOLDER_HAS_POST")
 	if n := count(`SELECT COUNT(*) FROM folders WHERE id = ?`, f); n != 1 {
 		t.Fatal("folder deleted under its post")
+	}
+
+	// The video order waits for a save's FOR SHARE too, and checks the folder's videos only once it holds
+	// the lock: a video created meanwhile makes the order stale.
+	setOrder := func(f string, ids ...string) call {
+		return call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token,
+			body: map[string]any{"video_ids": ids}}
+	}
+	f = e.kolFolder(k, "order")
+	v1, _ := e.kolVideo(k, f, 1)
+	v2, _ := e.kolVideo(k, f, 1)
+	if st, out := race(f, "FOR SHARE", setOrder(f, v2, v1), nil); st != http.StatusNoContent {
+		t.Fatalf("video order against a save's lock = %d %v, want 204", st, out)
+	}
+	st, out = race(f, "FOR UPDATE", setOrder(f, v1, v2), func(tx *sql.Tx) {
+		if _, err := tx.Exec(`INSERT INTO videos (folder_id, position, title, status, size_bytes, created_at)
+			VALUES (?, 3, 't', 1, 1, ?)`, f, e.now); err != nil {
+			t.Fatal(err)
+		}
+	})
+	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+	if n := count(`SELECT COUNT(*) FROM videos WHERE folder_id = ? AND position = 1 AND id = `+v2, f); n != 1 {
+		t.Fatal("a stale order was stored")
 	}
 }
