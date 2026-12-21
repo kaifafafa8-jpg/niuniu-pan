@@ -3,22 +3,24 @@ import { onUnmounted, ref, type Ref } from 'vue'
 // dragSort lets the KOL drag rows of list (each row carries data-id) by a handle: pointer events, so
 // mouse, touch and pen behave alike. items is reordered live while dragging; drop runs once the item is
 // released somewhere new. The window scrolls when the pointer nears its top or bottom edge, so an item
-// can travel the whole of a long folder.
+// can travel the whole of a long folder. Only the pointer that grabbed the item moves it (a second finger
+// is ignored); if the browser cancels that pointer, the order goes back to where the drag began.
 //
 // No drag library: Vue renders the list, and a library that moves the DOM itself fights Vue's patching.
 // The move and up listeners sit on window, not on the handle, because Vue moves the dragged row's element
 // when it re-renders the list, and a moved element may lose pointer capture.
 export function dragSort<T extends { id: string }>(items: Ref<T[]>, list: Ref<HTMLElement | null>, drop: () => void) {
   const dragging = ref<string | null>(null)
+  let pointer = -1
   let y = 0
   let frame = 0
-  let before = ''
-  const ids = () => items.value.map(v => v.id).join()
+  let before: T[] = []
 
   // place puts the dragged item after every other row whose middle is above the pointer. Positions are
   // read from the DOM; if Vue has not re-rendered the last move yet, the next event corrects it.
   function place() {
-    const rows = [...(list.value?.children ?? [])] as HTMLElement[]
+    if (!list.value) return // the list is gone (the page is leaving); its rows say nothing
+    const rows = [...list.value.children] as HTMLElement[]
     const to = rows.filter(r => {
       if (r.dataset.id === dragging.value) return false
       const b = r.getBoundingClientRect()
@@ -43,6 +45,7 @@ export function dragSort<T extends { id: string }>(items: Ref<T[]>, list: Ref<HT
   }
 
   function move(ev: PointerEvent) {
+    if (ev.pointerId !== pointer) return
     y = ev.clientY
     place()
   }
@@ -51,24 +54,32 @@ export function dragSort<T extends { id: string }>(items: Ref<T[]>, list: Ref<HT
     cancelAnimationFrame(frame)
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
-    window.removeEventListener('pointercancel', up)
+    window.removeEventListener('pointercancel', cancel)
     dragging.value = null
   }
 
-  function up() {
+  function up(ev: PointerEvent) {
+    if (ev.pointerId !== pointer) return
     stop()
-    if (ids() !== before) drop()
+    if (items.value.map(v => v.id).join() !== before.map(v => v.id).join()) drop()
+  }
+
+  function cancel(ev: PointerEvent) {
+    if (ev.pointerId !== pointer) return
+    stop()
+    items.value = before
   }
 
   function grab(ev: PointerEvent, id: string) {
     if (dragging.value !== null || ev.button !== 0) return
     ev.preventDefault() // no text selection while dragging
     dragging.value = id
-    before = ids()
+    pointer = ev.pointerId
+    before = items.value
     y = ev.clientY
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
-    window.addEventListener('pointercancel', up)
+    window.addEventListener('pointercancel', cancel)
     frame = requestAnimationFrame(scroll)
   }
 

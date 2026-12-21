@@ -152,7 +152,7 @@ function stopSorting() {
     <h2>{{ folderName }}</h2>
     <template v-if="sorting">
       <div class="row">
-        <button class="primary" :disabled="saving" @click="stopSorting">完成</button>
+        <button class="primary" :disabled="saving || dragging !== null" @click="stopSorting">完成</button>
         <span class="muted">{{ saving ? '保存中…' : '按住左侧把手拖动，松手即保存。用户看到的默认顺序就是这个顺序。' }}</span>
       </div>
       <p v-if="error" class="err">{{ error }}</p>
