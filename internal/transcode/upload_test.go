@@ -42,7 +42,7 @@ func TestTusWriterRewritesTusdErrors(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			logs.Reset()
 			rec := httptest.NewRecorder()
-			tw := &tusWriter{ResponseWriter: rec, head: c.head, replaced: c.replaced}
+			tw := &tusWriter{ResponseWriter: rec, head: c.head, upload: "0123", replaced: c.replaced}
 			// As tusd's HTTPResponse.writeTo, minus the body it leaves out for HEAD.
 			for k, v := range c.resp.Header {
 				tw.Header().Set(k, v)
@@ -55,7 +55,7 @@ func TestTusWriterRewritesTusdErrors(t *testing.T) {
 			if rec.Code != c.status || rec.Body.String() != c.body {
 				t.Fatalf("= %d %q, want %d %q", rec.Code, rec.Body, c.status, c.body)
 			}
-			if got := logs.String(); c.logged == "" && got != "" || c.logged != "" && !strings.Contains(got, "level=ERROR msg=tus") ||
+			if got := logs.String(); c.logged == "" && got != "" || c.logged != "" && !strings.Contains(got, "level=ERROR msg=tus upload=0123 ") ||
 				!strings.Contains(got, c.logged) {
 				t.Fatalf("logged %q, want a line with %q", got, c.logged)
 			}
