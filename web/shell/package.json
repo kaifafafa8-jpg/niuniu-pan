@@ -1,0 +1,20 @@
+{
+  "name": "niuniu-shell",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "hls.js": "1.7.5",
+    "vue": "3.5.48",
+    "vue-router": "5.7.6"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.2",
+    "typescript": "6.0.3",
+    "vite": "8.4.4",
+    "vue-tsc": "3.4.4"
+  }
+}
