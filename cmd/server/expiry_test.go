@@ -15,16 +15,23 @@ import (
 	"time"
 )
 
+// captureLog sends slog's output to the returned buffer until the test ends; read it once the goroutines
+// that log are done (slog's handler serialises its own writes).
+func captureLog(t *testing.T) *bytes.Buffer {
+	var logs bytes.Buffer
+	// SetDefault also points the log package at the new handler, and setting prev back does not undo that.
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
+	return &logs
+}
+
 // TestRule_DailyExpiryNoDeadlock: the daily cleanup fails stale uploads while the transcoder updates the
 // statuses of fresh uploads in the same folders and the KOL deletes folders. A deadlock fails one side:
 // a status update or a delete here, or the expiry, which only logs it.
 func TestRule_DailyExpiryNoDeadlock(t *testing.T) {
 	we := newWorkerEnv(t)
-	var logs bytes.Buffer // slog's handler serialises its writes
-	// SetDefault also points the log package at the new handler, and setting prev back does not undo that.
-	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) }()
+	logs := captureLog(t)
 	k := we.newKol()
 	old := we.now.Add(-48 * time.Hour)
 	var failed atomic.Int64

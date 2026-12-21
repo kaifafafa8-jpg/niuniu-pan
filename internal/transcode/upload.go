@@ -121,7 +121,7 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 			return
 		}
 		key := slotKey(c)
-		tus.ServeHTTP(&tusWriter{ResponseWriter: rw, head: r.Method == http.MethodHead,
+		tus.ServeHTTP(&tusWriter{ResponseWriter: rw, head: r.Method == http.MethodHead, upload: id,
 			replaced: func() bool { return !w.isCurrent(key, id) }}, r)
 	})), nil
 }
@@ -139,7 +139,8 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 type tusWriter struct {
 	http.ResponseWriter
 	head     bool
-	replaced func() bool // nil when the request names no upload (creation, OPTIONS)
+	upload   string      // the upload the request names, for the log; "" for a creation or OPTIONS
+	replaced func() bool // nil when the request names no upload
 	rewrote  bool
 	internal bool
 }
@@ -160,7 +161,7 @@ func (t *tusWriter) WriteHeader(code int) {
 	}
 	t.rewrote = true
 	if t.internal && t.head {
-		slog.Error("tus", "err", "HEAD answered 500, tusd leaves the body out") // Write never comes
+		slog.Error("tus", "upload", t.upload, "err", "HEAD answered 500, tusd leaves the body out") // Write never comes
 	}
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Del("Content-Length") // tusd's, for its own body
@@ -175,7 +176,7 @@ func (t *tusWriter) Write(b []byte) (int, error) {
 		return t.ResponseWriter.Write(b)
 	}
 	if t.internal {
-		slog.Error("tus", "err", strings.TrimSpace(string(b)))
+		slog.Error("tus", "upload", t.upload, "err", strings.TrimSpace(string(b)))
 	}
 	return len(b), nil
 }

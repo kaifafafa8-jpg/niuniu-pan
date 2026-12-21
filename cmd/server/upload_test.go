@@ -268,14 +268,23 @@ func TestRule_TusFileErrorIsInternal(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
 	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	logs := captureLog(t)
 	expectHidden := func(what string, w *httptest.ResponseRecorder) {
 		t.Helper()
 		if strings.Contains(w.Body.String(), we.w.Dir) {
 			t.Fatalf("%s: answer names the local files: %s", what, w.Body)
 		}
 		expectTusErr(t, w, http.StatusInternalServerError, "INTERNAL")
+		if line := lastLine(logs, "level=ERROR msg=tus "); !strings.Contains(line, we.w.Dir) {
+			t.Fatalf("%s: logged %q, want the error text", what, line)
+		}
+		logs.Reset()
 	}
-	loc := we.create(tokens[0], 1<<20).Header().Get("Location")
+	c := we.create(tokens[0], 1<<20)
+	if c.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", c.Code, c.Body)
+	}
+	loc := c.Header().Get("Location")
 	data := filepath.Join(we.w.Dir, "tus", filepath.Base(mustPath(t, loc)))
 	if err := os.Remove(data); err != nil {
 		t.Fatal(err)
@@ -310,7 +319,11 @@ func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
 	srv := httptest.NewServer(we.h)
 	defer srv.Close()
-	path := mustPath(t, we.create(tokens[0], len(png)).Header().Get("Location"))
+	c := we.create(tokens[0], len(png))
+	if c.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", c.Code, c.Body)
+	}
+	path := mustPath(t, c.Header().Get("Location"))
 	send := func(method string, body io.Reader, hdr map[string]string) (*http.Response, error) {
 		r, err := http.NewRequest(method, srv.URL+path, body)
 		if err != nil {
@@ -360,4 +373,15 @@ func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 	}
 	pw.Close()
 	<-patched
+}
+
+// lastLine is the last line of logs that contains substr ("" if none).
+func lastLine(logs *bytes.Buffer, substr string) string {
+	lines := strings.Split(logs.String(), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.Contains(lines[i], substr) {
+			return lines[i]
+		}
+	}
+	return ""
 }

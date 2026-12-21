@@ -114,7 +114,10 @@ func (we *workerEnv) expectLocalEmpty(dirs ...string) {
 
 func (we *workerEnv) tus(method, path string, hdr map[string]string, body []byte) *httptest.ResponseRecorder {
 	we.t.Helper()
-	r := httptest.NewRequest(method, "http://upload."+driveHost+path, bytes.NewReader(body))
+	// Cancelled once answered, as net/http does: tusd keeps two goroutines per request until then.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, method, "http://upload."+driveHost+path, bytes.NewReader(body))
 	r.Header.Set("Tus-Resumable", "1.0.0")
 	for k, v := range hdr {
 		r.Header.Set(k, v)
