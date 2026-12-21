@@ -1,8 +1,9 @@
 -- v1.5: the KOL's order of a folder's videos and their covers. Existing videos keep position 0, so they
--- sort by id as before; new ones go after them. status sits before position in the index so the user's
--- list (status 3 only) and video_count read the index directly.
+-- sort by id as before; new ones go after them. status stays out of the index: the transcoder changes it
+-- often, and an index holding it would make every status update lock index entries that the folder-wide
+-- locking reads (delete folder, set video order) take in the other order, which deadlocks.
 ALTER TABLE videos
   ADD COLUMN position  INT UNSIGNED NOT NULL DEFAULT 0,
   ADD COLUMN cover_key VARCHAR(32)  NULL,
   DROP INDEX idx_folder_id,
-  ADD INDEX idx_folder_order (folder_id, status, position, id);
+  ADD INDEX idx_folder_order (folder_id, position, id);

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -348,5 +350,57 @@ func TestRule_SavedFolderVideoCount(t *testing.T) {
 	e.addVideo(f, "v", 3)
 	if n, listed := count(f), len(e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=100")); n != 3.0 || listed != 3 {
 		t.Fatalf("video_count = %v, listed %d, want 3 and 3", n, listed)
+	}
+}
+
+// TestRule_VideoOrderNoDeadlockWithTranscoder: the transcoder's conditional status updates, which lock a
+// video row by id, run alongside a KOL reordering the folder, which locks all its rows through the
+// folder index. With status in that index the two took locks in opposite orders and deadlocked on most
+// reorders; the status update lost and its video went back to the queue.
+func TestRule_VideoOrderNoDeadlockWithTranscoder(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	f := e.kolFolder(k, "f")
+	var ids []string
+	for range 30 {
+		v, _ := e.kolVideo(k, f, 1)
+		ids = append(ids, v)
+	}
+	var failed atomic.Int64
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				id := ids[i*7%len(ids)]
+				for _, st := range [][2]int{{1, 2}, {2, 1}} {
+					if _, err := testDB.Exec(`UPDATE videos SET status = ? WHERE id = ? AND status = ?`, st[1], id, st[0]); err != nil {
+						failed.Add(1)
+					}
+				}
+			}
+		}()
+	}
+	for i := range 100 {
+		r := i % len(ids)
+		order := append(append([]string{}, ids[r:]...), ids[:r]...)
+		if w := e.raw(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token,
+			body: map[string]any{"video_ids": order}}); w.Code != http.StatusNoContent {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("reorder %d = %d %s", i, w.Code, w.Body)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if n := failed.Load(); n != 0 {
+		t.Fatalf("%d status updates failed (deadlock) while the folder was reordered", n)
 	}
 }

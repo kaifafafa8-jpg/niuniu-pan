@@ -98,9 +98,8 @@ type savedRow struct {
 }
 
 // Saves lists newest first by (created_at, folder_id). The name is joined live, so a KOL rename shows
-// at once (rule 6). video_count counts playable videos live in the same statement, from the index
-// (folder_id, status, ...): no counter column (data rule 1), no query per folder. after is nil on the
-// first page.
+// at once (rule 6). video_count counts playable videos live in the same statement, through the folder's
+// index: no counter column (data rule 1), no query per folder. after is nil on the first page.
 func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit int) ([]savedRow, error) {
 	q := `SELECT s.folder_id, f.name, k.id, k.name, k.avatar_key, s.created_at,
 			(SELECT COUNT(*) FROM videos v WHERE v.folder_id = s.folder_id AND v.status = ?)
