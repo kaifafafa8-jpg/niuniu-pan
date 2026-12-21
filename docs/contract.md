@@ -633,7 +633,7 @@ docs/contract.md    本契约的定稿副本，和代码一起提交
 | API 服务 | `MYSQL_DSN`, `DRIVE_HOST`, `DISCOVER_HOST`, `STATIC_HOST`, `CDN_HOST`, `CDN_AUTH_KEY`, `SIGN_MASTER_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY` |
 | 转码机 | `MYSQL_DSN`, `DRIVE_HOST`, `UPLOAD_SIGN_KEY`, `POST_DIR_SIGN_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY`, `ORPHAN_DELETE` |
 
-API 服务只用 COS 凭证删除已删视频的分片和已删帖子的媒体。转码机只拿 `upload` 和 `post-dir` 两把子密钥，由运维在 API 服务器上派生后填入。
+API 服务只用 COS 凭证删除已删视频的分片和封面、已删帖子的媒体。转码机只拿 `upload` 和 `post-dir` 两把子密钥，由运维在 API 服务器上派生后填入。
 
 ### 命名
 
