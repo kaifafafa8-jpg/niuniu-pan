@@ -232,6 +232,8 @@ func TestAC19_KolSeesOnlyOwnResources(t *testing.T) {
 		{"POST", "/folders/" + f + "/videos", map[string]any{"title": "x", "size_bytes": 1}},
 		{"PATCH", "/videos/" + v, map[string]string{"title": "x"}},
 		{"DELETE", "/videos/" + v, nil},
+		{"POST", "/videos/" + v + "/cover-upload", nil},
+		{"PUT", "/folders/" + f + "/video-order", map[string]any{"video_ids": []string{v}}},
 		{"PATCH", "/folders/999999999", map[string]string{"name": "x"}},
 		{"DELETE", "/videos/abc", nil},
 	} {
@@ -263,7 +265,7 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 		t.Fatalf("upload = %v", up)
 	}
 	videos := e.list(k.token, "/api/v1/kol/folders/"+f+"/videos")
-	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "status": 1.0,
+	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "cover_url": nil, "status": 1.0,
 		"size_bytes": float64(4 << 30), "created_at": e.now.Format(time.RFC3339)}
 	if fmt.Sprint(videos) != fmt.Sprint([]map[string]any{want}) {
 		t.Fatalf("videos = %v", videos)

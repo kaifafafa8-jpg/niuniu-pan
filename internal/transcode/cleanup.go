@@ -124,8 +124,8 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 }
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
-// video that is gone or never became playable, avatar files that are not the KOL's current one, and
-// media of posts that are gone or failed.
+// video that is gone or never became playable, avatar files that are not the KOL's current one, cover
+// files that are not the video's current one, and media of posts that are gone or failed.
 // Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
 // alert is logged; with DeleteOrphans off it only logs what it would delete.
 func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
@@ -137,14 +137,18 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	if err != nil {
 		return err
 	}
+	coverKeys, err := w.orphanCovers(ctx, cutoff)
+	if err != nil {
+		return err
+	}
 	postKeys, err := w.orphanPosts(ctx, cutoff)
 	if err != nil {
 		return err
 	}
-	publicKeys := append(avatarKeys, postKeys...)
+	publicKeys := append(append(avatarKeys, coverKeys...), postKeys...)
 	if n := len(videoKeys) + len(publicKeys); n > maxOrphans {
 		slog.Error("ALERT orphan sweep aborted: too many orphan objects, check for a bug before deleting anything",
-			"segments", len(videoKeys), "avatars", len(avatarKeys), "post_media", len(postKeys), "cap", maxOrphans)
+			"segments", len(videoKeys), "avatars", len(avatarKeys), "covers", len(coverKeys), "post_media", len(postKeys), "cap", maxOrphans)
 		return nil
 	}
 	for _, key := range append(append([]string{}, videoKeys...), publicKeys...) {
@@ -307,6 +311,52 @@ func (w *Worker) orphanAvatars(ctx context.Context, cutoff time.Time) ([]string,
 		}
 	}
 	return out, nil
+}
+
+// orphanCovers lists old cover files that are not their video's current cover, including every cover of
+// a video that is gone. There is one cover per video, so like orphanSegments it resolves keys page by
+// page and stops past the cap.
+func (w *Worker) orphanCovers(ctx context.Context, cutoff time.Time) ([]string, error) {
+	var out []string
+	var page []media.Object
+	flush := func() error {
+		var ids []uint64
+		for _, o := range page {
+			id, _ := idAfter(o.Key, "covers/")
+			ids = append(ids, id)
+		}
+		current, err := w.st.coverKeys(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, o := range page {
+			id, _ := idAfter(o.Key, "covers/")
+			if cur := current[id]; cur == "" || o.Key != media.CoverObject(id, cur) {
+				out = append(out, o.Key)
+			}
+		}
+		page = page[:0]
+		if len(out) > maxOrphans {
+			return errTooMany
+		}
+		return nil
+	}
+	err := w.Public.List(ctx, "covers/", func(o media.Object) error {
+		if _, ok := idAfter(o.Key, "covers/"); ok && o.Modified.Before(cutoff) {
+			page = append(page, o)
+		}
+		if len(page) >= 1000 {
+			return flush()
+		}
+		return nil
+	})
+	if err == nil {
+		err = flush()
+	}
+	if errors.Is(err, errTooMany) {
+		err = nil
+	}
+	return out, err
 }
 
 // idAfter parses the id in "<prefix><id>/...".

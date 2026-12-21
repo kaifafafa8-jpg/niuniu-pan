@@ -159,6 +159,8 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("POST "+kolHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.CreateVideo))
 	mux.Handle("PATCH "+kolHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.RenameVideo))
 	mux.Handle("DELETE "+kolHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.DeleteVideo))
+	mux.Handle("POST "+kolHost+"/api/v1/kol/videos/{video_id}/cover-upload", kolAuthed(kols.CoverUpload))
+	mux.Handle("PUT "+kolHost+"/api/v1/kol/folders/{folder_id}/video-order", kolAuthed(kols.SetVideoOrder))
 	mux.Handle("GET "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.ListPosts))
 	mux.Handle("POST "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.CreatePost))
 	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/hidden", kolAuthed(kols.SetPostHidden))

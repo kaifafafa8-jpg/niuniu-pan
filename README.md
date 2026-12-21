@@ -21,13 +21,13 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `MYSQL_DSN` | 例如 `app:pw@tcp(rds-host:3306)/niuniu`；时区参数由程序强制设为 UTC |
 | `DRIVE_HOST` | 域名2，例如 `pan.example.com`，同时决定允许的 Origin，并推导出 `kol.域名2`（KOL 后台）和 `upload.域名2`（转码机） |
 | `DISCOVER_HOST` | 域名1，发现页 iframe 和它的接口（`/api/v1/feed`、`/api/v1/kols/...`） |
-| `STATIC_HOST` | static.域名1，例如 `static.example.com`，公开媒体（头像、帖子媒体）的 CDN 域名 |
+| `STATIC_HOST` | static.域名1，例如 `static.example.com`，公开媒体（头像、视频封面、帖子媒体）的 CDN 域名 |
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
 | `CDN_HOST` | 域名3，付费视频分片的腾讯 CDN 域名（私有桶） |
 | `CDN_AUTH_KEY` | 域名3 的 A 型鉴权密钥。CDN 控制台的鉴权有效时间必须设为 6 小时（签名时间戳 = `/play` 签发时间）；公式待 T9 实测确认 |
 | `CONTENT_MASTER_KEY` | 内容主密钥（版本 1），十六进制，恰好 32 字节，用于解开 `videos.enc_key`；转码机用同一把加密 |
 | `COS_VIDEO_BUCKET` | 私有桶（付费 HLS 分片）的访问地址，例如 `https://name-1250000000.cos.ap-shanghai.myqcloud.com`。API 只用它删除已删视频的分片 |
-| `COS_PUBLIC_BUCKET` | 公开桶（头像、帖子媒体）的访问地址。API 只用它删除已删帖子的媒体 |
+| `COS_PUBLIC_BUCKET` | 公开桶（头像、视频封面、帖子媒体）的访问地址。API 只用它删除已删帖子的媒体和已删视频的封面 |
 | `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥 |
 
 服务监听 `127.0.0.1:8080`，由同机 Nginx 终止 TLS 并设置 `X-Real-IP`。启动时自动执行数据库迁移。
@@ -47,7 +47,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子公开目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
 | `CONTENT_MASTER_KEY` | 与 API 相同 |
-| `COS_VIDEO_BUCKET`、`COS_PUBLIC_BUCKET` | 私有桶（付费分片）和公开桶（头像、帖子媒体）的访问地址 |
+| `COS_VIDEO_BUCKET`、`COS_PUBLIC_BUCKET` | 私有桶（付费分片）和公开桶（头像、视频封面、帖子媒体）的访问地址 |
 | `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥 |
 | `ORPHAN_DELETE` | 设为 `1` 后每日清理才真正删除孤儿对象；上线后头两周不设，只打日志 |
 

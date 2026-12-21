@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+)
+
+// v1.5: video covers (AC 38), the KOL's video order (AC 39) and SavedFolder.video_count.
+
+func (e *env) coverToken(k kolAccount, videoID string) string {
+	e.t.Helper()
+	return e.kolDo(k, "POST", "/videos/"+videoID+"/cover-upload", nil, http.StatusOK)["upload"].(map[string]any)["token"].(string)
+}
+
+// savedFolderOf returns a KOL folder whose text post is published, saved by a new user.
+func (e *env) savedFolderOf(k kolAccount) (string, account) {
+	e.t.Helper()
+	f := e.kolFolder(k, "series")
+	e.kolPost(k, f, "t", 0, 0)
+	u := e.createUser()
+	if st, out := e.save(u.token, f); st != http.StatusOK {
+		e.t.Fatalf("save = %d %v", st, out)
+	}
+	return f, u
+}
+
+// coverOf is the cover_url of video id in a list, and whether the video is in it.
+func coverOf(items []map[string]any, id string) (any, bool) {
+	for _, it := range items {
+		if it["id"] == id {
+			return it["cover_url"], true
+		}
+	}
+	return nil, false
+}
+
+// AC38: a cover the KOL uploads shows in the back office and for savers; a video without one has
+// cover_url null (the drive shows a placeholder card). Covers are exactly 960x540 whatever the source's
+// shape or size, without metadata, and any video status takes one.
+func TestAC38_KolCoverShowsForSavers(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	f, u := we.savedFolderOf(k)
+	withCover, without := we.addPlayableVideo(f, 1), we.addPlayableVideo(f, 1)
+	uploading, _ := we.kolVideo(k, f, 10)
+
+	for _, c := range []struct {
+		name string
+		img  []byte
+	}{
+		{"portrait", withExif(t, makeImage(t, "portrait.jpg", 1080, 1920), "GPS-SECRET")},
+		{"small 4:3", makeImage(t, "small.png", 64, 48)},
+		{"wide", makeImage(t, "wide.png", 3000, 1000)},
+	} {
+		if w := we.upload(we.coverToken(k, withCover), c.img); w.Code != http.StatusNoContent {
+			t.Fatalf("%s cover = %d %s", c.name, w.Code, w.Body)
+		}
+		url, _ := coverOf(we.list(u.token, "/api/v1/saves/"+f+"/videos"), withCover)
+		s, _ := url.(string)
+		obj, ok := strings.CutPrefix(s, "https://"+staticHost+"/")
+		if !ok || !strings.HasPrefix(obj, "covers/"+withCover+"/") {
+			t.Fatalf("%s: saver sees cover_url %v", c.name, url)
+		}
+		img := we.public.Get(obj)
+		if w, h := imageSize(t, img); w != 960 || h != 540 {
+			t.Fatalf("%s cover stored as %dx%d, want 960x540", c.name, w, h)
+		}
+		if bytes.Contains(img, []byte("GPS-SECRET")) {
+			t.Fatalf("%s cover keeps the source's EXIF", c.name)
+		}
+		if kolURL, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), withCover); kolURL != url {
+			t.Fatalf("%s: back office shows %v, saver %v", c.name, kolURL, url)
+		}
+	}
+	if url, ok := coverOf(we.list(u.token, "/api/v1/saves/"+f+"/videos"), without); !ok || url != nil {
+		t.Fatalf("video without a cover: cover_url %v (listed %v), want null", url, ok)
+	}
+
+	// A video still uploading takes a cover too.
+	if w := we.upload(we.coverToken(k, uploading), makeImage(t, "c.png", 32, 32)); w.Code != http.StatusNoContent {
+		t.Fatalf("cover of an uploading video = %d %s", w.Code, w.Body)
+	}
+	if url, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), uploading); url == nil {
+		t.Fatal("uploading video shows no cover")
+	}
+
+	// The token allows 20MB, and only whitelisted images; a refused file leaves the cover as it was.
+	before, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), withCover)
+	expectTusErr(t, we.create(we.coverToken(k, withCover), 20<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
+	mp4, _ := samples(t)
+	expectTusErr(t, we.upload(we.coverToken(k, withCover), mp4), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
+	if after, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), withCover); after != before {
+		t.Fatalf("refused cover changed cover_url from %v to %v", before, after)
+	}
+}
+
+// TestRule_CoverObjectsFollowVideo: replacing a cover removes the old file; a video deleted while its
+// cover is being stored ends with no cover file (the store finds no row and removes what it stored); and
+// deleting a video or its folder removes its covers.
+func TestRule_CoverObjectsFollowVideo(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	f := we.kolFolder(k, "f")
+	v, _ := we.kolVideo(k, f, 10)
+	img := makeImage(t, "c.png", 32, 18)
+	for range 2 {
+		if w := we.upload(we.coverToken(k, v), img); w.Code != http.StatusNoContent {
+			t.Fatalf("cover = %d %s", w.Code, w.Body)
+		}
+	}
+	url, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), v)
+	if keys := we.public.Keys(media.CoverPrefix(we.parseUint(v))); fmt.Sprint(keys) != fmt.Sprint([]string{strings.TrimPrefix(url.(string), "https://"+staticHost+"/")}) {
+		t.Fatalf("covers stored %v, want only the current %v", keys, url)
+	}
+
+	// Deleted between storing the file and switching the row to it.
+	gone, _ := we.kolVideo(k, f, 10)
+	tok := we.coverToken(k, gone)
+	we.db.setFault(func(query string, _ []driver.NamedValue) (bool, error) {
+		if strings.HasPrefix(query, "SELECT cover_key FROM videos") {
+			we.exec(`DELETE FROM videos WHERE id = ?`, gone)
+		}
+		return true, nil
+	})
+	expectTusErr(t, we.upload(tok, img), http.StatusNotFound, "NOT_FOUND")
+	we.db.setFault(nil)
+	if keys := we.public.Keys(media.CoverPrefix(we.parseUint(gone))); len(keys) != 0 {
+		t.Fatalf("cover of a deleted video left behind: %v", keys)
+	}
+
+	we.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent)
+	we.waitNoPublic(media.CoverPrefix(we.parseUint(v)))
+
+	v2, _ := we.kolVideo(k, f, 10)
+	if w := we.upload(we.coverToken(k, v2), img); w.Code != http.StatusNoContent {
+		t.Fatalf("cover = %d %s", w.Code, w.Body)
+	}
+	we.kolDo(k, "DELETE", "/folders/"+f, nil, http.StatusNoContent)
+	we.waitNoPublic(media.CoverPrefix(we.parseUint(v2)))
+}
+
+// The daily sweep removes old cover files that are not their video's current cover, including those of
+// videos that are gone, and keeps the current one.
+func TestRule_DailyCleanupCovers(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	f := we.kolFolder(k, "f")
+	v, _ := we.kolVideo(k, f, 10)
+	vid := we.parseUint(v)
+	we.exec(`UPDATE videos SET cover_key = 'current' WHERE id = ?`, v)
+	old := we.now.Add(-48 * time.Hour)
+	we.public.Seed(media.CoverObject(vid, "current"), []byte("x"), old)
+	we.public.Seed(media.CoverObject(vid, "replaced"), []byte("x"), old)
+	we.public.Seed(media.CoverObject(997_000_001, "gone"), []byte("x"), old)
+	we.public.Seed(media.CoverObject(997_000_002, "young"), []byte("x"), we.now.Add(-time.Hour))
+	we.w.Cleanup(context.Background())
+	want := []string{media.CoverObject(vid, "current"), media.CoverObject(997_000_002, "young")}
+	if keys := we.public.Keys("covers/"); fmt.Sprint(sortedCopy(keys)) != fmt.Sprint(sortedCopy(want)) {
+		t.Fatalf("covers after sweep: %v, want %v", keys, want)
+	}
+}
+
+func (e *env) setOrder(k kolAccount, folderID string, ids ...string) (int, map[string]any) {
+	e.t.Helper()
+	if ids == nil {
+		ids = []string{} // [], not null
+	}
+	return e.do(call{method: "PUT", path: "/api/v1/kol/folders/" + folderID + "/video-order", token: k.token,
+		body: map[string]any{"video_ids": ids}})
+}
+
+// AC39: the KOL's order is kept and is the order savers see; new videos go last. Videos from before v1.5
+// (position 0) keep their old order, by id. Paging follows the order.
+func TestAC39_KolOrderShowsForSavers(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	f, u := e.savedFolderOf(k)
+	// Two rows as the migration leaves them, then two created through the API.
+	legacy1, legacy2 := e.addVideo(f, "legacy 1", 3), e.addVideo(f, "legacy 2", 3)
+	a, _ := e.kolVideo(k, f, 1)
+	b, _ := e.kolVideo(k, f, 1)
+	kolList := func() string { return ids(e.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), "id") }
+	if got, want := kolList(), strings.Join([]string{legacy1, legacy2, a, b}, ","); got != want {
+		t.Fatalf("before any reorder: %s, want %s", got, want)
+	}
+
+	if st, out := e.setOrder(k, f, b, legacy2, a, legacy1); st != http.StatusNoContent {
+		t.Fatalf("set order = %d %v", st, out)
+	}
+	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1}, ","); got != want {
+		t.Fatalf("back office order %s, want %s", got, want)
+	}
+	// Savers see playable videos only, in the same order.
+	e.exec(`UPDATE videos SET status = 3 WHERE id = ?`, b)
+	if got, want := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"), strings.Join([]string{b, legacy2, legacy1}, ","); got != want {
+		t.Fatalf("saver's order %s, want %s", got, want)
+	}
+
+	c, _ := e.kolVideo(k, f, 1)
+	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1, c}, ","); got != want {
+		t.Fatalf("new video not last: %s, want %s", got, want)
+	}
+
+	// One item per page walks both lists in order.
+	walk := func(token, path string) string {
+		var got []string
+		cursor := ""
+		for range 10 {
+			st, out := e.do(call{method: "GET", path: path + "?limit=1" + cursor, token: token})
+			if st != http.StatusOK {
+				t.Fatalf("GET %s = %d %v", path, st, out)
+			}
+			for _, it := range out["items"].([]any) {
+				got = append(got, it.(map[string]any)["id"].(string))
+			}
+			next, _ := out["next_cursor"].(string)
+			if next == "" {
+				break
+			}
+			cursor = "&cursor=" + next
+		}
+		return strings.Join(got, ",")
+	}
+	if got, want := walk(k.token, "/api/v1/kol/folders/"+f+"/videos"), strings.Join([]string{b, legacy2, a, legacy1, c}, ","); got != want {
+		t.Fatalf("back office pages %s, want %s", got, want)
+	}
+	if got, want := walk(u.token, "/api/v1/saves/"+f+"/videos"), strings.Join([]string{b, legacy2, legacy1}, ","); got != want {
+		t.Fatalf("saver's pages %s, want %s", got, want)
+	}
+	for _, bad := range []string{httpx.Cursor("1"), httpx.Cursor("x", "1"), httpx.Cursor("4294967296", "1")} {
+		for _, path := range []string{"/api/v1/saves/" + f + "/videos", "/api/v1/kol/folders/" + f + "/videos"} {
+			token := u.token
+			if strings.HasPrefix(path, "/api/v1/kol/") {
+				token = k.token
+			}
+			st, out := e.do(call{method: "GET", path: path + "?cursor=" + bad, token: token})
+			expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+		}
+	}
+}
+
+// TestRule_VideoOrderMustMatchFolder: an order that is not exactly the folder's videos, each once, is a
+// stale list: INVALID_STATE and nothing changes. A body that is not a list of ids is INVALID_ARGUMENT;
+// another KOL's folder is NOT_FOUND.
+func TestRule_VideoOrderMustMatchFolder(t *testing.T) {
+	e := newEnv(t)
+	k, other := e.newKol(), e.newKol()
+	f := e.kolFolder(k, "f")
+	v1, _ := e.kolVideo(k, f, 1)
+	v2, _ := e.kolVideo(k, f, 1)
+	elsewhere, _ := e.kolVideo(k, e.kolFolder(k, "g"), 1)
+	order := func() string { return ids(e.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), "id") }
+	want := order()
+
+	for name, list := range map[string][]string{
+		"missing one":      {v2},
+		"duplicate":        {v2, v2},
+		"duplicate, extra": {v2, v1, v1},
+		"another folder's": {v2, elsewhere},
+		"unknown id":       {v2, v1, "999999999"},
+		"empty":            {},
+	} {
+		st, out := e.setOrder(k, f, list...)
+		expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+		if got := order(); got != want {
+			t.Fatalf("%s: order changed to %s", name, got)
+		}
+	}
+	for _, body := range []string{`{}`, `{"video_ids":null}`, `{"video_ids":"1,2"}`, `{"video_ids":[1,2]}`, `{"video_ids":["1","x"]}`, `{"video_ids":["-1"]}`} {
+		st, out := e.do(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token, body: json.RawMessage(body)})
+		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+		if field := out["error"].(map[string]any)["field"]; field != "video_ids" && field != "body" {
+			t.Fatalf("%s: field %v", body, field)
+		}
+	}
+	st, out := e.do(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: other.token,
+		body: map[string]any{"video_ids": []string{v2, v1}}})
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	if got := order(); got != want {
+		t.Fatalf("another KOL changed the order to %s", got)
+	}
+
+	// An empty folder's order is the empty list.
+	if st, out := e.setOrder(k, e.kolFolder(k, "empty")); st != http.StatusNoContent {
+		t.Fatalf("empty folder = %d %v", st, out)
+	}
+}
+
+// The order fits 32KB, like a new post: about 2500 videos of 10-digit ids.
+func TestRule_VideoOrderBodyLimit(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	f := e.kolFolder(k, "f")
+	big := make([]string, 2600)
+	for i := range big {
+		big[i] = fmt.Sprint(9_000_000_000 + i)
+	}
+	st, out := e.setOrder(k, f, big...) // ~36KB
+	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+	if out["error"].(map[string]any)["field"] != "body" {
+		t.Fatalf("over 32KB: %v, want field body", out)
+	}
+	st, out = e.setOrder(k, f, big[:2500]...) // ~32KB - fits, and is a stale list
+	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+}
+
+// video_count counts a saved folder's playable videos only, live.
+func TestRule_SavedFolderVideoCount(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	f, u := e.savedFolderOf(k)
+	empty, _ := e.savedFolderOf(k)
+	e.save(u.token, empty)
+	count := func(folderID string) any {
+		for _, s := range e.list(u.token, "/api/v1/saves") {
+			if s["folder_id"] == folderID {
+				return s["video_count"]
+			}
+		}
+		t.Fatalf("folder %s not listed", folderID)
+		return nil
+	}
+	for _, st := range []int{1, 2, 3, 3, 4} {
+		e.addVideo(f, "v", st)
+	}
+	if n := count(f); n != 2.0 {
+		t.Fatalf("video_count = %v, want 2 (playable only)", n)
+	}
+	if n := count(empty); n != 0.0 {
+		t.Fatalf("empty folder video_count = %v, want 0", n)
+	}
+	e.addVideo(f, "v", 3)
+	if n, listed := count(f), len(e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=100")); n != 3.0 || listed != 3 {
+		t.Fatalf("video_count = %v, listed %d, want 3 and 3", n, listed)
+	}
+}

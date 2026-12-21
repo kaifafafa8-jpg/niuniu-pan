@@ -240,7 +240,7 @@ func TestImageWebpIgnoresInjectedHeaderText(t *testing.T) {
 		if err := os.WriteFile(in, c.data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := (sandbox{}).imageWebp(context.Background(), in, filepath.Join(dir, "out.webp"), 2048); !errors.Is(err, c.want) {
+		if err := (sandbox{}).imageWebp(context.Background(), in, filepath.Join(dir, "out.webp"), postImageThumb); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
 	}
@@ -278,7 +278,7 @@ func TestImageWebpAcceptsWhitelist(t *testing.T) {
 		if err := os.WriteFile(in, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := (sandbox{}).imageWebp(context.Background(), in, out, 2048); err != nil {
+		if err := (sandbox{}).imageWebp(context.Background(), in, out, postImageThumb); err != nil {
 			t.Errorf("%s: %v", ext, err)
 			continue
 		}

@@ -21,10 +21,18 @@ const (
 	jobTimeout   = 3 * time.Hour
 	probeTimeout = time.Minute
 	maxPixels    = 50_000_000
-	avatarSide   = 512 // avatars are shown small; a full-size original would cost every feed page
-	// postImageSide bounds post images: sharp on any phone screen, and a 50-megapixel original would
+)
+
+// The size arguments of "vips thumbnail" for each kind of image.
+var (
+	// avatarThumb: avatars are shown small; a full-size original would cost every feed page.
+	avatarThumb = []string{"512", "--size", "down"}
+	// postImageThumb bounds post images: sharp on any phone screen, and a 50-megapixel original would
 	// otherwise reach every feed reader at full size.
-	postImageSide = 2048
+	postImageThumb = []string{"2048", "--size", "down"}
+	// coverThumb is exactly the drive's 16:9 file card: scaled to cover 960x540 (a small image is
+	// enlarged) and centre-cropped, so the KOL sees in the back office what users see.
+	coverThumb = []string{"960", "--height", "540", "--crop", "centre"}
 )
 
 // errMediaType and errMediaInvalid become 415 and 422 at the tus entry.
@@ -197,10 +205,10 @@ func imageMagic(head []byte) bool {
 	return string(head[4:8]) == "ftyp" && heicBrands[string(head[8:12])]
 }
 
-// imageWebp checks the image (415 / 422) and writes a webp of at most side pixels per side to out, turned
-// upright and without metadata (EXIF may carry the shooter's GPS position). out's directory must already
-// be given to the sandbox user.
-func (s sandbox) imageWebp(ctx context.Context, in, out string, side int) error {
+// imageWebp checks the image (415 / 422) and writes a webp of the thumb size (avatarThumb...) to out,
+// turned upright and without metadata (EXIF may carry the shooter's GPS position). out's directory must
+// already be given to the sandbox user.
+func (s sandbox) imageWebp(ctx context.Context, in, out string, thumb []string) error {
 	f, err := os.Open(in)
 	if err != nil {
 		return err
@@ -235,7 +243,7 @@ func (s sandbox) imageWebp(ctx context.Context, in, out string, side int) error 
 	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels {
 		return errMediaInvalid
 	}
-	_, err = s.run(ctx, probeTimeout, "vips", "thumbnail", in, out+"[Q=85,strip]", strconv.Itoa(side), "--size", "down")
+	_, err = s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, thumb...)...)
 	if refused(err) {
 		return fmt.Errorf("%w: %v", errMediaInvalid, err)
 	}
