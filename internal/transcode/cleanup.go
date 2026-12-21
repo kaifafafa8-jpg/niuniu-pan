@@ -60,7 +60,8 @@ func (w *Worker) Cleanup(ctx context.Context) {
 	}
 }
 
-// removeStaleTus deletes partial uploads (data and .info) untouched for 24h; their tokens have expired.
+// removeStaleTus deletes uploads not finished yet (data and .info, partial or pending) untouched for 24h;
+// their tokens have expired.
 func (w *Worker) removeStaleTus(cutoff time.Time) error {
 	dir := filepath.Join(w.Dir, "tus")
 	entries, err := os.ReadDir(dir)
@@ -102,7 +103,7 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 			if statuses[id] == rowQueued || w.isRunning(j) {
 				continue
 			}
-			unlock := w.lockSlot(j.slot()) // not between an upload's move to originals/ and its 1 -> 2
+			unlock := w.lockSlot(j.slot()) // not between an upload's link into originals/ and its 1 -> 2
 			if st, err := w.st.statuses(ctx, table, []uint64{id}); err == nil && st[id] != rowQueued {
 				w.cleanLocal(j)
 			}

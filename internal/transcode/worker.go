@@ -39,7 +39,7 @@ type Worker struct {
 	// ContentKey seals each video's HLS key into videos.enc_key; UploadKey verifies upload tokens;
 	// PostDirKey derives posts' public directory names.
 	ContentKey, UploadKey, PostDirKey []byte
-	// Dir is the data disk: tus/ (partial uploads), originals/ (complete files waiting for ffmpeg),
+	// Dir is the data disk: tus/ (uploads not finished yet), originals/ (complete files waiting for ffmpeg),
 	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
 	// job.name: "123" for video 123, "p123" for post 123.
 	Dir string

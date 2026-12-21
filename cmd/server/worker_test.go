@@ -42,6 +42,9 @@ type workerEnv struct {
 
 func newWorkerEnv(t *testing.T) *workerEnv {
 	e := newEnv(t)
+	// Rows earlier tests left queued would be started by this test's queue: fail them first.
+	e.exec("UPDATE videos SET status = 4 WHERE status = 2")
+	e.exec("UPDATE posts SET status = 3 WHERE status = 2")
 	public := e.public
 	db := newFaultDB(t)
 	w := &transcode.Worker{
@@ -1019,4 +1022,34 @@ func TestRule_ImageFinishRetriedAfterStorageFailure(t *testing.T) {
 	}
 	we.runQueue(we.w, func() bool { return we.postStatus(pid) == 5 })
 	we.expectLocalEmpty("tus")
+}
+
+// A pending upload whose data file is gone (the daily cleanup, or a crash in the middle of it) is dropped at
+// the next poll, not judged: the post stays uploading and the KOL can upload that image again.
+func TestPendingUploadWithoutFileIsDropped(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看图", 1, 1)
+	pid := post["id"].(string)
+	we.public.PutErr = func(string) error { return errors.New("cos: request timed out") }
+	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
+	we.public.PutErr = nil
+	infos, _ := filepath.Glob(filepath.Join(we.w.Dir, "tus", "*.info"))
+	if len(infos) != 1 {
+		t.Fatalf("%d pending uploads on disk, want 1", len(infos))
+	}
+	if err := os.Remove(strings.TrimSuffix(infos[0], ".info")); err != nil {
+		t.Fatal(err)
+	}
+	we.runQueue(we.w, func() bool { left, _ := os.ReadDir(filepath.Join(we.w.Dir, "tus")); return len(left) == 0 })
+	if st := we.postStatus(pid); st != 1 {
+		t.Fatalf("status %d, want 1", st)
+	}
+	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
+		t.Fatalf("upload again = %d %s", w.Code, w.Body)
+	}
+	if st := we.postStatus(pid); st != 5 {
+		t.Fatalf("after uploading again: status %d, want 5", st)
+	}
 }

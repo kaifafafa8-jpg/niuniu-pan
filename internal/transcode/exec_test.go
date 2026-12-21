@@ -165,6 +165,9 @@ func TestJobErrorClasses(t *testing.T) {
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	_, shutdown := sandbox{}.run(cancelled, time.Minute, "/bin/sh", "-c", "sleep 30")
+	timedOut := run(100*time.Millisecond, "/bin/sh", "-c", "sleep 30")
+	killed := run(time.Minute, "/bin/sh", "-c", "kill -KILL $$")
+	storage := fmt.Errorf("cos: %w", context.DeadlineExceeded)
 	for _, c := range []struct {
 		name             string
 		err              error
@@ -174,17 +177,33 @@ func TestJobErrorClasses(t *testing.T) {
 		{"exit 187 (ffmpeg's AVERROR codes)", run(time.Minute, "/bin/sh", "-c", "exit 187"), true, false},
 		{"exit 255 (ffmpeg after a signal)", run(time.Minute, "/bin/sh", "-c", "exit 255"), false, true},
 		{"exit 126", run(time.Minute, "/bin/sh", "-c", "exit 126"), false, false},
-		{"over its time limit", run(100*time.Millisecond, "/bin/sh", "-c", "sleep 30"), true, false},
+		{"over its time limit", timedOut, true, false},
 		{"bad playlist", fmt.Errorf("x: %w", errPlaylist), true, false},
 		{"planted symlink", planted, true, false},
-		{"killed by a signal", run(time.Minute, "/bin/sh", "-c", "kill -KILL $$"), false, true},
+		{"killed by a signal", killed, false, true},
 		{"exit 127", run(time.Minute, "/bin/sh", "-c", "exit 127"), false, false},
 		{"not installed", run(time.Minute, "/nonexistent/ffmpeg"), false, false},
 		{"shutdown", shutdown, false, false},
-		{"storage", fmt.Errorf("cos: %w", context.DeadlineExceeded), false, false},
+		{"storage", storage, false, false},
 	} {
 		if c.err == nil || verdict(c.err) != c.verdict || crashed(c.err) != c.crashed {
 			t.Errorf("%s: %v: verdict %v crashed %v, want %v %v", c.name, c.err, verdict(c.err), crashed(c.err), c.verdict, c.crashed)
+		}
+	}
+	// An upload's finish is retried at every poll only on errors that say nothing about the file.
+	for _, c := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{"planted symlink", planted, false},
+		{"over its time limit", timedOut, false},
+		{"killed by a signal", killed, false},
+		{"storage", storage, true},
+		{"shutdown", shutdown, true},
+	} {
+		if retryable(c.err) != c.retry {
+			t.Errorf("%s: %v: retryable %v, want %v", c.name, c.err, !c.retry, c.retry)
 		}
 	}
 }

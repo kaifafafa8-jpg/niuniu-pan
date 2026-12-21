@@ -206,9 +206,9 @@ func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, postI
 }
 
 // preCreate validates the token and the target, then makes the new upload the only one of its slot: under
-// the slot's lock it picks the upload id, deletes the previous unfinished upload of the slot and records
-// the new id as current. PATCH and HEAD answer only the current id, so however often a token is used it
-// holds at most one partial file on disk, and a new upload replaces an abandoned one.
+// the slot's lock it picks the upload id, deletes the slot's previous upload (partial, or complete and
+// pending) and records the new id as current. PATCH and HEAD answer only the current id, so however often
+// a token is used it holds at most one upload on disk, and a new upload replaces an abandoned one.
 func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
 	c, err := w.claims(hook.Upload)
 	if err == nil && hook.Upload.SizeIsDeferred {
@@ -370,12 +370,12 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 }
 
 // retryable is an error of the finish that says nothing about the upload: not a contract error, not a
-// verdict on the file, and not a tool that crashed or overran its time limit on it (retrying those at
-// every poll would re-run them for a day). Those last two end the upload as INTERNAL.
+// verdict on the file, and not a tool that crashed, overran its time limit or left bad output on it
+// (retrying those at every poll would re-run them for a day). Those last three end the upload as INTERNAL.
 func retryable(err error) bool {
 	var te tusd.Error
 	return err != nil && !errors.As(err, &te) && !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) &&
-		!crashed(err) && !errors.Is(err, errToolTimeout)
+		!crashed(err) && !errors.Is(err, errToolTimeout) && !errors.Is(err, errOutput)
 }
 
 // finishPending finishes the pending uploads again (see finish).
@@ -387,8 +387,8 @@ func (w *Worker) finishPending(ctx context.Context) {
 	}
 	w.mu.Unlock()
 	for _, info := range infos {
-		if err := w.finish(ctx, info); retryable(err) && ctx.Err() == nil {
-			slog.Error("finish upload, retrying at the next poll", "err", err.Error())
+		if err := w.finish(ctx, info); err != nil && ctx.Err() == nil {
+			slog.Error("finish pending upload", "err", err.Error(), "retry", retryable(err))
 		}
 	}
 }
