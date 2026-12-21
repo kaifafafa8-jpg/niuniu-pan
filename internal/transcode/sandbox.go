@@ -47,7 +47,7 @@ func (s sandbox) as(name string, args ...string) (string, []string) {
 const maxToolStdout = 1 << 20
 
 func (s sandbox) run(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errToolTimeout)
 	defer cancel()
 	// Output goes to files, not pipes: Wait then returns when the tool exits, even if something it forked
 	// still holds the descriptors (that straggler is killed with the group right after).
@@ -85,15 +85,18 @@ func (s sandbox) run(ctx context.Context, timeout time.Duration, name string, ar
 		s.killGroup(cmd.Process.Pid)
 	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("%s: %w", name, ctx.Err())
+		return nil, fmt.Errorf("%s: %w", name, context.Cause(ctx))
 	}
 	if err != nil {
 		msg, _ := readHead(stderr, 4<<10)
 		err = fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(msg)))
 		var ee *exec.ExitError
 		// 126/127 and a "setpriv:" message are setpriv failing to become the sandbox user or to start the
-		// tool; -1 is death by signal. None of them is a verdict on the file.
-		if errors.As(err, &ee) && ee.ExitCode() > 0 && ee.ExitCode() < 126 && !strings.HasPrefix(string(msg), "setpriv:") {
+		// tool; -1 is death by signal and 255 is ffmpeg's exit after one (see crashed). None of them is a
+		// verdict on the file. Every other non-zero exit is: ffmpeg exits with its negative error codes,
+		// e.g. 187 or 234.
+		if errors.As(err, &ee) && ee.ExitCode() > 0 && ee.ExitCode() != 126 && ee.ExitCode() != 127 &&
+			ee.ExitCode() != 255 && !strings.HasPrefix(string(msg), "setpriv:") {
 			return nil, &toolError{err}
 		}
 		return nil, err
@@ -133,7 +136,7 @@ func readHead(f *os.File, max int64) ([]byte, error) {
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err == nil && int64(len(b)) > max {
-		err = errors.New("tool output too large")
+		err = fmt.Errorf("%w: larger than %d bytes", errOutput, max)
 	}
 	return b, err
 }
@@ -148,6 +151,28 @@ func (e *toolError) Unwrap() error { return e.err }
 func refused(err error) bool {
 	var te *toolError
 	return errors.As(err, &te)
+}
+
+var (
+	// errToolTimeout is a tool overrunning its own time limit (not the caller's cancellation).
+	errToolTimeout = errors.New("tool time limit exceeded")
+	// errOutput is tool output the worker will not read: not a plain file of the tool's, or too large.
+	errOutput = errors.New("unacceptable tool output")
+)
+
+// verdict reports whether a job's error is a verdict on its file, which fails the job: the tool refused
+// it, overran the job's time limit (contract: 3 hours, then failed), or produced output that is not what
+// the worker accepts. Any other error is the machine, the storage or the database failing.
+func verdict(err error) bool {
+	return refused(err) || errors.Is(err, errToolTimeout) || errors.Is(err, errPlaylist) || errors.Is(err, errOutput)
+}
+
+// crashed reports whether a tool died by a signal (exit 255 is ffmpeg's way of reporting one): a crash on
+// this file, or the machine (the OOM killer). The job is retried, but the start counts, so a file that
+// crashes the tool fails after maxStarts.
+func crashed(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && (ee.ExitCode() == -1 || ee.ExitCode() == 255)
 }
 
 // checkSandbox refuses to start the worker unless a sandboxed process is really the sandbox user with no
@@ -294,7 +319,7 @@ func (s sandbox) takeDir(dir string) error {
 func (s sandbox) openOutput(root *os.Root, name string) (*os.File, error) {
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errOutput, err)
 	}
 	fi, err := f.Stat()
 	ok := err == nil && fi.Mode().IsRegular()
@@ -303,7 +328,7 @@ func (s sandbox) openOutput(root *os.Root, name string) (*os.File, error) {
 	}
 	if !ok {
 		f.Close()
-		return nil, fmt.Errorf("%s is not a plain file written by the tool", name)
+		return nil, fmt.Errorf("%w: %s is not a plain file written by the tool", errOutput, name)
 	}
 	return f, nil
 }

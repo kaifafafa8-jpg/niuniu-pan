@@ -42,6 +42,9 @@ var (
 
 var testDB *sql.DB
 
+// testCfg is testDB's connection config, for tests that need their own pool (see faultDB).
+var testCfg *mysql.Config
+
 func TestMain(m *testing.M) {
 	dsn := os.Getenv("TEST_MYSQL_DSN")
 	if dsn == "" {
@@ -65,6 +68,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	cfg.DBName = "niuniu_test"
+	testCfg = cfg
 	if testDB, err = openDB(cfg.FormatDSN()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
