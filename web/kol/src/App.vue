@@ -41,7 +41,9 @@ nav a { padding: 6px 8px; border-radius: 6px; text-decoration: none; color: var(
 nav a:hover { background: #f0eee6; color: var(--ink); }
 nav a.on { background: #f0eee6; color: var(--ink); font-weight: 600; }
 nav button.quiet { margin-top: auto; text-align: left; padding: 6px 8px; }
-.shell main { flex: 1; min-width: 0; max-width: 920px; padding: 40px 48px 80px; }
+/* No max width: on a 2K or 4K screen the lists use the whole width. Forms keep a readable length. */
+.shell main { flex: 1; min-width: 0; padding: 40px 48px 80px; }
+form { max-width: 720px; }
 
 section { margin-bottom: 48px; }
 h2 { margin: 0 0 20px; font: 600 26px/1.25 var(--serif); letter-spacing: -0.01em; }
@@ -74,8 +76,11 @@ button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 
 table { width: 100%; border-collapse: collapse; margin-top: 20px; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
-/* Only free text wraps; statuses, sizes and times stay on one line. */
-td.wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; }
+/* Only free text wraps; statuses, sizes and times stay on one line. The text column takes the spare width
+   but never less than 14em: when the window is too narrow, the table scrolls sideways (.scroll) instead of
+   wrapping a title one character per line. */
+td.wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; min-width: 14em; }
+.scroll { overflow-x: auto; }
 th { color: var(--muted); font-weight: 400; font-size: 13px; }
 tr:hover td { background: #f5f3ec; }
 td.actions { white-space: nowrap; text-align: right; padding-right: 0; }

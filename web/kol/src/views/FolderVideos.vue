@@ -179,7 +179,7 @@ function stopSorting() {
       </div>
       <p class="muted">封面可选：jpg、png、webp 或 heic，不超过 20MB，会居中裁成 16:9。没有封面的视频，用户看到的是占位图。</p>
       <p v-if="error" class="err">{{ error }}</p>
-      <table v-if="videos.length">
+      <div v-if="videos.length" class="scroll"><table>
         <tr><th>封面</th><th>标题</th><th>状态</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
         <tr v-for="v in videos" :key="v.id">
           <td>
@@ -194,10 +194,8 @@ function stopSorting() {
               <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%
             </template>
             <template v-else-if="v.status === 1">
-              <span class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</span>
-              <label class="btn quiet" style="margin-left: 8px">
-                续传（选同一个文件）<input type="file" @change="resume(v, $event)" />
-              </label>
+              <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
+              <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
               <div class="muted">续传不了就删除后重新上传</div>
             </template>
             <template v-else>{{ videoStatus[v.status] }}</template>
@@ -211,7 +209,7 @@ function stopSorting() {
             <button @click="remove(v)">删除</button>
           </td>
         </tr>
-      </table>
+      </table></div>
       <p v-else class="empty">文件夹里还没有视频。</p>
       <p v-if="more"><button @click="next">加载更多</button></p>
     </template>
