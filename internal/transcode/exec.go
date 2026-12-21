@@ -1,10 +1,12 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -173,28 +175,63 @@ func validatePlaylist(pl string) (int, uint32, error) {
 // imageLoaders are vips's loaders for the whitelisted jpg, png, webp and heic.
 var imageLoaders = map[string]bool{"jpegload": true, "pngload": true, "webpload": true, "heifload": true}
 
+// heicBrands are the ftyp major brands of still HEIF images: "heic" and "heix" (iPhone and most phones) and
+// the generic "mif1" some encoders write instead. The brand is the file's own claim: a file that lies
+// about it still reaches only heifload, which also decodes AVIF. That is accepted: same loader, and the
+// output is a webp either way.
+var heicBrands = map[string]bool{"heic": true, "heix": true, "mif1": true}
+
+// imageMagic reports whether head, a file's first 12 bytes, starts like a jpg, png, webp or heic. This is
+// the format gate: it runs before any tool, so vips's other loaders (tiff, pdf, svg, ImageMagick...)
+// never parse an upload.
+func imageMagic(head []byte) bool {
+	if len(head) < 12 {
+		return false
+	}
+	switch {
+	case bytes.HasPrefix(head, []byte{0xFF, 0xD8, 0xFF}), bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n")):
+		return true
+	case string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP":
+		return true
+	}
+	return string(head[4:8]) == "ftyp" && heicBrands[string(head[8:12])]
+}
+
 // imageWebp checks the image (415 / 422) and writes a webp of at most side pixels per side to out, turned
 // upright and without metadata (EXIF may carry the shooter's GPS position). out's directory must already
 // be given to the sandbox user.
 func (s sandbox) imageWebp(ctx context.Context, in, out string, side int) error {
-	hdr, err := s.run(ctx, probeTimeout, "vipsheader", "-a", in)
-	if refused(err) {
-		return fmt.Errorf("%w: %v", errMediaType, err)
-	}
+	f, err := os.Open(in)
 	if err != nil {
 		return err
 	}
-	fields := map[string]string{}
-	for _, line := range strings.Split(string(hdr), "\n") {
-		if k, v, ok := strings.Cut(line, ": "); ok {
-			fields[k] = strings.TrimSpace(v)
-		}
+	head := make([]byte, 12)
+	n, err := io.ReadFull(f, head)
+	f.Close()
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return err // the disk, not the file: retried
 	}
-	if !imageLoaders[fields["vips-loader"]] {
+	if !imageMagic(head[:n]) {
 		return errMediaType
 	}
-	w, err1 := strconv.Atoi(fields["width"])
-	h, err2 := strconv.Atoi(fields["height"])
+	// One field per call: "vipsheader -a" also prints the image's own metadata, whose text can carry
+	// lines such as "width: 10" that would pass for vips's fields.
+	var fields [3]string
+	for i, name := range []string{"vips-loader", "width", "height"} {
+		v, err := s.run(ctx, probeTimeout, "vipsheader", "-f", name, in)
+		if refused(err) {
+			return fmt.Errorf("%w: %v", errMediaType, err)
+		}
+		if err != nil {
+			return err
+		}
+		fields[i] = strings.TrimSpace(string(v))
+	}
+	if !imageLoaders[fields[0]] { // second layer, should vips ever pick another loader for these magics
+		return errMediaType
+	}
+	w, err1 := strconv.Atoi(fields[1])
+	h, err2 := strconv.Atoi(fields[2])
 	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels {
 		return errMediaInvalid
 	}

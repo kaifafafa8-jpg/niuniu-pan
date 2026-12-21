@@ -7,7 +7,7 @@
 集成测试连真实 MySQL，没有数据库时测试直接失败（不跳过）。转码相关的测试调用真实的 ffmpeg 和 vips，同样不跳过。
 
 ```sh
-sudo apt-get install -y ffmpeg libvips-tools
+sudo apt-get install -y ffmpeg libvips-tools libheif-plugin-libde265
 docker run -d --name mysql-test -e MYSQL_ROOT_PASSWORD=test -p 3306:3306 mysql:8.0
 TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 ```
@@ -59,7 +59,7 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 
 部署要求：
 
-- 安装 `ffmpeg` 和 `libvips-tools`（含 libheif、libwebp）。
+- 安装 `ffmpeg`、`libvips-tools` 和 `libheif-plugin-libde265`。Ubuntu 24.04 默认不装这个 HEVC 解码插件（它只是 libheif 的“建议”依赖）。缺了它 vips 不报错，而是把每张 heic 转成纯黑图照常发布；CI 有测试拦，生产机只能靠安装时装上。
 - 建一个不能登录、不拥有任何文件的系统用户 `niuniu-sandbox`。ffmpeg、ffprobe、vips 都经 `setpriv`（util-linux）切换到它运行：清空 ambient 和 inheritable 能力、设 no_new_privs、环境变量为空。
 - 转码机自身以普通服务用户运行，只额外授予切换用户和改属主的能力（systemd：`AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_CHOWN`）。这些 ambient 能力在普通 setuid 后会被子进程继承，所以必须经 setpriv 清掉；超时后由沙箱身份执行 `kill` 杀掉整个进程组（转码机没有 CAP_KILL，也不需要）。转码机启动时自检：沙箱进程的 uid/gid、附加组、no_new_privs 和全部能力集，四个媒体工具能否启动，以及超时的沙箱进程能否被杀掉；任何一项不对就拒绝启动。
 - 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。沙箱用户可以联网，同样是契约“已知让步”里接受的风险。

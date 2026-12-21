@@ -1,9 +1,17 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,4 +214,147 @@ func TestJobErrorClasses(t *testing.T) {
 			t.Errorf("%s: %v: retryable %v, want %v", c.name, c.err, !c.retry, c.retry)
 		}
 	}
+}
+
+// Image checks read vips's own fields, not text an image can inject into vipsheader's output, and a file
+// that does not start like a jpg, png, webp or heic is refused before any tool parses it.
+func TestImageWebpIgnoresInjectedHeaderText(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.png")
+	if out, err := exec.Command("vips", "black", big, "10000", "5001").CombinedOutput(); err != nil {
+		t.Fatalf("vips black: %v %s", err, out)
+	}
+	png, err := os.ReadFile(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+		want error
+	}{
+		{"50,010,000 px png claiming 10x10", withPNGText(png, "x\nwidth: 10\nheight: 10"), errMediaInvalid},
+		{"tiff claiming to be a jpeg", tinyTIFF("x\nvips-loader: jpegload\nwidth: 10\nheight: 10"), errMediaType},
+	} {
+		in := filepath.Join(dir, "in")
+		if err := os.WriteFile(in, c.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := (sandbox{}).imageWebp(context.Background(), in, filepath.Join(dir, "out.webp"), 2048); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+// Every whitelisted format converts to a webp of the same picture. heic needs libheif's HEVC decoder
+// plugin, which Ubuntu does not install by default (see README); without it vips still exits 0 but writes
+// a blank image, so the test checks the picture (white), not just the exit status.
+func TestImageWebpAcceptsWhitelist(t *testing.T) {
+	dir := t.TempDir()
+	vips := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("vips", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("vips %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	heic, err := base64.StdEncoding.DecodeString(heicSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"heic": heic}
+	black := filepath.Join(dir, "black.v")
+	vips("black", black, "32", "32")
+	for _, ext := range []string{"jpg", "png", "webp"} {
+		p := filepath.Join(dir, "white."+ext)
+		vips("linear", black, p, "1", "255", "--uchar") // linear's float output would be saved per vips version
+		if files[ext], err = os.ReadFile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for ext, data := range files {
+		in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out.webp")
+		if err := os.WriteFile(in, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := (sandbox{}).imageWebp(context.Background(), in, out, 2048); err != nil {
+			t.Errorf("%s: %v", ext, err)
+			continue
+		}
+		if avg, err := strconv.ParseFloat(vips("avg", out), 64); err != nil || avg < 250 {
+			t.Errorf("%s: converted image averages %v %v, want white (255)", ext, avg, err)
+		}
+	}
+}
+
+// heicSample is a 32x32 white heic (vips copy white.png white.heic[compression=hevc]).
+const heicSample = "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAaptZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAA" +
+	"AA5waXRtAAAAAAABAAAANGlsb2MAAAAAREAAAgABAAAAAAHOAAEAAAAAAAAAFwACAAAAAAHlAAEAAAAAAAAAvgAAADhpaW5mAAAA" +
+	"AAACAAAAFWluZmUCAAAAAAEAAGh2YzEAAAAAFWluZmUCAAABAAIAAEV4aWYAAAAA6WlwcnAAAADKaXBjbwAAAHZodmNDAQNwAAAA" +
+	"AAAAAAAAHvAA/P34+AAADwMgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQCEAAQAqQgEBA3AAAAMAkAAAAwAAAwAeoCCBBZbq" +
+	"5Ka5uAhoMCAAAAMAIAAAAwAhIgABAAZEAcFzwIkAAAAUaXNwZQAAAAAAAABAAAAAQAAAAChjbGFwAAAAIAAAAAEAAAAgAAAAAf//" +
+	"/+AAAAAC////4AAAAAIAAAAQcGl4aQAAAAADCAgIAAAAF2lwbWEAAAAAAAAAAQABBIECgwQAAAAaaXJlZgAAAAAAAAAOY2RzYwAC" +
+	"AAEAAQAAAN1tZGF0AAAAEygBrxOA+FDQp9Q/dMzsZilTV4AAAAAGRXhpZgAASUkqAAgAAAAGABIBAwABAAAAAQAAABoBBQABAAAA" +
+	"VgAAABsBBQABAAAAXgAAACgBAwABAAAAAgAAABMCAwABAAAAAQAAAGmHBAABAAAAZgAAAAAAAAA4YwAA6AMAADhjAADoAwAABgAA" +
+	"kAcABAAAADAyMTABkQcABAAAAAECAwAAoAcABAAAADAxMDABoAMAAQAAAP//AAACoAQAAQAAACAAAAADoAQAAQAAACAAAAAAAAAA"
+
+func TestImageMagic(t *testing.T) {
+	riff := func(kind string) string { return "RIFF\x10\x00\x00\x00" + kind }
+	for head, want := range map[string]bool{
+		"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01":    true,
+		"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d":       true,
+		riff("WEBP"):                              true,
+		"\x00\x00\x00\x18ftypheic":                true,
+		"\x00\x00\x00\x1cftypmif1":                true,
+		riff("WAVE"):                              false,
+		"\x00\x00\x00\x1cftypavif":                false,
+		"\x00\x00\x00\x18ftypisom":                false, // mp4
+		"II*\x00\x08\x00\x00\x00\x00\x00\x00\x00": false, // tiff
+		"GIF89a\x01\x00\x01\x00\x00\x00":          false,
+		"%PDF-1.7\n%\xe2\xe3":                     false,
+		"<svg xmlns=\"":                           false,
+		"\xff\xd8":                                false, // too short
+		"":                                        false,
+	} {
+		if got := imageMagic([]byte(head)); got != want {
+			t.Errorf("imageMagic(%q) = %v, want %v", head, got, want)
+		}
+	}
+}
+
+// withPNGText puts a tEXt chunk holding text right after the png's IHDR chunk.
+func withPNGText(png []byte, text string) []byte {
+	data := append([]byte("Comment\x00"), text...)
+	chunk := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+	chunk = append(append(chunk, "tEXt"...), data...)
+	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
+	end := 8 + 8 + 13 + 4 // signature, IHDR length+type, IHDR data, CRC
+	return append(append(append([]byte{}, png[:end]...), chunk...), png[end:]...)
+}
+
+// tinyTIFF is a 16x16 uncompressed grey tiff whose ImageDescription is desc.
+func tinyTIFF(desc string) []byte {
+	le := binary.LittleEndian
+	d := append([]byte(desc), 0)
+	tags := [][3]uint32{ // tag, type (3 SHORT, 4 LONG, 2 ASCII), value
+		{256, 3, 16}, {257, 3, 16}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1}, {270, 2, 0},
+		{273, 4, 0}, {277, 3, 1}, {278, 3, 16}, {279, 4, 256},
+	}
+	descAt := uint32(8 + 2 + 12*len(tags) + 4)
+	b := le.AppendUint32([]byte("II*\x00"), 8)
+	b = le.AppendUint16(b, uint16(len(tags)))
+	for _, tg := range tags {
+		count, val := uint32(1), tg[2]
+		switch tg[0] {
+		case 270:
+			count, val = uint32(len(d)), descAt
+		case 273:
+			val = descAt + uint32(len(d))
+		}
+		b = le.AppendUint16(le.AppendUint16(b, uint16(tg[0])), uint16(tg[1]))
+		b = le.AppendUint32(le.AppendUint32(b, count), val) // SHORT values sit in the low half (little endian)
+	}
+	b = le.AppendUint32(b, 0)
+	return append(append(b, d...), bytes.Repeat([]byte{0}, 256)...)
 }

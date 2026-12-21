@@ -17,8 +17,6 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
 
-const maxDatetimeUnix = 253402300799 // 9999-12-31T23:59:59Z
-
 type Handler struct {
 	Store      *Store
 	Users      *user.Store
@@ -88,8 +86,7 @@ func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
 	if p.Cursor != nil {
 		sec, err1 := strconv.ParseInt(p.Cursor[0], 10, 64)
 		id, err2 := strconv.ParseUint(p.Cursor[1], 10, 64)
-		// Outside DATETIME's range the driver fails, which would surface as 500.
-		if err1 != nil || err2 != nil || sec < 0 || sec > maxDatetimeUnix {
+		if err1 != nil || err2 != nil || sec < 0 || sec > httpx.MaxDatetimeUnix {
 			httpx.WriteError(w, r, httpx.InvalidArgument("cursor"))
 			return
 		}

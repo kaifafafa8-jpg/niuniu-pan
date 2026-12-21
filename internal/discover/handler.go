@@ -70,7 +70,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 	if err == nil && p.Cursor != nil {
 		sec, err1 := strconv.ParseInt(p.Cursor[0], 10, 64)
 		id, err2 := strconv.ParseUint(p.Cursor[1], 10, 64)
-		if err1 != nil || err2 != nil {
+		if err1 != nil || err2 != nil || sec < 0 || sec > httpx.MaxDatetimeUnix {
 			err = httpx.InvalidArgument("cursor")
 		}
 		after = &feedCursor{PublishedAt: time.Unix(sec, 0).UTC(), ID: id}
