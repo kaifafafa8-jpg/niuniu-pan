@@ -37,7 +37,7 @@ function remove(f: Folder) {
       <button class="primary">新建</button>
     </form>
     <p v-if="error" class="err">{{ error }}</p>
-    <table v-if="folders.length">
+    <div v-if="folders.length" class="scroll"><table>
       <tr><th>名称</th><th>帖子</th><th>创建时间</th><th></th></tr>
       <tr v-for="f in folders" :key="f.id">
         <td class="wrap"><RouterLink :to="`/folders/${f.id}`">{{ f.name }}</RouterLink></td>
@@ -48,7 +48,7 @@ function remove(f: Folder) {
           <button :disabled="!!f.post_id" :title="f.post_id ? '已挂帖子的文件夹不能删除，先删帖子' : ''" @click="remove(f)">删除</button>
         </td>
       </tr>
-    </table>
+    </table></div>
     <p v-else class="empty">还没有文件夹。新建一个，再往里上传视频。</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>

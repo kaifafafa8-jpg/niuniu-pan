@@ -129,7 +129,7 @@ function remove(p: KolPost) {
   <section>
     <h3>我的帖子</h3>
     <p v-if="error" class="err">{{ error }}</p>
-    <table v-if="posts.length">
+    <div v-if="posts.length" class="scroll"><table>
       <tr><th></th><th>正文</th><th>文件夹</th><th>状态</th><th>发布时间</th><th></th></tr>
       <tr v-for="p in posts" :key="p.id">
         <td style="width: 64px">
@@ -148,7 +148,7 @@ function remove(p: KolPost) {
           <button @click="remove(p)">删除</button>
         </td>
       </tr>
-    </table>
+    </table></div>
     <p v-else class="empty">还没有帖子。</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>

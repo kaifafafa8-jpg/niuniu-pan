@@ -41,7 +41,9 @@ nav a { padding: 6px 8px; border-radius: 6px; text-decoration: none; color: var(
 nav a:hover { background: #f0eee6; color: var(--ink); }
 nav a.on { background: #f0eee6; color: var(--ink); font-weight: 600; }
 nav button.quiet { margin-top: auto; text-align: left; padding: 6px 8px; }
-.shell main { flex: 1; min-width: 0; max-width: 920px; padding: 40px 48px 80px; }
+/* No max width: on a 2K or 4K screen the lists use the whole width. Forms keep a readable length. */
+.shell main { flex: 1; min-width: 0; padding: 40px 48px 80px; }
+form { max-width: 720px; }
 
 section { margin-bottom: 48px; }
 h2 { margin: 0 0 20px; font: 600 26px/1.25 var(--serif); letter-spacing: -0.01em; }
@@ -68,14 +70,19 @@ button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row > input[type=text] { flex: 1; min-width: 200px; }
 .choice { display: inline-flex; gap: 6px; align-items: center; margin: 0 16px 0 0; color: var(--ink); font-size: 14px; }
-.err { color: var(--danger); }
 .muted { color: var(--muted); font-size: 13px; }
+.err { color: var(--danger); } /* after .muted: a small note that is an error stays red */
 .back { display: inline-block; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
 
 table { width: 100%; border-collapse: collapse; margin-top: 20px; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
-/* Only free text wraps; statuses, sizes and times stay on one line. */
-td.wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; }
+/* Only free text wraps; statuses, sizes and times stay on one line. The text column takes the spare width
+   but never less than 14em: when the window is too narrow, the table scrolls sideways (.scroll) instead of
+   wrapping a title one character per line. */
+td.wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; min-width: 14em; }
+.scroll { overflow-x: auto; }
+/* A hint under a status may wrap, so one unfinished upload does not widen the status column of every row. */
+td .note { white-space: normal; min-width: 6em; }
 th { color: var(--muted); font-weight: 400; font-size: 13px; }
 tr:hover td { background: #f5f3ec; }
 td.actions { white-space: nowrap; text-align: right; padding-right: 0; }
@@ -84,6 +91,18 @@ td.actions button { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
 .tag { display: inline-block; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; line-height: 20px; color: var(--muted); }
 input[type=file] { margin-top: 12px; font: inherit; color: var(--muted); }
 .thumb { width: 56px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; display: block; }
+.cover { width: 96px; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: #f0eee6; color: var(--muted); }
+.cover.small { width: 64px; flex: none; }
+.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+td.actions .btn { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
+.sortlist { list-style: none; margin: 20px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.sortlist.dragging { user-select: none; -webkit-user-select: none; cursor: grabbing; }
+.sortlist li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); background: var(--paper); }
+.sortlist li.lifted { background: var(--surface); box-shadow: 0 2px 10px rgba(31, 30, 29, .12); position: relative; }
+.sortlist .title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.handle { display: grid; place-items: center; width: 32px; height: 32px; flex: none; color: var(--muted); cursor: grab; touch-action: none; border-radius: 6px; }
+.handle:hover { background: #f0eee6; color: var(--ink); }
+.handle.off { opacity: .4; cursor: not-allowed; }
 .avatar { width: 88px; height: 88px; border-radius: 50%; object-fit: cover; border: 1px solid var(--line); background: #f0eee6; flex: none; }
 progress { width: 120px; height: 4px; vertical-align: middle; appearance: none; border: none; background: var(--line); border-radius: 2px; overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--line); }

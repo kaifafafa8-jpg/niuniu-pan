@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 import type { Upload } from './api'
 
 // Uploads run in the background of the single-page app, so switching pages does not stop them.
-// Keyed by target: "video:<folder>:<video>", "post:<post>:<slot>", "avatar".
+// Keyed by target: "video:<folder>:<video>", "post:<post>:<slot>", "avatar", "cover:<video>".
 export const uploads = reactive(new Map<string, { percent: number; error: string | null }>())
 // The running upload of each key and how to settle its send() promise, so a cancelled send still returns.
 const running = new Map<string, { u: tus.Upload; settle: (ok: boolean) => void }>()
@@ -56,8 +56,8 @@ function uploadErrorText(err: Error): string {
 
 // send uploads one file with tus. Folder videos (resume = true) keep their tus URL in localStorage,
 // so after the page is closed the KOL can pick the same file again and continue from what the worker
-// already has; the worker re-checks the token stored at creation on every resume. Post media and
-// avatars are small and are not resumed across page loads.
+// already has; the worker re-checks the token stored at creation on every resume. Post media, avatars and
+// covers are small and are not resumed across page loads.
 export function send(key: string, file: File, up: Upload | null, resume = false): Promise<boolean> {
   up ??= tokens.get(key) ?? null
   cancel(key)

@@ -610,6 +610,7 @@ func TestRule_DailyCleanup(t *testing.T) {
 	we.videos.Seed(media.SegmentObject(999_000_001, 0), []byte("orphan"), old)
 	we.videos.Seed(media.SegmentObject(999_000_001, 1), []byte("orphan"), old)
 	we.videos.Seed(media.SegmentObject(999_000_002, 0), []byte("young orphan"), start.Add(20*time.Hour))
+	we.videos.Seed("videos/not-a-video/0.ts", []byte("not ours to judge"), old)
 	we.public.Seed(media.AvatarObject(we.parseUint(k.id), "oldavatar"), []byte("x"), old)
 	we.public.Seed(media.AvatarObject(we.parseUint(k.id), "current"), []byte("x"), old)
 	we.exec(`UPDATE kols SET avatar_key = 'current' WHERE id = ?`, k.id)
@@ -643,6 +644,7 @@ func TestRule_DailyCleanup(t *testing.T) {
 		media.VideoPrefix(999_000_002):             1, // too young
 		media.VideoPrefix(pid):                     1, // playable
 		media.VideoPrefix(we.parseUint(queuedVid)): 1, // queued: may be uploading right now
+		"videos/not-a-video/":                      1, // no video id: left alone
 	} {
 		if got := len(we.videos.Keys(prefix)); got != want {
 			t.Fatalf("%s holds %d objects, want %d", prefix, got, want)

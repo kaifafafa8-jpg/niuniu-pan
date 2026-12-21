@@ -126,6 +126,27 @@ func (s *store) setAvatarKey(ctx context.Context, kolID uint64, key string) erro
 	return err
 }
 
+// switchCover sets a video's cover key and returns the one it replaced; found is false when the video is
+// gone. The read and the write share a row lock, so the old key returned is the one actually replaced.
+func (s *store) switchCover(ctx context.Context, videoID uint64, key string) (old *string, found bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT cover_key FROM videos WHERE id = ? FOR UPDATE`, videoID).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE videos SET cover_key = ? WHERE id = ?`, key, videoID); err != nil {
+		return nil, false, err
+	}
+	return old, true, tx.Commit()
+}
+
 // expireUploads fails videos and posts still waiting for their files after the token lifetime.
 func (s *store) expireUploads(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
@@ -176,10 +197,20 @@ func (s *store) statuses(ctx context.Context, table string, ids []uint64) (map[u
 
 // avatarKeys returns the current avatar key of each existing KOL ("" when none).
 func (s *store) avatarKeys(ctx context.Context, ids []uint64) (map[uint64]string, error) {
+	return s.keys(ctx, `SELECT id, COALESCE(avatar_key, '') FROM kols WHERE id IN `, ids)
+}
+
+// coverKeys returns the current cover key of each existing video ("" when none).
+func (s *store) coverKeys(ctx context.Context, ids []uint64) (map[uint64]string, error) {
+	return s.keys(ctx, `SELECT id, COALESCE(cover_key, '') FROM videos WHERE id IN `, ids)
+}
+
+// keys runs q, a query of (id, key) ending in "IN ", over ids in batches; absent ids are missing from the map.
+func (s *store) keys(ctx context.Context, q string, ids []uint64) (map[uint64]string, error) {
 	out := map[uint64]string{}
 	for len(ids) > 0 {
 		n := min(len(ids), 500)
-		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(avatar_key, '') FROM kols WHERE id IN (`+placeholders(n)+`)`, anys(ids[:n])...)
+		rows, err := s.db.QueryContext(ctx, q+`(`+placeholders(n)+`)`, anys(ids[:n])...)
 		if err != nil {
 			return nil, err
 		}

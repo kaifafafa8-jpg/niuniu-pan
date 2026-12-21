@@ -361,7 +361,8 @@ func TestRule_Pagination(t *testing.T) {
 	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=200"); len(got) != 100 {
 		t.Fatalf("limit=200 gave %d items, want 100", len(got))
 	}
-	for _, q := range []string{"limit=0", "limit=abc", "limit=-1", "cursor=!!!", "cursor=eA", "cursor=MXwy"} {
+	// "MQ" is "1", the one-field cursor of before v1.5; the list's cursor is (position, id) now.
+	for _, q := range []string{"limit=0", "limit=abc", "limit=-1", "cursor=!!!", "cursor=eA", "cursor=MQ", "cursor=MXwyfDM"} {
 		st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos?" + q, token: u.token})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 	}

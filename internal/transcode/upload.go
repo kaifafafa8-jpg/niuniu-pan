@@ -180,6 +180,14 @@ func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, postI
 		case st != videoUploading:
 			return 0, postInfo{}, errState
 		}
+	case sign.KindCover:
+		st, err := w.st.videoStatus(ctx, id)
+		if err != nil {
+			return 0, postInfo{}, err
+		}
+		if st == 0 {
+			return 0, postInfo{}, errNotFound
+		}
 	case sign.KindAvatar:
 		exists, _, err := w.st.avatarKey(ctx, id)
 		if err != nil {
@@ -352,6 +360,8 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 			err = w.finishVideo(ctx, job{id: id}, path, `, size_bytes = ?`, info.Size)
 		case c.Kind == sign.KindAvatar:
 			err = w.finishAvatar(ctx, id, path)
+		case c.Kind == sign.KindCover:
+			err = w.finishCover(ctx, id, path)
 		case p.mediaType == media.PostVideo:
 			err = w.finishVideo(ctx, job{post: true, id: id}, path, "")
 		default:
@@ -451,7 +461,7 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 // once (1 -> 3) and removes its stored images. If the post was deleted or failed meanwhile, the image
 // just stored is removed again (concurrency rule 1).
 func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, path string) error {
-	dir, err := w.convertImage(ctx, path, postImageSide)
+	dir, err := w.convertImage(ctx, path, postImageThumb)
 	if dir != "" {
 		defer w.box.removeTree(dir)
 	}
@@ -519,9 +529,9 @@ func (w *Worker) storedImages(ctx context.Context, prefix string, count int) (in
 	return n, err
 }
 
-// convertImage checks an uploaded image and converts it to out.webp (at most side pixels per side) in a
-// new job directory, which it returns ("" if none was made) for the caller to read and remove.
-func (w *Worker) convertImage(ctx context.Context, path string, side int) (string, error) {
+// convertImage checks an uploaded image and converts it to out.webp, sized by t, in a new job
+// directory, which it returns ("" if none was made) for the caller to read and remove.
+func (w *Worker) convertImage(ctx context.Context, path string, t thumb) (string, error) {
 	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "image-")
 	if err != nil {
 		return "", err
@@ -532,7 +542,7 @@ func (w *Worker) convertImage(ctx context.Context, path string, side int) (strin
 	if err := w.box.giveDir(dir); err != nil {
 		return dir, err
 	}
-	err = w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), side)
+	err = w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), t)
 	if terr := w.box.takeDir(dir); err == nil {
 		err = terr
 	}
@@ -552,7 +562,7 @@ func (w *Worker) putImage(ctx context.Context, dir, key string) error {
 // finishAvatar converts synchronously; on failure the avatar stays as it was. The old file is removed
 // after the switch (data rule 4); if that fails, the orphan sweep removes it.
 func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) error {
-	dir, err := w.convertImage(ctx, path, avatarSide)
+	dir, err := w.convertImage(ctx, path, avatarThumb)
 	if dir != "" {
 		defer w.box.removeTree(dir)
 	}
@@ -578,6 +588,47 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 	if old != nil {
 		if err := w.Public.Delete(ctx, []string{media.AvatarObject(kolID, *old)}); err != nil {
 			slog.Error("remove old avatar (the daily sweep retries)", "kol_id", kolID, "err", err.Error())
+		}
+	}
+	return nil
+}
+
+// finishCover converts synchronously into a new file name (so the CDN never serves a cached old cover),
+// switches the video to it, then removes the old file (data rule 4; the orphan sweep retries a failed
+// removal). If the video is deleted before the switch, the switch finds no row and the new file is
+// removed here (concurrency rule 1); if after, the API's delete of the video's covers removes it. On
+// failure the cover stays as it was.
+func (w *Worker) finishCover(ctx context.Context, videoID uint64, path string) error {
+	dir, err := w.convertImage(ctx, path, coverThumb)
+	if dir != "" {
+		defer w.box.removeTree(dir)
+	}
+	if err != nil {
+		slog.Info("cover rejected", "video_id", videoID, "err", err.Error())
+		return err
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	key := hex.EncodeToString(b)
+	obj := media.CoverObject(videoID, key)
+	if err := w.putImage(ctx, dir, obj); err != nil {
+		return err
+	}
+	old, found, err := w.st.switchCover(ctx, videoID, key)
+	if err != nil {
+		return err // the new file may stay unused; the orphan sweep removes it
+	}
+	if !found {
+		if err := w.Public.Delete(ctx, []string{obj}); err != nil {
+			slog.Error("remove cover of a deleted video (the daily sweep retries)", "video_id", videoID, "err", err.Error())
+		}
+		return errNotFound
+	}
+	if old != nil {
+		if err := w.Public.Delete(ctx, []string{media.CoverObject(videoID, *old)}); err != nil {
+			slog.Error("remove old cover (the daily sweep retries)", "video_id", videoID, "err", err.Error())
 		}
 	}
 	return nil

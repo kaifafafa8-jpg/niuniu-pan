@@ -34,7 +34,7 @@ const (
 
 type Worker struct {
 	DB *sql.DB
-	// Videos is the private bucket (paid HLS); Public holds avatars and post media.
+	// Videos is the private bucket (paid HLS); Public holds avatars, video covers and post media.
 	Videos, Public media.Bucket
 	// ContentKey seals each video's HLS key into videos.enc_key; UploadKey verifies upload tokens;
 	// PostDirKey derives posts' public directory names.
