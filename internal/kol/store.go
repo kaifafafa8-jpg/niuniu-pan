@@ -394,9 +394,9 @@ var ErrInvalidState = errors.New("status or content does not allow this")
 // SetVideoOrder stores the KOL's order of a folder: ids must be exactly the folder's videos, in any status,
 // each once; otherwise the list on the KOL's screen is stale and nothing changes (ErrInvalidState). The
 // folder lock keeps the set fixed meanwhile, since creating and deleting a video take it too, so the
-// videos are read without locks and updated by primary key. Locking them through the folder index would
-// take them in position order, with gap locks into the next folder, and deadlock with writers that lock
-// by id (the transcoder, the daily expiry) and with the next folder's own reorder.
+// videos are read without locks and then locked one by one through the primary key: only this folder's
+// rows, no gaps (concurrency rule 2). Locking them through the folder index took them in position order
+// with gap locks into the next folder, and deadlocked with the next folder's reorder and the daily expiry.
 func (s *Store) SetVideoOrder(ctx context.Context, kolID, folderID uint64, ids []uint64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -434,14 +434,15 @@ func (s *Store) SetVideoOrder(ctx context.Context, kolID, folderID uint64, ids [
 	if len(ids) == 0 {
 		return nil
 	}
-	// FIELD gives each id its 1-based place in the list, all in one statement. No folder_id condition: the
-	// ids are the folder's, and it could make MySQL go through the folder index again.
+	// FIELD gives each id its 1-based place in the list, all in one statement. FORCE INDEX: when the folder
+	// holds a good part of a small table, MySQL would rather scan the whole primary key and lock every row
+	// of every folder. No folder_id condition either: the ids are the folder's.
 	args := []any{}
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	list := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	_, err = tx.ExecContext(ctx, `UPDATE videos SET position = FIELD(id, `+list+`) WHERE id IN (`+list+`)`,
+	_, err = tx.ExecContext(ctx, `UPDATE videos FORCE INDEX (PRIMARY) SET position = FIELD(id, `+list+`) WHERE id IN (`+list+`)`,
 		append(args, args...)...)
 	if err != nil {
 		return err

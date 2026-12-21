@@ -393,12 +393,13 @@ func TestRule_SavedFolderVideoCount(t *testing.T) {
 	}
 }
 
-// TestRule_VideoOrderNoDeadlock: reordering a folder runs alongside every other writer of videos rows
-// without a deadlock (which MySQL resolves by failing one side: a 500 for the KOL, or a lost transcoder
-// update). The competitors: the transcoder's status updates on the same folder's videos, the daily
-// expiry of stale uploads, and another KOL reordering and adding videos in the neighbouring folder.
-// Locking the folder's rows through the folder index used to deadlock with each of them: a status in
-// the index, gap locks shared with the next folder, and position order against id order.
+// TestRule_VideoOrderNoDeadlock: reordering a folder runs alongside the transcoder's status updates on the
+// same videos and another KOL reordering and adding videos in the neighbouring folder, without a
+// deadlock (which MySQL resolves by failing one side: a 500 for the KOL, or a lost transcoder update).
+// Locking the folder's rows through the folder index deadlocked with the neighbour (gap locks shared
+// with the next folder). The daily expiry is not a competitor here: it deadlocks with the transcoder's
+// updates on its own, a separate known issue; TestRule_VideoOrderLocksOnlyItsRows pins what keeps the
+// reorder out of its way: only the folder's own rows, by primary key, no gaps.
 func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	k, k2 := e.newKol(), e.newKol()
@@ -460,11 +461,6 @@ func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 			}
 		})
 	}
-	loop(func(int) { // the daily expiry, with a cutoff that matches nothing
-		if _, err := testDB.Exec(`UPDATE videos SET status = 4 WHERE status = 1 AND created_at < ?`, e.now.Add(-time.Hour)); err != nil {
-			fail("expire uploads", err)
-		}
-	})
 	loop(func(i int) { // the neighbouring folder: reorders, and now and then a new video
 		order := next
 		if i%2 == 1 {
@@ -545,5 +541,84 @@ func TestRule_DeleteFolderNoDeadlockWithTranscoder(t *testing.T) {
 	}
 	if n := failed.Load(); n != 0 {
 		t.Fatalf("%d status updates failed while folders were deleted, e.g. %v", n, first.Load())
+	}
+}
+
+// TestRule_VideoOrderLocksOnlyItsRows: reordering a folder locks exactly its own videos' rows, by
+// primary key and without gaps, whatever plan MySQL would pick on its own (in a small table it scans the
+// whole primary key, locking every folder's videos). The reorder is stopped on the folder's last video,
+// which another transaction holds, and the locks it holds by then are read from performance_schema.
+func TestRule_VideoOrderLocksOnlyItsRows(t *testing.T) {
+	e := newEnv(t)
+	k, k2 := e.newKol(), e.newKol()
+	f, f2 := e.kolFolder(k, "mine"), e.kolFolder(k2, "other")
+	var mine []string
+	for range 30 {
+		v, _ := e.kolVideo(k, f, 1)
+		mine = append(mine, v)
+		e.kolVideo(k2, f2, 1) // ids interleave with the other folder's
+	}
+	e.exec(`ANALYZE TABLE videos`)
+	tx, err := testDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT id FROM videos WHERE id = ? FOR UPDATE`, mine[len(mine)-1]); err != nil {
+		t.Fatal(err)
+	}
+	var holder uint64
+	if err := tx.QueryRow(`SELECT trx_id FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- e.raw(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token,
+			body: map[string]any{"video_ids": mine}})
+	}()
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := testDB.QueryRow(`SELECT COUNT(*) FROM performance_schema.data_locks
+			WHERE object_name = 'videos' AND lock_status = 'WAITING'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the reorder never waited for the held video")
+		}
+	}
+	own := map[string]bool{}
+	for _, id := range mine {
+		own[id] = true
+	}
+	rows, err := testDB.Query(`SELECT COALESCE(index_name, ''), lock_mode, COALESCE(lock_data, '') FROM performance_schema.data_locks
+		WHERE object_name = 'videos' AND lock_type = 'RECORD' AND engine_transaction_id <> ?`, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bad []string
+	for rows.Next() {
+		var index, mode, data string
+		if err := rows.Scan(&index, &mode, &data); err != nil {
+			t.Fatal(err)
+		}
+		// The supremum of a page is locked when a listed id is the first of the next page; ids only grow,
+		// so no insert ever waits on it.
+		if index == "PRIMARY" && data == "supremum pseudo-record" {
+			continue
+		}
+		if index != "PRIMARY" || !own[data] || !strings.Contains(mode, "REC_NOT_GAP") {
+			bad = append(bad, fmt.Sprintf("%s %s %s", index, mode, data))
+		}
+	}
+	rows.Close()
+	tx.Rollback()
+	if w := <-done; w.Code != http.StatusNoContent {
+		t.Fatalf("reorder = %d %s", w.Code, w.Body)
+	}
+	if len(bad) > 0 {
+		t.Fatalf("the reorder locked %d rows or ranges beyond its folder's videos, e.g. %v", len(bad), bad[:min(len(bad), 5)])
 	}
 }
