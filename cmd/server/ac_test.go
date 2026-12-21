@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -280,25 +281,56 @@ func TestAC12_MembershipComesFromExpiryAndServerTime(t *testing.T) {
 	check(false, 0)
 }
 
-func TestAC26_DriveAPIRejectsForeignOrigin(t *testing.T) {
+// registration is a line of main.go that registers a route; routeLine parses one into method, host
+// variable and path pattern.
+var (
+	registration = regexp.MustCompile(`\.Handle(?:Func)?\(`)
+	routeLine    = regexp.MustCompile(`(?m)^\s*\w+\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
+	pathParam    = regexp.MustCompile(`\{\w+\}`)
+)
+
+// AC26 for every route at once: the cases come from the registrations in main.go, so a route added later
+// is covered without touching this test. The price is coupling to how main.go registers routes: a
+// .Handle/.HandleFunc call this parser cannot read fails the count check below. A route registered some
+// other way (outside main.go, or through a helper) is not seen at all. Every route of domain2 and kol.domain2 except /hls/ answers
+// FORBIDDEN_ORIGIN to any other origin, before the (bogus) token is looked at, and not to its own origin.
+func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := routeLine.FindAllStringSubmatch(string(src), -1)
+	// All registrations but the catch-all "/" must have been parsed, or a route would go untested.
+	if n := len(registration.FindAllIndex(src, -1)) - 1; n < 1 || len(routes) != n {
+		t.Fatalf("parsed %d routes of %d registrations in main.go", len(routes), n)
+	}
 	e := newEnv(t)
-	st, out := e.do(call{method: "POST", path: "/api/v1/users", origin: "https://" + discoverHost})
-	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-
+	hosts := map[string]string{"driveHost": driveHost, "kolHost": kolHost, "discoverHost": discoverHost}
+	for _, r := range routes {
+		method, host, path := r[1], hosts[r[2]], pathParam.ReplaceAllString(r[3], "1")
+		switch {
+		case host == "":
+			t.Fatalf("route %q on unknown host variable %s", r[0], r[2])
+		case host == discoverHost || host == driveHost && strings.HasPrefix(path, "/api/v1/hls/"):
+			continue // no Origin check on the discover domain (same origin as its page) nor on /hls/ (rule 13)
+		}
+		own := "https://" + host
+		for _, origin := range []string{"https://" + discoverHost, "https://" + driveHost, "https://" + kolHost,
+			"http://" + host, own + ".evil.test", "null"} {
+			if origin == own {
+				continue
+			}
+			st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: origin, body: map[string]any{}})
+			if st != http.StatusForbidden || errCode(out) != "FORBIDDEN_ORIGIN" {
+				t.Errorf("%s %s%s from %s = %d %v, want 403 FORBIDDEN_ORIGIN", method, host, path, origin, st, out)
+			}
+		}
+		// From its own origin the request reaches the route: 401 for the bogus token, or what the route answers.
+		if st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: own, body: map[string]any{}}); st == http.StatusNotFound || errCode(out) == "FORBIDDEN_ORIGIN" {
+			t.Errorf("%s %s%s from its own origin = %d %v", method, host, path, st, out)
+		}
+	}
 	u := e.createUser()
-	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + discoverHost})
-	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-
-	st, out = e.do(call{method: "POST", path: "/api/v1/saves", token: u.token, body: map[string]string{"folder_id": "1"}, origin: "https://" + discoverHost})
-	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-
-	st, out = e.do(call{method: "POST", path: "/api/v1/sessions", body: map[string]string{"recovery_code": u.code}, origin: "null"})
-	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-
-	// v1.3: the KOL back office is a foreign origin to the drive API too.
-	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + kolHost})
-	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-
 	if st, _ := e.do(call{method: "GET", path: "/api/v1/me", token: u.token, origin: "https://" + driveHost}); st != http.StatusOK {
 		t.Fatalf("same-origin request got %d", st)
 	}
@@ -341,6 +373,10 @@ func TestRule_SingleSession(t *testing.T) {
 	expectHLSErr(t, e.fetch(oldKey), http.StatusForbidden, "SIGNATURE_INVALID")
 	fresh := e.playURL(out["session_token"].(string), v, "preview")
 	expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(fresh), 3))))
+	// sid is signed: the old URLs with the new session's sid swapped in do not pass either.
+	sid := mustQuery(t, fresh, "sid")
+	expectHLSErr(t, e.fetch(setQuery(oldM3u8, "sid", sid)), http.StatusForbidden, "SIGNATURE_INVALID")
+	expectHLSErr(t, e.fetch(setQuery(oldKey, "sid", sid)), http.StatusForbidden, "SIGNATURE_INVALID")
 }
 
 func TestRule_HostWhitelist(t *testing.T) {

@@ -34,6 +34,9 @@ func (e *env) kolPage(kolID, token string) map[string]any {
 func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.newKol(), e.newKol()
+	// Created first, published last (an image post whose last image arrives late): the feed sorts by
+	// published_at, not by id.
+	late, _ := e.kolPost(a, e.kolFolder(a, "late"), "", 1, 1)
 	var all, ofA []string
 	for i := range 5 {
 		k := a
@@ -49,11 +52,24 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 			e.now = e.now.Add(time.Second) // posts 2 and 3 share a second: the id breaks the tie
 		}
 	}
+	e.exec(`UPDATE posts SET status = 5, published_at = ? WHERE id = ?`, e.now, late["id"]) // as the transcoder publishes
+	all, ofA = append([]string{late["id"].(string)}, all...), append([]string{late["id"].(string)}, ofA...)
+
+	// Every other status stays out of both feeds.
 	hidden, _ := e.kolPost(a, e.kolFolder(a, "h"), "t", 0, 0)
 	e.kolDo(a, "PUT", "/posts/"+hidden["id"].(string)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	e.kolPost(a, e.kolFolder(a, "u"), "", 1, 1) // uploading
+	uploading, _ := e.kolPost(a, e.kolFolder(a, "u"), "", 1, 1)
+	processing, _ := e.kolPost(a, e.kolFolder(a, "p"), "", 2, 1)
+	failed, _ := e.kolPost(a, e.kolFolder(a, "x"), "", 1, 1)
+	e.exec(`UPDATE posts SET status = 2 WHERE id = ?`, processing["id"])
+	e.exec(`UPDATE posts SET status = 3 WHERE id = ?`, failed["id"])
+	excluded := map[string]bool{}
+	for _, p := range []map[string]any{hidden, uploading, processing, failed} {
+		excluded[p["id"].(string)] = true
+	}
 
-	// The feed is shared by every test in the database, so only this test's posts are compared.
+	// The feed is shared by every test in the database, so only this test's posts are compared, over
+	// every page.
 	mine := map[string]bool{}
 	for _, id := range all {
 		mine[id] = true
@@ -67,7 +83,11 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 				t.Fatalf("feed = %d %v", st, out)
 			}
 			for _, it := range out["items"].([]any) {
-				if id := it.(map[string]any)["id"].(string); mine[id] {
+				id := it.(map[string]any)["id"].(string)
+				if excluded[id] {
+					t.Fatalf("feed%s lists post %s, which is not published", query, id)
+				}
+				if mine[id] {
 					got = append(got, id)
 				}
 			}
