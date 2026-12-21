@@ -39,6 +39,10 @@ func ParsePage(r *http.Request, want int) (Page, error) {
 	return p, nil
 }
 
+// MaxDatetimeUnix is 9999-12-31T23:59:59Z, the end of MySQL's DATETIME. A cursor time outside 0..this is
+// a bad argument: the driver would fail on it, which would surface as 500.
+const MaxDatetimeUnix = 253402300799
+
 // Cursor encodes the sort key of the last item; clients must treat it as opaque.
 func Cursor(fields ...string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Join(fields, "|")))

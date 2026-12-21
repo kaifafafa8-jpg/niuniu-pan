@@ -196,3 +196,13 @@ func TestRule_RateLimitBadDiscoverTokens(t *testing.T) {
 		t.Fatalf("valid token limited: %d", st)
 	}
 }
+
+// A well-formed feed cursor outside DATETIME's range is a bad argument, as on /saves, not a 500.
+func TestRule_FeedCursorOutOfRange(t *testing.T) {
+	e := newEnv(t)
+	// "99999999999999|1", "-1|1", "253402300800|1" (one second past 9999-12-31)
+	for _, cur := range []string{"OTk5OTk5OTk5OTk5OTl8MQ", "LTF8MQ", "MjUzNDAyMzAwODAwfDE"} {
+		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?cursor=" + cur})
+		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+	}
+}
