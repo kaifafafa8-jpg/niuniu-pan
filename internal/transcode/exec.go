@@ -48,8 +48,9 @@ func (t thumb) args() []string {
 }
 
 // tooThin: vips enlarges the whole image before it crops, so a fill of a very thin image (20000x2 needs
-// 3 GB and 20 s) holds far more than maxPixels. Both orientations count, because vips first turns the
-// image upright by its EXIF orientation, which the header's width and height do not reflect.
+// gigabytes and tens of seconds) holds far more than maxPixels. Both orientations count, because vips
+// first turns the image upright by its EXIF orientation, which the header's width and height do not
+// reflect.
 func (t thumb) tooThin(w, h int) bool {
 	if !t.fill {
 		return false

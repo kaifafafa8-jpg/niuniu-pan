@@ -321,7 +321,7 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := httpx.ParsePage(r, 2)
-	var after *videoCursor
+	var after videoCursor
 	if err == nil && p.Cursor != nil {
 		after, err = parseVideoCursor(p.Cursor)
 	}
@@ -348,13 +348,13 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseVideoCursor reads the (position, id) cursor of a folder's video list.
-func parseVideoCursor(c []string) (*videoCursor, error) {
+func parseVideoCursor(c []string) (videoCursor, error) {
 	pos, err1 := strconv.ParseUint(c[0], 10, 32)
 	id, err2 := strconv.ParseUint(c[1], 10, 64)
 	if err1 != nil || err2 != nil {
-		return nil, httpx.InvalidArgument("cursor")
+		return videoCursor{}, httpx.InvalidArgument("cursor")
 	}
-	return &videoCursor{Position: uint32(pos), ID: id}, nil
+	return videoCursor{Position: uint32(pos), ID: id}, nil
 }
 
 // videoCursorString is the cursor after a video at this position.

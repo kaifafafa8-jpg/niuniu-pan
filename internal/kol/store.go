@@ -267,14 +267,11 @@ type videoCursor struct {
 	ID       uint64
 }
 
-// FolderVideos lists every video of the folder, any status, in the KOL's order; after is nil on the first
-// page. It sorts one folder's rows past the (folder_id, status, ...) index, which is the user's list's.
-func (s *Store) FolderVideos(ctx context.Context, kolID, folderID uint64, after *videoCursor, limit int) ([]videoRow, error) {
+// FolderVideos lists every video of the folder, any status, in the KOL's order; after is the last
+// (position, id) of the previous page, zero on the first.
+func (s *Store) FolderVideos(ctx context.Context, kolID, folderID uint64, after videoCursor, limit int) ([]videoRow, error) {
 	if err := s.ownsFolder(ctx, s.DB, kolID, folderID, ""); err != nil {
 		return nil, err
-	}
-	if after == nil {
-		after = &videoCursor{}
 	}
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT `+videoColumns+` FROM videos v WHERE v.folder_id = ? AND (v.position > ? OR v.position = ? AND v.id > ?)

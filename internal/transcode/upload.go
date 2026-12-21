@@ -595,9 +595,8 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 
 // finishCover converts synchronously into a new file name (so the CDN never serves a cached old cover),
 // switches the video to it, then removes the old file (data rule 4; the orphan sweep retries a failed
-// removal). The video may be deleted meanwhile, in any of three places: before the store, the API's
-// prefix delete after its commit removes the new file; between the store and the switch, the switch finds
-// no row and removes it here (concurrency rule 1); after the switch, the API's delete removes it. On
+// removal). If the video is deleted before the switch, the switch finds no row and the new file is
+// removed here (concurrency rule 1); if after, the API's delete of the video's covers removes it. On
 // failure the cover stays as it was.
 func (w *Worker) finishCover(ctx context.Context, videoID uint64, path string) error {
 	dir, err := w.convertImage(ctx, path, coverThumb)
