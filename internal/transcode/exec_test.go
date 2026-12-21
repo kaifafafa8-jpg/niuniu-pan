@@ -268,7 +268,7 @@ func TestImageWebpAcceptsWhitelist(t *testing.T) {
 	vips("black", black, "32", "32")
 	for _, ext := range []string{"jpg", "png", "webp"} {
 		p := filepath.Join(dir, "white."+ext)
-		vips("linear", black, p, "1", "255")
+		vips("linear", black, p, "1", "255", "--uchar") // linear's float output would be saved per vips version
 		if files[ext], err = os.ReadFile(p); err != nil {
 			t.Fatal(err)
 		}
