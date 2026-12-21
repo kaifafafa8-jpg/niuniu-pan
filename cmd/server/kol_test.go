@@ -395,10 +395,10 @@ func (e *env) waitNoObjects(prefix string) {
 	e.t.Fatalf("objects under %s were not deleted: %v", prefix, e.videos.Keys(prefix))
 }
 
-// Concurrency rule 2: creating a video, posting, deleting a folder and setting the video order each lock
-// the folder row first. Each
-// case holds that lock in a transaction of its own, as the competing operation would: the request must
-// wait for it, then see the folder as that transaction left it.
+// Concurrency rule 2: creating a video, posting, deleting a folder, setting the video order, deleting a
+// video and renaming one each lock the folder row first. Each case holds that lock in a transaction of its
+// own, as the competing operation would: the request must wait for it, then see the folder as that
+// transaction left it.
 func TestRule_FolderLockedFirst(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
@@ -498,6 +498,18 @@ func TestRule_FolderLockedFirst(t *testing.T) {
 	expectErr(t, st, out, http.StatusConflict, "FOLDER_HAS_POST")
 	if n := count(`SELECT COUNT(*) FROM folders WHERE id = ?`, f); n != 1 {
 		t.Fatal("folder deleted under its post")
+	}
+
+	// Deleting and renaming a video wait too: the video order reads the folder's videos without locking
+	// them, trusting the folder lock to keep the set fixed.
+	f = e.kolFolder(k, "video edits")
+	v, _ := e.kolVideo(k, f, 1)
+	if st, out := race(f, "FOR SHARE", call{method: "PATCH", path: "/api/v1/kol/videos/" + v, token: k.token,
+		body: map[string]any{"title": "renamed"}}, nil); st != http.StatusOK {
+		t.Fatalf("rename against a save's lock = %d %v, want 200", st, out)
+	}
+	if st, out := race(f, "FOR SHARE", call{method: "DELETE", path: "/api/v1/kol/videos/" + v, token: k.token}, nil); st != http.StatusNoContent {
+		t.Fatalf("delete video against a save's lock = %d %v, want 204", st, out)
 	}
 
 	// The video order waits for a save's FOR SHARE too, and checks the folder's videos only once it holds
