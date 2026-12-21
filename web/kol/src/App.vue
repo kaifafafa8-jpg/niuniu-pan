@@ -81,6 +81,8 @@ th, td { text-align: left; padding: 10px 16px 10px 0; border-bottom: 1px solid v
    wrapping a title one character per line. */
 td.wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; min-width: 14em; }
 .scroll { overflow-x: auto; }
+/* A hint under a status may wrap, so one unfinished upload does not widen the status column of every row. */
+td .note { white-space: normal; min-width: 6em; }
 th { color: var(--muted); font-weight: 400; font-size: 13px; }
 tr:hover td { background: #f5f3ec; }
 td.actions { white-space: nowrap; text-align: right; padding-right: 0; }

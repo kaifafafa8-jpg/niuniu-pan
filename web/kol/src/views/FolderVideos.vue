@@ -196,7 +196,7 @@ function stopSorting() {
             <template v-else-if="v.status === 1">
               <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
               <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
-              <div class="muted">续传不了就删除后重新上传</div>
+              <div class="muted note">续传不了就删除后重新上传</div>
             </template>
             <template v-else>{{ videoStatus[v.status] }}</template>
           </td>
