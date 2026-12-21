@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -368,19 +369,21 @@ func (h *Handler) SetVideoOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Raw first, so a body that is JSON but whose video_ids is not an array of strings names video_ids.
 	var req struct {
-		VideoIDs []string `json:"video_ids"`
+		VideoIDs json.RawMessage `json:"video_ids"`
 	}
 	if err := httpx.DecodeLargeJSON(w, r, &req); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if req.VideoIDs == nil {
+	var strs []string
+	if json.Unmarshal(req.VideoIDs, &strs) != nil || strs == nil {
 		writeError(w, r, httpx.InvalidArgument("video_ids"))
 		return
 	}
-	ids := make([]uint64, len(req.VideoIDs))
-	for i, s := range req.VideoIDs {
+	ids := make([]uint64, len(strs))
+	for i, s := range strs {
 		id, err := strconv.ParseUint(s, 10, 64)
 		if err != nil {
 			writeError(w, r, httpx.InvalidArgument("video_ids"))

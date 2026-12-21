@@ -284,10 +284,10 @@ func TestRule_VideoOrderMustMatchFolder(t *testing.T) {
 			t.Fatalf("%s: order changed to %s", name, got)
 		}
 	}
-	for _, body := range []string{`{}`, `{"video_ids":null}`, `{"video_ids":"1,2"}`, `{"video_ids":[1,2]}`, `{"video_ids":["1","x"]}`, `{"video_ids":["-1"]}`} {
+	for _, body := range []string{`{}`, `{"video_ids":null}`, `{"video_ids":"1,2"}`, `{"video_ids":[1,2]}`, `{"video_ids":["1",null]}`, `{"video_ids":["1","x"]}`, `{"video_ids":["-1"]}`, `{"video_ids":{"a":"1"}}`} {
 		st, out := e.do(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token, body: json.RawMessage(body)})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-		if field := out["error"].(map[string]any)["field"]; field != "video_ids" && field != "body" {
+		if field := out["error"].(map[string]any)["field"]; field != "video_ids" {
 			t.Fatalf("%s: field %v", body, field)
 		}
 	}
