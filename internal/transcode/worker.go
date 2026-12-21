@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	tusd "github.com/tus/tusd/v2/pkg/handler"
+
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
@@ -37,7 +39,7 @@ type Worker struct {
 	// ContentKey seals each video's HLS key into videos.enc_key; UploadKey verifies upload tokens;
 	// PostDirKey derives posts' public directory names.
 	ContentKey, UploadKey, PostDirKey []byte
-	// Dir is the data disk: tus/ (partial uploads), originals/ (complete files waiting for ffmpeg),
+	// Dir is the data disk: tus/ (uploads not finished yet), originals/ (complete files waiting for ffmpeg),
 	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
 	// job.name: "123" for video 123, "p123" for post 123.
 	Dir string
@@ -57,7 +59,10 @@ type Worker struct {
 	kick    chan struct{}
 	// current is the one live tus upload per slot (see preCreate); guarded by mu.
 	current map[string]string
-	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, move, 1 -> 2) and
+	// pending are the complete uploads whose finish failed for a reason other than the upload itself; the
+	// queue finishes them again at every poll (see finish). Guarded by mu.
+	pending map[string]tusd.FileInfo
+	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, link, 1 -> 2) and
 	// the cleanup of a video's local files. One lock per busy slot, so a slow finish (ffprobe, an avatar's
 	// COS upload) never holds up another slot. Guarded by mu.
 	slotLocks map[string]*slotLock
@@ -146,6 +151,7 @@ func (w *Worker) Init() error {
 	// Outputs the sandbox user writes must stay readable to the worker, whatever umask the service got.
 	syscall.Umask(0o022)
 	w.running, w.kick, w.current = map[job]bool{}, make(chan struct{}, 1), map[string]string{}
+	w.pending = map[string]tusd.FileInfo{}
 	w.slotLocks = map[string]*slotLock{}
 	for _, d := range []string{"", "tus", "originals", "work", "starts"} {
 		if err := os.MkdirAll(filepath.Join(w.Dir, d), 0o711); err != nil {
@@ -176,13 +182,15 @@ func (w *Worker) Kick() {
 }
 
 // RunQueue is the video queue. The queue is the database: every video and video post in status 2. A
-// restart therefore resumes on its own, and so does a crash in the middle of a job.
+// restart therefore resumes on its own, and so does a crash in the middle of a job. Each round first
+// finishes the pending uploads, which may queue jobs.
 func (w *Worker) RunQueue(ctx context.Context) {
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
+		w.finishPending(ctx)
 		if err := w.fill(ctx, &wg); err != nil && ctx.Err() == nil {
 			slog.Error("queue", "err", err.Error())
 		}
@@ -213,11 +221,13 @@ func (w *Worker) fill(ctx context.Context, wg *sync.WaitGroup) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w.process(ctx, j)
+			settled := w.process(ctx, j)
 			w.mu.Lock()
 			delete(w.running, j)
 			w.mu.Unlock()
-			w.Kick()
+			if settled {
+				w.Kick() // its slot is free; a job that is to be retried waits for the next poll instead
+			}
 		}()
 	}
 	return nil
@@ -235,42 +245,62 @@ func (w *Worker) ProcessPost(ctx context.Context, id uint64) { w.process(ctx, jo
 
 // process turns one queued job into its output: encrypted HLS for a folder video, a public mp4 for a
 // video post. Every outcome ends in exactly one of: the done status with its objects stored; the failed
-// status with nothing stored; the row gone or changed, with what this run stored removed again
-// (concurrency rule 1); or a shutdown, which leaves status 2 for the next start.
-func (w *Worker) process(ctx context.Context, j job) {
+// status (a verdict on the file, or too many starts) with nothing stored; the row gone, with what this run
+// stored removed again (concurrency rule 1); or status 2 kept for a later start: after a shutdown, a crash
+// of the tool (counted against maxStarts) or a failure of the machine, the storage or the database (not
+// counted: it says nothing about the file, and must not cost the KOL the upload). settled reports whether
+// the job left the queue.
+func (w *Worker) process(ctx context.Context, j job) (settled bool) {
 	log := slog.With("job", j.name())
+	// The queue was listed before this job was marked running, so a start just before may have settled
+	// it since. Only a queued job may run: a second run would re-encode, and remove, a finished output.
+	st, err := w.st.statuses(ctx, j.table(), []uint64{j.id})
+	if err != nil {
+		log.Error("job status", "err", err.Error())
+		return false
+	}
+	if st[j.id] != rowQueued {
+		w.cleanLocal(j)
+		return true
+	}
 	starts, err := w.countStart(j)
 	if err != nil {
 		log.Error("start counter", "err", err.Error())
-		return
+		return false
 	}
 	if starts > maxStarts {
 		log.Error("too many starts, giving up", "starts", starts-1)
-		w.fail(ctx, j)
-		return
+		return w.fail(ctx, j)
 	}
 	if _, err := os.Stat(w.original(j)); err != nil {
 		log.Error("original missing", "err", err.Error())
-		w.fail(ctx, j)
-		return
+		return w.fail(ctx, j)
 	}
 	if j.post {
 		err = w.encodePost(ctx, j)
 	} else {
 		err = w.encode(ctx, j)
 	}
-	if ctx.Err() != nil {
+	switch {
+	case err == nil:
+		w.cleanLocal(j)
+		return true
+	case ctx.Err() != nil:
 		// Shutting down: this start was not a crash, so it does not count against the file.
 		w.uncountStart(j, starts)
 		w.box.removeTree(w.workDir(j))
-		return
-	}
-	if err != nil {
+		return false
+	case verdict(err):
 		log.Error("transcode failed", "err", err.Error())
-		w.fail(ctx, j)
-		return
+		return w.fail(ctx, j)
+	case crashed(err):
+		log.Error("tool crashed, retrying at the next poll", "starts", starts, "err", err.Error())
+		return false
+	default:
+		log.Error("transcode interrupted, retrying at the next poll", "err", err.Error())
+		w.uncountStart(j, starts)
+		return false
 	}
-	w.cleanLocal(j)
 }
 
 // encode runs ffmpeg on a folder video, stores the segments and commits status 3.
@@ -322,9 +352,9 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 		return err
 	}
 	if !ok {
-		// Deleted (or changed) while transcoding: take back what this run stored.
+		// Deleted while transcoding: take back what this run stored.
 		slog.Info("video gone before commit, removing its segments", "video_id", id)
-		w.removeObjects(j)
+		w.removeUnlessLive(ctx, j)
 	}
 	return nil
 }
@@ -367,7 +397,7 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	}
 	if !ok {
 		slog.Info("post gone before commit, removing its video", "post_id", j.id)
-		w.removeObjects(j)
+		w.removeUnlessLive(ctx, j)
 	}
 	return nil
 }
@@ -415,14 +445,32 @@ feed:
 	}
 }
 
-// fail marks the job failed if it is still queued, then removes whatever it stored.
-func (w *Worker) fail(ctx context.Context, j job) {
+// fail marks the job failed if it is still queued, then removes whatever it stored and its local files.
+// It reports whether the job left the queue.
+func (w *Worker) fail(ctx context.Context, j job) bool {
 	if _, err := w.st.transition(ctx, j.table(), j.id, rowQueued, j.failed(), ""); err != nil {
 		slog.Error("mark failed", "job", j.name(), "err", err.Error())
-		return // stays queued; the next start retries and counts against maxStarts
+		return false // stays queued; the next start retries and counts against maxStarts
+	}
+	w.removeUnlessLive(ctx, j)
+	w.cleanLocal(j)
+	return true
+}
+
+// removeUnlessLive removes the job's stored objects once its row is gone or failed, and never otherwise:
+// a row in any other status (above all done) means the objects are its playable video or published post.
+// When the status cannot be read, the objects stay for the daily sweep, which applies the same rule.
+func (w *Worker) removeUnlessLive(ctx context.Context, j job) {
+	st, err := w.st.statuses(ctx, j.table(), []uint64{j.id})
+	if err != nil {
+		slog.Error("job status, its objects are left to the daily sweep", "job", j.name(), "err", err.Error())
+		return
+	}
+	if s, exists := st[j.id]; exists && s != j.failed() {
+		slog.Error("row is live, its objects stay", "job", j.name(), "status", s)
+		return
 	}
 	w.removeObjects(j)
-	w.cleanLocal(j)
 }
 
 // removeObjects deletes every stored object of a folder video (its segments) or of a post (all media).

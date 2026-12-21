@@ -206,9 +206,9 @@ func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, postI
 }
 
 // preCreate validates the token and the target, then makes the new upload the only one of its slot: under
-// the slot's lock it picks the upload id, deletes the previous unfinished upload of the slot and records
-// the new id as current. PATCH and HEAD answer only the current id, so however often a token is used it
-// holds at most one partial file on disk, and a new upload replaces an abandoned one.
+// the slot's lock it picks the upload id, deletes the slot's previous upload (partial, or complete and
+// pending) and records the new id as current. PATCH and HEAD answer only the current id, so however often
+// a token is used it holds at most one upload on disk, and a new upload replaces an abandoned one.
 func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
 	c, err := w.claims(hook.Upload)
 	if err == nil && hook.Upload.SizeIsDeferred {
@@ -231,8 +231,7 @@ func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInf
 	}
 	id := hex.EncodeToString(b)
 	if old := w.setCurrent(key, id); old != "" {
-		os.Remove(filepath.Join(w.Dir, "tus", old))
-		os.Remove(filepath.Join(w.Dir, "tus", old+".info"))
+		w.removeUpload(old)
 	}
 	return tusd.HTTPResponse{}, tusd.FileInfoChanges{ID: id}, nil
 }
@@ -260,8 +259,19 @@ func (w *Worker) dropCurrent(key, id string) {
 	}
 }
 
-// loadCurrent rebuilds the slot -> upload map after a restart from the partial uploads on disk; where a
-// slot has several (from before a crash), the newest wins and the rest are deleted.
+// removeUpload deletes an upload's files (data first: a .info left alone by a crash is dropped at the next
+// start) and forgets it if it was pending.
+func (w *Worker) removeUpload(id string) {
+	os.Remove(filepath.Join(w.Dir, "tus", id))
+	os.Remove(filepath.Join(w.Dir, "tus", id+".info"))
+	w.mu.Lock()
+	delete(w.pending, id)
+	w.mu.Unlock()
+}
+
+// loadCurrent rebuilds the slot -> upload map after a restart from the uploads on disk; where a slot has
+// several (from before a crash), the newest wins and the rest are deleted. A finished upload is removed,
+// so one whose bytes all arrived was not finished (the process died, or its finish failed): it is pending.
 func (w *Worker) loadCurrent() error {
 	infos, err := filepath.Glob(filepath.Join(w.Dir, "tus", "*.info"))
 	if err != nil {
@@ -279,54 +289,67 @@ func (w *Worker) loadCurrent() error {
 		if err != nil {
 			continue
 		}
-		// All bytes arrived but the process died before finishing: tusd would answer the client's resume
-		// with "complete" without finishing again, so drop it and let the client upload anew (404).
-		if data, err := os.Stat(strings.TrimSuffix(path, ".info")); err != nil || data.Size() >= info.Size {
-			os.Remove(strings.TrimSuffix(path, ".info"))
+		data, err := os.Stat(strings.TrimSuffix(path, ".info"))
+		if err != nil {
 			os.Remove(path)
 			continue
 		}
 		key := slotKey(c)
 		if t, ok := newest[key]; ok && t.After(fi.ModTime()) {
-			os.Remove(strings.TrimSuffix(path, ".info"))
-			os.Remove(path)
+			w.removeUpload(info.ID)
 			continue
 		}
 		newest[key] = fi.ModTime()
 		if old := w.setCurrent(key, info.ID); old != "" {
-			os.Remove(filepath.Join(w.Dir, "tus", old))
-			os.Remove(filepath.Join(w.Dir, "tus", old+".info"))
+			w.removeUpload(old)
+		}
+		if data.Size() >= info.Size {
+			w.pending[info.ID] = info
 		}
 	}
 	return nil
 }
 
-// preFinish runs when the last byte arrived, before the client gets its response. Whatever happens, the
-// tus copy is gone afterwards: moved to originals/ for a video (folder video or video post), or deleted.
-//
-// It runs without the request's cancellation (a client that disconnects after the last byte must not
-// turn a good upload into a failed video) and under the slot's lock, which serialises it against a new
-// upload of the same slot and, for videos, against the cleanup of local files.
+// preFinish runs when the last byte arrived, before the client gets its response. It runs without the
+// request's cancellation: a client that disconnects after the last byte must not turn a good upload into
+// a failed one.
 func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
-	ctx := context.WithoutCancel(hook.Context)
-	path := hook.Upload.Storage[filestore.StorageKeyPath]
-	defer os.Remove(path)
-	defer os.Remove(hook.Upload.Storage[filestore.StorageKeyInfoPath])
-	c, err := w.claimsAt(hook.Upload, time.Unix(0, 0))
+	return tusd.HTTPResponse{}, tusErr(w.finish(context.WithoutCancel(hook.Context), hook.Upload))
+}
+
+// finish processes a complete upload under its slot's lock, which serialises it against a new upload of
+// the same slot and, for videos, against the cleanup of local files.
+//
+// The upload's files are removed once the outcome is final: success, or a contract error (the upload, its
+// target or the file is refused). Any other error (database, disk, storage, a tool that could not run)
+// says nothing about the upload, so its files stay and it is pending: a client resuming it is told it is
+// complete, and the queue finishes it again at every poll, also after a restart (see loadCurrent), until
+// the outcome is final or the daily cleanup ends it with its 24-hour token. Every finish step is
+// idempotent, so a later finish picks up wherever the failed one stopped.
+func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
+	c, err := w.claimsAt(info, time.Unix(0, 0))
 	if err != nil {
-		return tusd.HTTPResponse{}, err
+		w.removeUpload(info.ID)
+		return err
 	}
 	key := slotKey(c)
 	defer w.lockSlot(key)()
-	if !w.isCurrent(key, hook.Upload.ID) {
-		return tusd.HTTPResponse{}, errNotFound // replaced by a newer upload of the same slot
+	if !w.isCurrent(key, info.ID) {
+		w.removeUpload(info.ID)
+		return errNotFound // replaced by a newer upload of the same slot
 	}
-	defer w.dropCurrent(key, hook.Upload.ID)
+	path := filepath.Join(w.Dir, "tus", info.ID)
+	if _, err := os.Stat(path); err != nil {
+		// Gone with the daily cleanup of stale uploads: nothing is left to finish.
+		w.dropCurrent(key, info.ID)
+		w.removeUpload(info.ID)
+		return errNotFound
+	}
 	id, p, err := w.target(ctx, c)
 	if err == nil {
 		switch {
 		case c.Kind == sign.KindVideo:
-			err = w.finishVideo(ctx, job{id: id}, path, `, size_bytes = ?`, hook.Upload.Size)
+			err = w.finishVideo(ctx, job{id: id}, path, `, size_bytes = ?`, info.Size)
 		case c.Kind == sign.KindAvatar:
 			err = w.finishAvatar(ctx, id, path)
 		case p.mediaType == media.PostVideo:
@@ -335,13 +358,49 @@ func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 			err = w.finishPostImage(ctx, id, c.Slot, path)
 		}
 	}
-	return tusd.HTTPResponse{}, tusErr(err)
+	if retryable(err) {
+		w.mu.Lock()
+		w.pending[info.ID] = info
+		w.mu.Unlock()
+		return err
+	}
+	w.dropCurrent(key, info.ID)
+	w.removeUpload(info.ID)
+	return err
+}
+
+// retryable is an error of the finish that says nothing about the upload: not a contract error, not a
+// verdict on the file, and not a tool that crashed, overran its time limit or left bad output on it
+// (retrying those at every poll would re-run them for a day). Those last three end the upload as INTERNAL.
+func retryable(err error) bool {
+	var te tusd.Error
+	return err != nil && !errors.As(err, &te) && !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) &&
+		!crashed(err) && !errors.Is(err, errToolTimeout) && !errors.Is(err, errOutput)
+}
+
+// finishPending finishes the pending uploads again (see finish).
+func (w *Worker) finishPending(ctx context.Context) {
+	w.mu.Lock()
+	infos := make([]tusd.FileInfo, 0, len(w.pending))
+	for _, info := range w.pending {
+		infos = append(infos, info)
+	}
+	w.mu.Unlock()
+	for _, info := range infos {
+		if err := w.finish(ctx, info); err != nil && ctx.Err() == nil {
+			slog.Error("finish pending upload", "err", err.Error(), "retry", retryable(err))
+		}
+	}
 }
 
 // finishVideo checks the format (415/422, which fail the video or post: the KOL deletes it and uploads
-// again), then moves the file to originals/ and queues the job with a conditional 1 -> 2, which also
+// again), then links the file into originals/ and queues the job with a conditional 1 -> 2, which also
 // applies set. The caller holds the slot's lock and has just seen status 1. A probe that could not run
-// (timeout, tool missing) is INTERNAL and leaves the row uploading.
+// (timeout, tool missing) leaves the row uploading.
+//
+// The file is linked, not moved: until the 1 -> 2 is known to have committed, the upload keeps its own
+// name for the file, so nothing is lost if it did not. Once the row is 2 the queue owns originals/, and
+// the caller removes the upload's name.
 func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args ...any) error {
 	id := j.id
 	if err := w.box.giveFile(path); err != nil {
@@ -361,20 +420,27 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 		}
 		return err
 	}
-	if err := os.Rename(path, w.original(j)); err != nil {
+	// An earlier finish of this upload may have linked it already; the row is still 1, so the queue
+	// does not own originals/ yet.
+	os.Remove(w.original(j))
+	if err := os.Link(path, w.original(j)); err != nil {
 		return err
 	}
 	ok, err := w.st.transition(ctx, j.table(), id, rowUploading, rowQueued, set, args...)
-	if err != nil {
-		// The UPDATE may have committed before the connection failed: keep the file if it did.
-		if st, serr := w.st.statuses(ctx, j.table(), []uint64{id}); serr != nil || st[id] != rowQueued {
-			os.Remove(w.original(j))
+	if err != nil || !ok {
+		// This UPDATE may have committed although its answer was lost, or an earlier one whose answer was
+		// lost may have committed only now: the row decides.
+		st, serr := w.st.statuses(ctx, j.table(), []uint64{id})
+		switch {
+		case serr == nil && st[id] == rowQueued:
+		case err != nil || serr != nil:
+			// Unknown, or not committed: both names stay. The queue finds the original if it did commit,
+			// the next finish commits again if it did not.
+			return errors.Join(err, serr)
+		default:
+			os.Remove(w.original(j)) // deleted or failed since target() checked
+			return errNotFound
 		}
-		return err
-	}
-	if !ok {
-		os.Remove(w.original(j)) // deleted since target() checked
-		return errNotFound
 	}
 	w.Kick()
 	return nil
@@ -415,7 +481,7 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, p
 		return w.storedImages(lctx, prefix, count)
 	}, w.Now().UTC().Truncate(time.Second))
 	if err != nil {
-		return err // the post stays uploading; the client retries this slot
+		return err // the post stays uploading; this image is finished again later (see finish)
 	}
 	switch status {
 	case postUploading, postPublished, postHidden:

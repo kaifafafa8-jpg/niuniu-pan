@@ -20,6 +20,8 @@ type Bucket struct {
 	Now func() time.Time
 	// OnPut, if set before use, runs after each Put stored its object (from the uploader's goroutine).
 	OnPut func(key string)
+	// PutErr, if set before use, runs before each Put; an error fails the Put and nothing is stored.
+	PutErr func(key string) error
 }
 
 type entry struct {
@@ -30,6 +32,11 @@ type entry struct {
 func NewBucket() *Bucket { return &Bucket{objects: map[string]entry{}, Now: time.Now} }
 
 func (b *Bucket) Put(ctx context.Context, key string, f *os.File, contentType string) error {
+	if b.PutErr != nil {
+		if err := b.PutErr(key); err != nil {
+			return err
+		}
+	}
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return err

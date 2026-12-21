@@ -91,7 +91,7 @@ func main() {
 	go func() {
 		defer close(stopped)
 		<-ctx.Done()
-		// Lets a finishing upload complete its move-and-queue step before the process exits.
+		// Lets a finishing upload complete its link-and-queue step before the process exits.
 		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		srv.Shutdown(sctx)
