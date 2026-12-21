@@ -240,7 +240,7 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
 | id | BIGINT UNSIGNED | PK，自增 |  |
-| folder\_id | BIGINT UNSIGNED | NOT NULL，INDEX(folder\_id, status, position, id) |  |
+| folder\_id | BIGINT UNSIGNED | NOT NULL，INDEX(folder\_id, position, id) | 索引里不能放 status：转码机经常改 status，改的时候要动索引，会和按文件夹加锁的事务（删除文件夹、调整顺序）以相反的顺序加锁，造成死锁 |
 | title | VARCHAR(128) | NOT NULL | 默认是上传时的文件名 |
 | status | TINYINT | NOT NULL，INDEX | 1 上传中，2 转码中，3 可播放，4 失败 |
 | size\_bytes | BIGINT UNSIGNED | NOT NULL | 原文件大小，上限 4GB |
@@ -678,6 +678,6 @@ API 服务只用 COS 凭证删除已删视频的分片和封面、已删帖子�
 
 1. 接口 p95 延迟小于 200ms。
 2. 上线前压测到 500 QPS，压测时仍要满足第 1 条。
-3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知两处：KOL 后台的视频列表包含所有状态，用 `(folder_id, status, ...)` 索引定位后，要对这一个文件夹的视频再排一次序；索引把 status 放在 position 前面，是为了让用户端列表（只看状态 3）和 `video_count` 直接走索引。另一处：`GET /kol/posts` 按 id 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受；需要时再通过契约变更加 `(kol_id, id)` 索引。
+3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知一处：`GET /kol/posts` 按 id 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受；需要时再通过契约变更加 `(kol_id, id)` 索引。
 4. 列表接口不允许 N+1 查询，关联数据批量查询。
 5. 在指标真的不达标之前，不加缓存层。
