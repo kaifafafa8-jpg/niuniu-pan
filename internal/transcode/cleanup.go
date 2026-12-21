@@ -163,42 +163,26 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	return media.DeleteKeys(ctx, w.Public, publicKeys)
 }
 
-// orphanPosts lists old post media whose post is gone or failed. Posts uploading, processing, published
-// or hidden keep theirs. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
-// not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
-// media. Like orphanSegments it resolves statuses page by page and stops past the cap.
-func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
+// orphansByPage lists old objects under prefix and hands them to orphans 1000 at a time, which returns
+// the page's orphan keys: the database is asked once per page and memory follows the orphans, not the
+// library. Past the cap it stops listing, since the sweep aborts anyway.
+func orphansByPage(ctx context.Context, b media.Bucket, prefix string, cutoff time.Time,
+	orphans func(page []media.Object) ([]string, error)) ([]string, error) {
 	var out []string
 	var page []media.Object
 	flush := func() error {
-		var ids []uint64
-		for _, o := range page {
-			if id, ok := postIDOf(o.Key); ok {
-				ids = append(ids, id)
-			}
-		}
-		statuses, err := w.st.statuses(ctx, "posts", ids)
+		keys, err := orphans(page)
 		if err != nil {
 			return err
 		}
-		for _, o := range page {
-			id, ok := postIDOf(o.Key)
-			st, live := statuses[id]
-			live = ok && live && st != postFailed
-			switch {
-			case !live:
-				out = append(out, o.Key)
-			case !strings.HasPrefix(o.Key, w.postPrefix(id)):
-				slog.Error("ALERT post object outside its post's directory, not deleted: check POST_DIR_SIGN_KEY", "key", o.Key)
-			}
-		}
+		out = append(out, keys...)
 		page = page[:0]
 		if len(out) > maxOrphans {
 			return errTooMany
 		}
 		return nil
 	}
-	err := w.Public.List(ctx, "posts/", func(o media.Object) error {
+	err := b.List(ctx, prefix, func(o media.Object) error {
 		if o.Modified.Before(cutoff) {
 			page = append(page, o)
 		}
@@ -216,6 +200,41 @@ func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, e
 	return out, err
 }
 
+// errTooMany stops a listing once the sweep is over its cap anyway.
+var errTooMany = errors.New("over the orphan cap")
+
+// orphanPosts lists old post media whose post is gone or failed. Posts uploading, processing, published
+// or hidden keep theirs. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
+// not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
+// media. A key with no post id in it is an orphan.
+func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
+	return orphansByPage(ctx, w.Public, "posts/", cutoff, func(page []media.Object) ([]string, error) {
+		var ids []uint64
+		for _, o := range page {
+			if id, ok := postIDOf(o.Key); ok {
+				ids = append(ids, id)
+			}
+		}
+		statuses, err := w.st.statuses(ctx, "posts", ids)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, o := range page {
+			id, ok := postIDOf(o.Key)
+			st, live := statuses[id]
+			live = ok && live && st != postFailed
+			switch {
+			case !live:
+				out = append(out, o.Key)
+			case !strings.HasPrefix(o.Key, w.postPrefix(id)):
+				slog.Error("ALERT post object outside its post's directory, not deleted: check POST_DIR_SIGN_KEY", "key", o.Key)
+			}
+		}
+		return out, nil
+	})
+}
+
 // postIDOf parses the id in "posts/{id}-{dir}/...".
 func postIDOf(key string) (uint64, bool) {
 	rest, _ := strings.CutPrefix(key, "posts/")
@@ -226,59 +245,35 @@ func postIDOf(key string) (uint64, bool) {
 	return parseID(s)
 }
 
-// errTooMany stops a listing once the sweep is over its cap anyway.
-var errTooMany = errors.New("over the orphan cap")
-
 // orphanSegments lists old segments of videos that are neither queued (segments may be uploading right
-// now) nor playable. It resolves statuses page by page and keeps only orphan keys, so memory follows the
-// orphans, not the library; past the cap it stops listing.
+// now) nor playable. A video's segments span pages, so its verdict is kept across them. Keys with no
+// video id are left alone.
 func (w *Worker) orphanSegments(ctx context.Context, cutoff time.Time) ([]string, error) {
-	var out []string
 	known := map[uint64]bool{} // id -> orphan
-	var page []media.Object
-	flush := func() error {
+	return orphansByPage(ctx, w.Videos, "videos/", cutoff, func(page []media.Object) ([]string, error) {
 		var ids []uint64
 		for _, o := range page {
-			if id, _ := idAfter(o.Key, "videos/"); !hasKey(known, id) {
+			if id, ok := idAfter(o.Key, "videos/"); ok && !hasKey(known, id) {
 				ids = append(ids, id)
 				known[id] = false
 			}
 		}
 		statuses, err := w.st.statuses(ctx, "videos", ids)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, id := range ids {
 			st := statuses[id]
 			known[id] = st != videoQueued && st != videoPlayable
 		}
+		var out []string
 		for _, o := range page {
-			if id, _ := idAfter(o.Key, "videos/"); known[id] {
+			if id, ok := idAfter(o.Key, "videos/"); ok && known[id] {
 				out = append(out, o.Key)
 			}
 		}
-		page = page[:0]
-		if len(out) > maxOrphans {
-			return errTooMany
-		}
-		return nil
-	}
-	err := w.Videos.List(ctx, "videos/", func(o media.Object) error {
-		if _, ok := idAfter(o.Key, "videos/"); ok && o.Modified.Before(cutoff) {
-			page = append(page, o)
-		}
-		if len(page) >= 1000 {
-			return flush()
-		}
-		return nil
+		return out, nil
 	})
-	if err == nil {
-		err = flush()
-	}
-	if errors.Is(err, errTooMany) {
-		err = nil
-	}
-	return out, err
 }
 
 func hasKey(m map[uint64]bool, k uint64) bool {
@@ -314,49 +309,28 @@ func (w *Worker) orphanAvatars(ctx context.Context, cutoff time.Time) ([]string,
 }
 
 // orphanCovers lists old cover files that are not their video's current cover, including every cover of
-// a video that is gone. There is one cover per video, so like orphanSegments it resolves keys page by
-// page and stops past the cap.
+// a video that is gone. Keys with no video id are left alone.
 func (w *Worker) orphanCovers(ctx context.Context, cutoff time.Time) ([]string, error) {
-	var out []string
-	var page []media.Object
-	flush := func() error {
+	return orphansByPage(ctx, w.Public, "covers/", cutoff, func(page []media.Object) ([]string, error) {
 		var ids []uint64
 		for _, o := range page {
-			id, _ := idAfter(o.Key, "covers/")
-			ids = append(ids, id)
+			if id, ok := idAfter(o.Key, "covers/"); ok {
+				ids = append(ids, id)
+			}
 		}
 		current, err := w.st.coverKeys(ctx, ids)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		var out []string
 		for _, o := range page {
-			id, _ := idAfter(o.Key, "covers/")
-			if cur := current[id]; cur == "" || o.Key != media.CoverObject(id, cur) {
+			id, ok := idAfter(o.Key, "covers/")
+			if cur := current[id]; ok && (cur == "" || o.Key != media.CoverObject(id, cur)) {
 				out = append(out, o.Key)
 			}
 		}
-		page = page[:0]
-		if len(out) > maxOrphans {
-			return errTooMany
-		}
-		return nil
-	}
-	err := w.Public.List(ctx, "covers/", func(o media.Object) error {
-		if _, ok := idAfter(o.Key, "covers/"); ok && o.Modified.Before(cutoff) {
-			page = append(page, o)
-		}
-		if len(page) >= 1000 {
-			return flush()
-		}
-		return nil
+		return out, nil
 	})
-	if err == nil {
-		err = flush()
-	}
-	if errors.Is(err, errTooMany) {
-		err = nil
-	}
-	return out, err
 }
 
 // idAfter parses the id in "<prefix><id>/...".
