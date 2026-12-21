@@ -98,6 +98,9 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 
 	// The token allows 20MB, and only whitelisted images; a refused file leaves the cover as it was.
 	before, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), withCover)
+	if w := we.create(we.coverToken(k, withCover), 20<<20); w.Code != http.StatusCreated {
+		t.Fatalf("20MB cover create = %d %s", w.Code, w.Body)
+	}
 	expectTusErr(t, we.create(we.coverToken(k, withCover), 20<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
 	mp4, _ := samples(t)
 	expectTusErr(t, we.upload(we.coverToken(k, withCover), mp4), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
@@ -110,6 +113,12 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 	if after, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), withCover); after != before {
 		t.Fatalf("refused cover changed cover_url from %v to %v", before, after)
 	}
+
+	// A token outlives its video: once the video is deleted the upload is refused at creation.
+	gone := we.addPlayableVideo(f, 1)
+	token := we.coverToken(k, gone)
+	we.kolDo(k, "DELETE", "/videos/"+gone, nil, http.StatusNoContent)
+	expectTusErr(t, we.create(token, 10), http.StatusNotFound, "NOT_FOUND")
 }
 
 // TestRule_CoverObjectsFollowVideo: replacing a cover removes the old file; a video deleted while its
@@ -201,25 +210,7 @@ func TestAC39_KolOrderShowsForSavers(t *testing.T) {
 	if got, want := kolList(), strings.Join([]string{legacy1, legacy2, a, b}, ","); got != want {
 		t.Fatalf("before any reorder: %s, want %s", got, want)
 	}
-
-	if st, out := e.setOrder(k, f, b, legacy2, a, legacy1); st != http.StatusNoContent {
-		t.Fatalf("set order = %d %v", st, out)
-	}
-	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1}, ","); got != want {
-		t.Fatalf("back office order %s, want %s", got, want)
-	}
-	// Savers see playable videos only, in the same order.
-	e.exec(`UPDATE videos SET status = 3 WHERE id = ?`, b)
-	if got, want := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"), strings.Join([]string{b, legacy2, legacy1}, ","); got != want {
-		t.Fatalf("saver's order %s, want %s", got, want)
-	}
-
-	c, _ := e.kolVideo(k, f, 1)
-	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1, c}, ","); got != want {
-		t.Fatalf("new video not last: %s, want %s", got, want)
-	}
-
-	// One item per page walks both lists in order.
+	// One item per page walks a list in order.
 	walk := func(token, path string) string {
 		var got []string
 		cursor := ""
@@ -239,6 +230,31 @@ func TestAC39_KolOrderShowsForSavers(t *testing.T) {
 		}
 		return strings.Join(got, ",")
 	}
+	// The two legacy rows tie on position 0: a page boundary between them must fall back to id.
+	if got, want := walk(k.token, "/api/v1/kol/folders/"+f+"/videos"), strings.Join([]string{legacy1, legacy2, a, b}, ","); got != want {
+		t.Fatalf("back office pages before any reorder %s, want %s", got, want)
+	}
+	if got, want := walk(u.token, "/api/v1/saves/"+f+"/videos"), strings.Join([]string{legacy1, legacy2}, ","); got != want {
+		t.Fatalf("saver's pages before any reorder %s, want %s", got, want)
+	}
+
+	if st, out := e.setOrder(k, f, b, legacy2, a, legacy1); st != http.StatusNoContent {
+		t.Fatalf("set order = %d %v", st, out)
+	}
+	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1}, ","); got != want {
+		t.Fatalf("back office order %s, want %s", got, want)
+	}
+	// Savers see playable videos only, in the same order.
+	e.exec(`UPDATE videos SET status = 3 WHERE id = ?`, b)
+	if got, want := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"), strings.Join([]string{b, legacy2, legacy1}, ","); got != want {
+		t.Fatalf("saver's order %s, want %s", got, want)
+	}
+
+	c, _ := e.kolVideo(k, f, 1)
+	if got, want := kolList(), strings.Join([]string{b, legacy2, a, legacy1, c}, ","); got != want {
+		t.Fatalf("new video not last: %s, want %s", got, want)
+	}
+
 	if got, want := walk(k.token, "/api/v1/kol/folders/"+f+"/videos"), strings.Join([]string{b, legacy2, a, legacy1, c}, ","); got != want {
 		t.Fatalf("back office pages %s, want %s", got, want)
 	}
