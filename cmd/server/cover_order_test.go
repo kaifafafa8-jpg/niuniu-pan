@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -369,54 +370,157 @@ func TestRule_SavedFolderVideoCount(t *testing.T) {
 	}
 }
 
-// TestRule_VideoOrderNoDeadlockWithTranscoder: the transcoder's conditional status updates, which lock a
-// video row by id, run alongside a KOL reordering the folder, which locks all its rows through the
-// folder index. With status in that index the two took locks in opposite orders and deadlocked on most
-// reorders; the status update lost and its video went back to the queue.
-func TestRule_VideoOrderNoDeadlockWithTranscoder(t *testing.T) {
+// TestRule_VideoOrderNoDeadlock: reordering a folder runs alongside every other writer of videos rows
+// without a deadlock (which MySQL resolves by failing one side: a 500 for the KOL, or a lost transcoder
+// update). The competitors: the transcoder's status updates on the same folder's videos, the daily
+// expiry of stale uploads, and another KOL reordering and adding videos in the neighbouring folder.
+// Locking the folder's rows through the folder index used to deadlock with each of them: a status in
+// the index, gap locks shared with the next folder, and position order against id order.
+func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 	e := newEnv(t)
-	k := e.newKol()
+	k, k2 := e.newKol(), e.newKol()
 	f := e.kolFolder(k, "f")
-	var ids []string
-	for range 30 {
-		v, _ := e.kolVideo(k, f, 1)
-		ids = append(ids, v)
+	f2 := e.kolFolder(k2, "next")
+	videos := func(k kolAccount, f string, n int) []string {
+		var out []string
+		for range n {
+			v, _ := e.kolVideo(k, f, 1)
+			out = append(out, v)
+		}
+		return out
+	}
+	mine, next := videos(k, f, 30), videos(k2, f2, 12)
+	reversed := func(list []string) []string {
+		out := make([]string, len(list))
+		for i, id := range list {
+			out[len(list)-1-i] = id
+		}
+		return out
+	}
+	setOrder := func(k kolAccount, f string, list []string) *httptest.ResponseRecorder {
+		return e.raw(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token,
+			body: map[string]any{"video_ids": list}})
 	}
 	var failed atomic.Int64
+	var mu sync.Mutex
+	var errs []string
+	fail := func(what string, err any) {
+		if failed.Add(1) <= 3 {
+			mu.Lock()
+			errs = append(errs, fmt.Sprint(what, ": ", err))
+			mu.Unlock()
+		}
+	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	for w := range 4 {
+	loop := func(body func(i int)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := w; ; i++ {
+			for i := 0; ; i++ {
 				select {
 				case <-stop:
 					return
 				default:
 				}
-				id := ids[i*7%len(ids)]
-				for _, st := range [][2]int{{1, 2}, {2, 1}} {
-					if _, err := testDB.Exec(`UPDATE videos SET status = ? WHERE id = ? AND status = ?`, st[1], id, st[0]); err != nil {
-						failed.Add(1)
-					}
-				}
+				body(i)
 			}
 		}()
 	}
-	for i := range 100 {
-		r := i % len(ids)
-		order := append(append([]string{}, ids[r:]...), ids[:r]...)
-		if w := e.raw(call{method: "PUT", path: "/api/v1/kol/folders/" + f + "/video-order", token: k.token,
-			body: map[string]any{"video_ids": order}}); w.Code != http.StatusNoContent {
-			close(stop)
-			wg.Wait()
-			t.Fatalf("reorder %d = %d %s", i, w.Code, w.Body)
+	for w := range 4 { // the transcoder: conditional status updates by id
+		loop(func(i int) {
+			id := mine[(w+i)*7%len(mine)]
+			for _, st := range [][2]int{{1, 2}, {2, 1}} {
+				if _, err := testDB.Exec(`UPDATE videos SET status = ? WHERE id = ? AND status = ?`, st[1], id, st[0]); err != nil {
+					fail("status update", err)
+				}
+			}
+		})
+	}
+	loop(func(int) { // the daily expiry, with a cutoff that matches nothing
+		if _, err := testDB.Exec(`UPDATE videos SET status = 4 WHERE status = 1 AND created_at < ?`, e.now.Add(-time.Hour)); err != nil {
+			fail("expire uploads", err)
+		}
+	})
+	loop(func(i int) { // the neighbouring folder: reorders, and now and then a new video
+		order := next
+		if i%2 == 1 {
+			order = reversed(next)
+		}
+		if w := setOrder(k2, f2, order); w.Code != http.StatusNoContent && w.Code != http.StatusConflict {
+			fail("neighbour reorder", w.Body)
+		}
+		if i%20 == 0 {
+			if w := e.raw(call{method: "POST", path: "/api/v1/kol/folders/" + f2 + "/videos", token: k2.token,
+				body: map[string]any{"title": "t", "size_bytes": 1}}); w.Code != http.StatusCreated {
+				fail("neighbour create", w.Body)
+			}
+			next = strings.Split(ids(e.list(k2.token, "/api/v1/kol/folders/"+f2+"/videos?limit=100"), "id"), ",")
+		}
+	})
+	for i := range 200 {
+		order := mine
+		if i%2 == 1 {
+			order = reversed(mine)
+		}
+		if w := setOrder(k, f, order); w.Code != http.StatusNoContent {
+			fail("reorder", w.Body)
 		}
 	}
 	close(stop)
 	wg.Wait()
 	if n := failed.Load(); n != 0 {
-		t.Fatalf("%d status updates failed (deadlock) while the folder was reordered", n)
+		t.Fatalf("%d writes failed while the folder was reordered, e.g. %v", n, errs)
+	}
+}
+
+// TestRule_DeleteFolderNoDeadlockWithTranscoder: deleting a folder locks its videos through the folder
+// index while the transcoder updates their statuses by id. That is why status stays out of the folder
+// index (videos table): with it there, every status update also changed that index and the two
+// deadlocked.
+func TestRule_DeleteFolderNoDeadlockWithTranscoder(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	var failed atomic.Int64
+	var first atomic.Value
+	for range 30 {
+		f := e.kolFolder(k, "f")
+		var vids []string
+		for range 10 {
+			v, _ := e.kolVideo(k, f, 1)
+			vids = append(vids, v)
+		}
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for w := range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := w; ; i++ {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					id := vids[i*3%len(vids)]
+					for _, st := range [][2]int{{1, 2}, {2, 1}} {
+						if _, err := testDB.Exec(`UPDATE videos SET status = ? WHERE id = ? AND status = ?`, st[1], id, st[0]); err != nil {
+							failed.Add(1)
+							first.CompareAndSwap(nil, err.Error())
+						}
+					}
+				}
+			}()
+		}
+		time.Sleep(5 * time.Millisecond)
+		w := e.raw(call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token})
+		close(stop)
+		wg.Wait()
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("delete folder = %d %s", w.Code, w.Body)
+		}
+	}
+	if n := failed.Load(); n != 0 {
+		t.Fatalf("%d status updates failed while folders were deleted, e.g. %v", n, first.Load())
 	}
 }
