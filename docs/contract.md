@@ -1,17 +1,18 @@
-# 牛牛网盘 数据模型与接口契约 v1.4
+# 牛牛网盘 数据模型与接口契约 v1.5
 
 Dec 21, 2026 · @Niubility
 
 ## 状态与待确认项
 
-**契约 v1.4（在 v1 重写版基础上的四次工程修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
+**契约 v1.5（在 v1 重写版基础上的五次修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
 
-契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.5、v1.6。
+契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.6、v1.7。
 
 ### 版本记录
 
 | 版本 | 改动 | 原因 |
 | --- | --- | --- |
+| v1.5 | 1. 视频封面：KOL 可以给文件夹里的视频上传封面（可以不传，只能替换、不能移除）。`videos` 加 `cover_key`；新接口 `POST /kol/videos/{id}/cover-upload`；上传凭证加种类 `cover`；封面统一转成 960×540 的 webp（按 16:9 居中裁切），存公开桶 `covers/{video_id}/{cover_key}.webp`；`Video` 加 `cover_url`，没有封面时为 `null`<br>2. 视频顺序：`videos` 加 `position`；新接口 `PUT /kol/folders/{id}/video-order` 一次提交整个文件夹的顺序；用户端和 KOL 后台的视频列表都按顺序排列，游标随之改变；新建的视频排在最后<br>3. `SavedFolder` 加 `video_count`：文件夹里可播放的视频数<br>4. 调整顺序的请求体上限 32KB，和发帖一样<br>5. 每日清理加一条：不是视频当前封面的封面文件<br>6. 规则测试加 2 条，验收标准加 2 条（38、39） | 1. 你的决定（12-21）：封面由 KOL 上传，没有封面时网盘显示占位卡片，不做自动截取。自动截取会把每个付费视频的一帧明文放进公开桶，和方案 B 冲突。网盘的卡片是 16:9，服务端裁好，KOL 在后台看到的就是用户看到的；竖图原样缩放的话，裁成 16:9 后只剩 540 像素宽，在手机上发糊<br>2. 你的决定（12-21）：KOL 按顺序整理资源，拖动调整，顺序存在服务器。之前文件夹内按 id 排，传错顺序只能删掉重传<br>3. 网盘文件夹行的“N 个视频”。实时 COUNT，不建计数字段（数据规则 1）<br>4. 每个视频 id 约 10 字节，4KB 只够 300 多个视频<br>5. 换封面、删视频时删除失败的文件需要兜底<br>6. 第 1、2 条的回归测试 |
 | v1.4 | 1. “已知让步”加一条：转码沙箱账号可以联网<br>2. 转码队列只在对文件本身有结论时标记失败；对象存储、数据库故障和转码机自己的文件读写出错，让任务留在队列里重试，不计重跑次数；工具崩溃计入重跑次数<br>3. 上传完成后的处理遇到同类故障时，保留已收到的文件，由转码机重试<br>4. 并发规则 1 收窄：影响 0 行时，只有记录已删除或已失败才删对象<br>5. 规则测试加 5 条 | 1. 你的决定（12-21）：alpha 的 KOL 都由你亲手开号<br>2. 原实现把一次 COS 超时当成文件坏了：标记失败并删掉原片，KOL 要重传最多 4GB。崩溃仍要计次，否则一个能让 ffmpeg 崩溃的文件会被无限重跑<br>3. 原实现在最后一步数据库抖动时，会删掉已经完整收到的文件，KOL 只能从头重传<br>4. 原规则在“状态已变”时也删。转码队列重跑一个已完成的任务时，就删光了可播放视频的全部分片（审查 B1）<br>5. 第 2–4 条的回归测试 |
 | v1.3 | 1. KOL 后台搬到独立子域名 kol.域名2：网页（代码在 `web/kol/`，hash 路由）和 `/api/v1/kol/` 接口都在这个域名上，域名2 不再有 KOL 接口；转码机的 CORS 改为只允许 `https://kol.域名2`<br>2. tus 规则补一条：后台把文件夹视频的 tus 上传地址记在浏览器里，可以跨页面关闭续传<br>3. 分页 `limit` 的上限从 50 提到 100，默认值 20 不变<br>4. tus 返回的上传地址固定为 `https://upload.域名2/files/…` | 1. 浏览器的本地存储按域名隔离。后台和用户端外壳分开后，任何一边出现 XSS 都读不到另一边的凭证（你的决定）。接口和网页同域，所以不需要 CORS<br>2. 4GB 的视频上传可能持续数小时，关页面或断网后从头再传代价太大<br>3. KOL 后台的列表每页 100 条（你的决定）<br>4. Nginx 终止 TLS 后，转码机按收到的请求会拼出 `http://` 地址，`https` 页面无法跟随 |
 | v1.2 | M2–M5 实现中发现、经你确认的偏差，原地写入各节：<br>1. 新增环境变量（见“配置”）<br>2. `admin user extend` 用程序时钟，不用 `UTC_TIMESTAMP()`<br>3. 播放链接、密钥链接、CDN 分片签名统一用 `/play` 签发时算出的失效时间，拉 m3u8 时不续期<br>4. 补全错误码：HLS 签名里的 uid 不存在返回 `SIGNATURE_INVALID`；“可播放”的视频缺分片列表或密钥返回 `INTERNAL`；tus 入口的完整错误码<br>5. tus：续传和查询重新校验创建时存下的凭证；同一目标的新上传替换未完成的旧上传；不支持创建时带数据；视频凭证的 `max_bytes` 等于声明的 `size_bytes`<br>6. `kols.account` 改为区分大小写的精确匹配<br>7. 图片处理：头像最长边 512，帖子图片最长边 2048，并去掉元数据；视频帖同样去掉元数据<br>8. 图片帖的发布改为条件更新，并说明迟到重传的处理<br>9. 孤儿清理覆盖帖子媒体；单次超过 1000 个对象就整体中止；活帖子目录名不符时只告警<br>10. `discover_token` 放在 `Authorization: Bearer` 里，无效令牌计入 401 限流<br>11. 请求体上限：4KB，发帖接口 32KB<br>12. KOL 密码至少 12 个字符<br>13. ffmpeg 必须加 `periodic_rekey`，IV 才等于分片序号<br>14. 两条已接受的让步：清理超上限即中止；转码沙箱共用一个系统用户<br>15. 开发规范的两处例外：对象存储接口、转码包的文件划分 | 1. 契约原先没写部署配置<br>2. 与 `/me` 判定会员用同一个时钟，测试可控；仍是一条 UPDATE<br>3. 6 小时宽限从签发算起，不能被反复拉 m3u8 无限延长<br>4. 原文没覆盖这些情况<br>5. 防止过期凭证续传，也防止一个凭证在磁盘上堆出多个残片<br>6. 默认排序规则不分大小写和重音，同一账号的不同写法能共用登录，限流也会泄露账号是否存在<br>7. 原图直接进 feed 太大；EXIF 里可能有拍摄地点<br>8. 契约要求所有状态写入都是条件更新；隐藏的帖子必须能恢复原样<br>9. 防止一个 bug 或配错密钥删光内容<br>10. 和其他凭证同一种传法；防止暴力猜测<br>11. 2000 字正文转义后可达 24KB<br>12. KOL 后台对公网开放<br>13. 不加时 ffmpeg 给所有分片用 IV=0，播放端按序号推导 IV 会解密失败<br>14. 见“已知让步”<br>15. COS 在测试里连不上，必须有替身；转码包的职责比其他模块多 |
@@ -55,7 +56,7 @@ Dec 21, 2026 · @Niubility
 | 发现 | 域名1（阿里云） | `/api/v1/` | iframe 里的发现页 | 公开，或 `discover_token` |
 | 上传 | upload.域名2（转码机） | `/files/`（tus 协议） | KOL 后台网页 | 上传凭证 |
 | 付费视频分片 | 域名3（腾讯 CDN，私有桶） | `videos/` | 播放器 | CDN A 型签名 |
-| 公开媒体 | static.域名1（腾讯 CDN，公开桶） | `posts/`、`kols/` | 发现页、KOL 后台 | 无 |
+| 公开媒体 | static.域名1（腾讯 CDN，公开桶） | `posts/`、`kols/`、`covers/` | 发现页、外壳、KOL 后台 | 无 |
 
 - 域名1、域名2 和 kol.域名2 由同一台服务器上的同一个 Go 程序提供（API 服务，只部署一个实例）。转码机是同一份代码的另一个启动入口，直连同一个数据库，两者之间没有内部接口。
 - **每个域名都有显式的路由白名单，不在名单里的路径一律返回 404。** 例如在域名1 上访问 `/saves`、`/me`、`/play` 必须得到 404；在域名2 上访问 `/api/v1/kol/…`、在 kol.域名2 上访问 `/api/v1/me` 也必须得到 404。
@@ -120,7 +121,7 @@ Dec 21, 2026 · @Niubility
 
 成功时返回 HTTP 2xx，响应体直接就是数据。失败时返回 `{"error": {"code": "...", "message": "..."}}`，前端只按 `code` 判断。可为空的字段返回 `null`，不省略，例如没有头像时 `avatar_url` 为 `null`。
 
-请求体是 JSON，上限 4KB；`POST /kol/posts` 例外，上限 32KB，因为 2000 字的正文经 JSON 转义后最多约 24KB。超过上限按 `INVALID_ARGUMENT`（`field` 为 `body`）处理。
+请求体是 JSON，上限 4KB；`POST /kol/posts` 和 `PUT /kol/folders/{id}/video-order` 例外，上限 32KB：2000 字的正文经 JSON 转义后最多约 24KB；视频顺序每个 id 约 10 字节，32KB 够约 2500 个视频。超过上限按 `INVALID_ARGUMENT`（`field` 为 `body`）处理。
 
 | code | HTTP | 含义 |
 | --- | --- | --- |
@@ -146,7 +147,7 @@ Dec 21, 2026 · @Niubility
 | --- | --- | --- |
 | `GET /feed` | published\_at 倒序，id 倒序 | (published\_at, id) |
 | `GET /saves` | 保存时间倒序 | (created\_at, folder\_id) |
-| `GET /saves/{id}/videos`、`GET /kol/folders/{id}/videos` | id 升序 | id |
+| `GET /saves/{id}/videos`、`GET /kol/folders/{id}/videos` | position 升序，id 升序 | (position, id) |
 | `GET /kol/folders`、`GET /kol/posts` | id 倒序 | id |
 
 ### 签名
@@ -157,7 +158,7 @@ Dec 21, 2026 · @Niubility
 | --- | --- | --- |
 | `m3u8` | video\_id, mode, uid, sid, exp | `sid` 是该用户当前 `session_hash` 的前 8 字节（十六进制）。`exp` 是 `/play` 签发时间加 6 小时 |
 | `key` | video\_id, uid, sid, exp | 同上。`exp` 原样沿用 m3u8 的，拉 m3u8 不会续期；CDN 分片签名也用这个失效时间 |
-| `upload` | kind（video / post / avatar）, target\_id, slot, max\_bytes, exp | `slot` 是第几个文件，从 0 开始；视频和头像固定为 0 |
+| `upload` | kind（video / post / avatar / cover）, target\_id, slot, max\_bytes, exp | `slot` 是第几个文件，从 0 开始；视频、头像和封面固定为 0 |
 | `discover` | uid | `discover_token = uid + "." + 签名` |
 | `post-dir` | post\_id | 唯一的例外：取 HMAC 结果的十六进制形式的前 16 位，用作公开目录名 |
 
@@ -174,6 +175,7 @@ Dec 21, 2026 · @Niubility
 | 帖子图片 | 公开桶 `posts/{id}-{post-dir}/img/{n}.webp` | static.域名1 |
 | 帖子视频 | 公开桶 `posts/{id}-{post-dir}/video.mp4`（faststart） | static.域名1 |
 | KOL 头像 | 公开桶 `kols/{id}/{avatar_key}.webp` | static.域名1 |
+| 视频封面 | 公开桶 `covers/{video_id}/{cover_key}.webp` | static.域名1 |
 
 KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端按 `status` 决定是否展示。
 
@@ -238,16 +240,18 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
 | id | BIGINT UNSIGNED | PK，自增 |  |
-| folder\_id | BIGINT UNSIGNED | NOT NULL，INDEX(folder\_id, id) |  |
+| folder\_id | BIGINT UNSIGNED | NOT NULL，INDEX(folder\_id, status, position, id) |  |
 | title | VARCHAR(128) | NOT NULL | 默认是上传时的文件名 |
 | status | TINYINT | NOT NULL，INDEX | 1 上传中，2 转码中，3 可播放，4 失败 |
 | size\_bytes | BIGINT UNSIGNED | NOT NULL | 原文件大小，上限 4GB |
 | duration\_sec | INT UNSIGNED | NULL | 转码完成后写入 |
 | enc\_key | VARBINARY(64) | NULL | 格式为：1 字节主密钥版本 + 12 字节 nonce + AES-256-GCM 密文和校验值，AAD 为 video\_id 的十进制字符串。目前只有版本 1，不做轮换 |
 | playlist | MEDIUMTEXT | NULL | ffmpeg 输出的分片列表，发放 m3u8 时在它的基础上改写。列表查询一律不读这个字段 |
+| position | INT UNSIGNED | NOT NULL，默认 0 | 文件夹内的顺序，由 KOL 调整。新建视频取文件夹内最大值加 1，所以排在最后。v1.5 之前的视频都是 0，按 id 排，等于原来的顺序 |
+| cover\_key | VARCHAR(32) | NULL | 封面文件名，NULL 表示没有封面。每次换封面都换一个新名字，避免 CDN 缓存旧封面 |
 | created\_at | DATETIME | NOT NULL |  |
 
-用户端只能看到 `status = 3` 的视频，文件夹内按 id 升序排列。
+用户端只能看到 `status = 3` 的视频。文件夹内的视频按 position 升序排列，position 相同的按 id 升序。
 
 ### posts：帖子
 
@@ -304,6 +308,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 帖子视频 | 50MB | 同上 |
 | 帖子图片 | 每张 20MB，不超过 5000 万像素 | jpg、png、webp、heic |
 | KOL 头像 | 2MB | 同上 |
+| 视频封面 | 20MB，不超过 5000 万像素 | 同上 |
 
 ### tus 规则
 
@@ -311,7 +316,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - 不支持创建时带数据：数据只能经 PATCH 到达。
 - 创建上传时返回的地址（`Location`）固定为 `https://upload.域名2/files/<id>`，不随请求的协议变化。
 - 禁止“延迟声明长度”。`Upload-Length` 超过 `max_bytes` 时返回 413。
-- 创建上传和上传完成时，都要查库确认目标仍然存在，并且处于“上传中”。头像例外，只校验 KOL 是否存在。
+- 创建上传和上传完成时，都要查库确认目标仍然存在，并且处于“上传中”。头像和封面例外：头像只校验 KOL 是否存在，封面只校验视频是否存在，视频在任何状态都能传封面。
 - 同一个目标（类型 + id + slot）同一时刻只有一个上传：新建上传会删除该目标还没处理完的旧上传（包括已收完、正等转码机重新处理的），旧上传的续传返回 `NOT_FOUND`。帖子的同一个 slot 再次上传完成时，覆盖之前的文件。
 - CORS 只允许 `https://kol.域名2`，暴露 `Location`、`Upload-Offset`、`Upload-Length`、`Tus-Resumable` 这几个响应头。
 - 未完成的上传残片 24 小时后清理。
@@ -327,8 +332,9 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 图片帖 | 1 → 5，或 1 → 3 | 每张图片上传完成后立即同步转成 webp。任何一张失败，帖子直接变为 3 |
 | 纯文字帖 | 创建时就是 5 | 无 |
 | 头像 | 无状态 | 上传完成后同步转成 webp。成功就更新 `avatar_key`；失败就由 tus 返回 415 或 422，头像不变 |
+| 视频封面 | 无状态 | 上传完成后同步转成 webp，存成新文件名，再更新 `cover_key`，然后删除旧文件。失败就由 tus 返回 415 或 422，封面不变。更新时视频已被删除，就删掉刚存的文件，返回 `NOT_FOUND` |
 
-图片一律转正方向、去掉全部元数据（EXIF 里可能有拍摄地点），头像缩到最长边 512 像素，帖子图片缩到最长边 2048 像素，只缩不放。视频帖转成 H.264 + AAC 的 faststart mp4，清晰度规则和文件夹视频相同，同样去掉元数据。视频帖的上传完成后先用 ffprobe 检查，不合格直接 1 → 3。
+图片一律转正方向、去掉全部元数据（EXIF 里可能有拍摄地点），头像缩到最长边 512 像素，帖子图片缩到最长边 2048 像素，只缩不放。封面先缩放到能盖满 960×540，再居中裁成正好 960×540，小图会被放大。视频帖转成 H.264 + AAC 的 faststart mp4，清晰度规则和文件夹视频相同，同样去掉元数据。视频帖的上传完成后先用 ffprobe 检查，不合格直接 1 → 3。
 
 **图片帖什么时候算“传齐”：** 每处理完一张图片，转码机先把它存进 COS，再在一个事务里执行 `SELECT ... FROM posts WHERE id=? FOR UPDATE`，然后列出 COS 里该帖子 `img/` 目录下 `0` 到 `media_count-1` 号文件的个数。个数等于 `media_count` 就执行条件更新 `UPDATE posts SET status=5, published_at=? WHERE id=? AND status=1`。用 COS 计数，而不是在数据库里存计数，是因为 COS 里的文件本身就是事实。加行锁，是为了避免多张图片同时完成时互相抢。持锁期间的 COS 列举限时 10 秒，超时就保持“上传中”，按 tus 规则由转码机之后重新处理这一张。
 
@@ -343,13 +349,13 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - **每日清理任务**由转码机进程在每天 04:00（北京时间）执行：
   1. 删除超过 24 小时的 tus 残片。
   2. “上传中”超过 24 小时的视频和帖子改为失败（视频 4，帖子 3）。
-  3. 清理孤儿对象：按前缀遍历 COS，删掉没有数据库记录可以解释的对象，即视频不在“转码中”或“可播放”的分片、不是 KOL 当前头像的头像文件、帖子已删除或已失败的帖子媒体。帖子在“上传中”“处理中”“已发布”“已隐藏”时，媒体一律保留。
+  3. 清理孤儿对象：按前缀遍历 COS，删掉没有数据库记录可以解释的对象，即视频不在“转码中”或“可播放”的分片、不是 KOL 当前头像的头像文件、不是视频当前封面的封面文件（包括视频已删除的）、帖子已删除或已失败的帖子媒体。帖子在“上传中”“处理中”“已发布”“已隐藏”时，媒体一律保留。
   4. 保护措施，防止一个 bug 删光内容：只删创建超过 24 小时的对象；单次超过 1000 个就一个都不删，整次中止并打告警日志，等人处理（已接受的让步，见“已知让步”）；帖子还在、但对象不在它的目录 `posts/{id}-{post-dir}/` 下时，只告警不删，因为这说明转码机的 `post-dir` 密钥配错了，删下去会删光所有帖子媒体；上线后的头两周只打日志、不真删。
 
 ### 并发规则
 
 1. 转码机所有的状态写入都用条件更新，例如 `UPDATE videos SET status=3 ... WHERE id=? AND status=2`。影响 0 行，说明记录已被删除或状态已变。这时转码机再读一次状态：记录已删除或已失败，才删掉自己上传的对象；处于其他状态（尤其是已完成）就一个都不删。读不到状态时也不删，交给每日清理。
-2. 删除文件夹、创建视频、发帖，这三类事务的第一步都是 `SELECT ... FROM folders WHERE id=? FOR UPDATE`。保存操作用 `FOR SHARE`。
+2. 删除文件夹、创建视频、发帖、调整视频顺序，这四类事务的第一步都是 `SELECT ... FROM folders WHERE id=? FOR UPDATE`。删除视频和改视频标题也先锁它所在的文件夹。保存操作用 `FOR SHARE`。
 3. `admin user extend` 用一条 UPDATE 完成：`member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL N DAY`，两个 `?` 都是程序注入时钟的当前时间（UTC，截到秒）。用程序时钟而不是 `UTC_TIMESTAMP()`，是为了和 `/me` 判定会员用同一个时钟，并且测试可控。
 
 ### 转码机安全
@@ -362,7 +368,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 ## 接口契约 v1
 
-一共 30 个 HTTP 接口，外加一个转码机上传入口（tus）、三条 postMessage 消息和一组管理员命令。每个接口只列特有的错误码。
+一共 32 个 HTTP 接口，外加一个转码机上传入口（tus）、三条 postMessage 消息和一组管理员命令。每个接口只列特有的错误码。
 
 ### 公共对象
 
@@ -371,8 +377,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `Me` | `id`, `is_member`, `member_expires_at`（可为 null）, `member_days_left`（非会员为 0，会员为剩余时间向上取整的天数）, `discover_token` |
 | `KolBrief` | `id`, `name`, `avatar_url` |
 | `Post` | `id`, `kol: KolBrief`, `text`, `media_type`, `image_urls[]`, `video_url`（可为 null）, `folder: {id, name}`, `published_at` |
-| `SavedFolder` | `folder_id`, `name`, `kol: KolBrief`, `saved_at` |
-| `Video` | `id`, `title`, `duration_sec` |
+| `SavedFolder` | `folder_id`, `name`, `kol: KolBrief`, `saved_at`, `video_count`（可播放的视频数） |
+| `Video` | `id`, `title`, `duration_sec`, `cover_url`（可为 null） |
 | `KolVideo` | `Video` 的全部字段，加上 `status`, `size_bytes`, `created_at` |
 | `KolPost` | `Post` 的全部字段，加上 `status` |
 | `Upload` | `url`, `token`, `max_bytes`, `expires_at` |
@@ -396,10 +402,11 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `POST /api/v1/saves` | 登录凭证 | `{folder_id}` | `200 {folder_id, already_saved}`，新保存和已保存都是 200 | `NOT_FOUND`, `NOT_SAVABLE` |
 | `GET /api/v1/saves` | 登录凭证 | 分页 | `SavedFolder[]` |  |
 | `DELETE /api/v1/saves/{folder_id}` | 登录凭证 | 无 | `204`；记录不存在也返回 204 |  |
-| `GET /api/v1/saves/{folder_id}/videos` | 登录凭证 | 分页 | `Video[]`，只含可播放的 | `NOT_FOUND`（没保存过） |
+| `GET /api/v1/saves/{folder_id}/videos` | 登录凭证 | 分页 | `Video[]`，只含可播放的，按 KOL 定的顺序 | `NOT_FOUND`（没保存过） |
 
 - 先判断是否已保存：已保存就直接返回 `already_saved: true`，外壳据此显示“已保存”（第 7 条）。这一步在帖子状态检查之前，所以帖子隐藏后，已保存的用户再点保存，仍然得到“已保存”。
 - 没保存过时，文件夹的帖子必须是“已发布”，否则返回 `NOT_SAVABLE`（第 9 条）。
+- `video_count` 只数可播放的视频，和 `GET /saves/{folder_id}/videos` 能取到的条数一致。实时统计，不建计数字段；在列文件夹的同一条 SQL 里完成，不逐个查询。
 
 ### M3 播放（域名2）
 
@@ -469,6 +476,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `POST /api/v1/kol/folders/{id}/videos` | `{title, size_bytes}` | `201 {video: KolVideo, upload: Upload}` | `NOT_FOUND`, `INVALID_ARGUMENT` |
 | `PATCH /api/v1/kol/videos/{id}` | `{title}` | `KolVideo` | `NOT_FOUND` |
 | `DELETE /api/v1/kol/videos/{id}` | 无 | `204` | `NOT_FOUND` |
+| `POST /api/v1/kol/videos/{id}/cover-upload` | 无 | `{upload: Upload}` | `NOT_FOUND` |
+| `PUT /api/v1/kol/folders/{id}/video-order` | `{video_ids: [...]}` | `204` | `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_STATE` |
 | `GET /api/v1/kol/posts` | 分页 | `KolPost[]`，包含所有状态 |  |
 | `POST /api/v1/kol/posts` | `{folder_id, text, media_type, media_count}` | `201 {post: KolPost, uploads: Upload[]}` | `NOT_FOUND`, `FOLDER_HAS_POST`, `INVALID_ARGUMENT` |
 | `PUT /api/v1/kol/posts/{id}/hidden` | `{hidden: true \| false}` | `KolPost` | `NOT_FOUND`, `INVALID_STATE`（只能在 5 和 6 之间切换） |
@@ -480,6 +489,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - `media_type=0` 时 `media_count` 必须为 0；`media_type=1` 时必须为 1–9；`media_type=2` 时必须为 1（第 20、21 条）。
 - 文件夹视频 `size_bytes` 超过 4GB 时返回 `INVALID_ARGUMENT`。
 - 空文件夹允许发帖，视频可以后续再补。
+- `video_ids` 是这个文件夹里全部视频（任何状态）的 id，按新的顺序排列，每个出现一次。不是 id 字符串数组时返回 `INVALID_ARGUMENT`（`field` 为 `video_ids`）。和文件夹当前的视频不完全一致（缺、多、重复、别的文件夹的）时返回 `INVALID_STATE`，顺序不变：说明后台的列表已经过时，要刷新后重排。
 
 ### 管理员命令（在服务器上执行，不对外暴露）
 
@@ -505,6 +515,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | KOL 凭证没有过期时间 | 重新登录或重置密码就会失效 |
 | 孤儿清理单次超过 1000 个对象就整体中止，一个不删 | 宁可停下等人处理，也不冒险删光付费内容。代价：一个超过约 33 分钟的视频删除失败，就足以让每天的清理一直中止，直到人工处理 |
 | 转码沙箱在 alpha 阶段共用一个系统用户 | 被攻破的工具如果用 setsid 脱离进程组，超时后不会被杀，并且能读到同时在跑的另一个任务的原片。alpha 阶段内容都来自手工创建的 KOL，风险可控；公开上线前改成每个任务槽一个用户 |
+| 视频封面放公开桶，拿到地址的人都能看，不限于保存了文件夹的用户 | 封面是 KOL 自己选的公开图片，和帖子图片同类。文件名随机，无法按视频 id 猜出地址 |
+| 超过约 2500 个视频的文件夹无法调整顺序 | 请求体上限 32KB。单个文件夹到这个量级时，再改成分段提交 |
 | 转码沙箱账号可以联网 | 你的决定（12-21）。代价：恶意 KOL 的特制文件一旦攻破 ffmpeg 或 vips，就能把同时在转码的其他任务的未加密原片和视频密钥发到外网。alpha 的 KOL 都由你亲手开号，风险自担。只要有不是你亲手开号的 KOL 拿到账号，就必须重新评估；关掉它只需部署时加一条防火墙规则，禁止沙箱账号出网 |
 
 ## HLS 参数（待 T9 实测后写入）
@@ -557,6 +569,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 25 | 外壳校验 `event.origin` 和 `event.source` |
 | 26 | 域名路由白名单 + Origin 校验 |
 | 27 | `PUT` / `DELETE /kols/{id}/follow` |
+| 38 | 封面上传：转码机转成 960×540 webp，`cover_url` 出现在 `Video` 和 `KolVideo` 里 |
+| 39 | `PUT /kol/folders/{id}/video-order`；两个视频列表按 (position, id) 排序；新建视频取最大 position 加 1 |
 
 | 规则测试 | 内容 |
 | --- | --- |
@@ -572,6 +586,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `TestRule_LostCommitAnswerKeepsVideo` | 转码提交已生效但应答丢失，视频保持可播放，对象一个不删 |
 | `TestRule_TransientFailureRetriesJob` | 分片上传或提交时出故障，任务留在状态 2，保留原片，不计重跑次数，下次启动完成 |
 | `TestRule_UploadFinishSurvivesDatabaseFailure` | 上传收尾时数据库出故障，已收到的文件不丢；续传查询显示已完成；转码机重启后仍能收尾 |
+| `TestRule_VideoOrderMustMatchFolder` | 提交的顺序和文件夹当前的视频不一致（缺、多、重复、别的文件夹的）时返回 `INVALID_STATE`，顺序不变 |
+| `TestRule_CoverObjectsFollowVideo` | 换封面后旧文件被删；封面处理到一半视频被删，刚存的文件被删；删除视频或文件夹后封面文件被删 |
 
 ## 开发规范
 
@@ -662,6 +678,6 @@ API 服务只用 COS 凭证删除已删视频的分片和已删帖子的媒体�
 
 1. 接口 p95 延迟小于 200ms。
 2. 上线前压测到 500 QPS，压测时仍要满足第 1 条。
-3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知一处：`GET /kol/posts` 按 id 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受；需要时再通过契约变更加 `(kol_id, id)` 索引。
+3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知两处：KOL 后台的视频列表包含所有状态，用 `(folder_id, status, ...)` 索引定位后，要对这一个文件夹的视频再排一次序；索引把 status 放在 position 前面，是为了让用户端列表（只看状态 3）和 `video_count` 直接走索引。另一处：`GET /kol/posts` 按 id 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受；需要时再通过契约变更加 `(kol_id, id)` 索引。
 4. 列表接口不允许 N+1 查询，关联数据批量查询。
 5. 在指标真的不达标之前，不加缓存层。
