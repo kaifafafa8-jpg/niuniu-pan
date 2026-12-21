@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -20,9 +21,10 @@ import (
 func TestRule_DailyExpiryNoDeadlock(t *testing.T) {
 	we := newWorkerEnv(t)
 	var logs bytes.Buffer // slog's handler serialises its writes
-	prev := slog.Default()
+	// SetDefault also points the log package at the new handler, and setting prev back does not undo that.
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(prev)
+	defer func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) }()
 	k := we.newKol()
 	old := we.now.Add(-48 * time.Hour)
 	var failed atomic.Int64
@@ -103,12 +105,18 @@ func TestRule_DailyExpiryLocksOneRowAtATime(t *testing.T) {
 	old := we.now.Add(-48 * time.Hour)
 	f := we.kolFolder(k, "f")
 	var videos, posts []uint64
-	for range 3 {
-		videos = append(videos, we.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, created_at) VALUES (?, 't', 1, 1, ?)`, f, old))
-		pf := we.kolFolder(k, "p")
-		posts = append(posts, we.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
-			VALUES (?, ?, 't', 1, 1, 1, ?)`, k.id, pf, old))
+	addVideo := func(created time.Time) uint64 {
+		return we.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, created_at) VALUES (?, 't', 1, 1, ?)`, f, created)
 	}
+	addPost := func(created time.Time) uint64 {
+		return we.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
+			VALUES (?, ?, 't', 1, 1, 1, ?)`, k.id, we.kolFolder(k, "p"), created)
+	}
+	for range 3 {
+		videos, posts = append(videos, addVideo(old)), append(posts, addPost(old))
+	}
+	// Under 24 hours old: still uploading, never expired.
+	freshVideo, freshPost := addVideo(we.now.Add(-23*time.Hour)), addPost(we.now.Add(-23*time.Hour))
 	hold := func(table string, id uint64) (*sql.Tx, uint64) {
 		tx, err := testDB.Begin()
 		if err != nil {
@@ -174,5 +182,8 @@ func TestRule_DailyExpiryLocksOneRowAtATime(t *testing.T) {
 		if st := we.postStatus(fmt.Sprint(posts[i])); st != 3 {
 			t.Fatalf("stale post %d: status %d, want 3", posts[i], st)
 		}
+	}
+	if v, p := we.videoStatus(fmt.Sprint(freshVideo)), we.postStatus(fmt.Sprint(freshPost)); v != 1 || p != 1 {
+		t.Fatalf("uploads under 24 hours old: video %d, post %d, want both still 1", v, p)
 	}
 }

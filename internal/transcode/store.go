@@ -149,9 +149,10 @@ func (s *store) switchCover(ctx context.Context, videoID uint64, key string) (ol
 
 // expireUploads fails videos and posts still waiting for their files after the token lifetime. It reads
 // their ids without locking, then fails them one by one through transition, by primary key. A single
-// UPDATE ... WHERE status = ? locks the status index entries first and the rows second, the reverse of the
-// transcoder's updates and of deleting a folder or a post (row first, then its index entries): the two
-// deadlocked and MySQL rolled one of them back. One row per statement holds nothing while it waits.
+// UPDATE ... WHERE status = ? locks the status index entries first and the rows second (or, in a small
+// table, every row of a full primary-key scan), the reverse of the transcoder's updates and of deleting
+// a folder or a post (row first, then its index entries): the two deadlocked and MySQL rolled one of them
+// back. One row per statement holds nothing while it waits.
 func (s *store) expireUploads(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
 	for _, q := range []struct {

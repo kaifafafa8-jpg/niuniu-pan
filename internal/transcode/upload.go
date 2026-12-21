@@ -127,11 +127,15 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 }
 
 // tusWriter turns the errors tusd answers by itself, a 404 or a 500 in its own plain-text form, into the
-// contract's; errors from the checks and hooks here are already the contract's JSON and pass through.
-// tusd's 500 body is the raw error text, which names the transcoder's local files, so it only goes to
-// the log. A request admitted for an upload that a new upload of the same slot replaced meanwhile finds
-// the files deleted halfway and gets either one from tusd: for it the answer is NOT_FOUND (tus rules),
-// decided by whether the upload is still its slot's current one when tusd answers.
+// contract's; errors from the checks and hooks here are already the contract's JSON and pass through,
+// and so does every other status. Every request tusd serves goes through it, so the 404 that
+// http.StripPrefix gives a path outside /files is the contract's too. tusd's 500 body is the raw error
+// text, which names the transcoder's local files, so it only goes to the log; tusd's own fixed 500s
+// (read timeout, connection reset, lock timeout) are logged the same way, so a client's network failing
+// mid-chunk shows up as an error line. A request admitted for an upload that a new upload of the same
+// slot replaced meanwhile finds the files deleted halfway and gets either one from tusd: for it the answer
+// is NOT_FOUND (tus rules), decided by whether the upload is still its slot's current one when tusd
+// answers.
 type tusWriter struct {
 	http.ResponseWriter
 	head     bool
@@ -155,6 +159,9 @@ func (t *tusWriter) WriteHeader(code int) {
 		te, t.internal = errInternal, true
 	}
 	t.rewrote = true
+	if t.internal && t.head {
+		slog.Error("tus", "err", "HEAD answered 500, tusd leaves the body out") // Write never comes
+	}
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Del("Content-Length") // tusd's, for its own body
 	t.ResponseWriter.WriteHeader(te.HTTPResponse.StatusCode)
