@@ -23,17 +23,43 @@ const (
 	maxPixels    = 50_000_000
 )
 
-// The size arguments of "vips thumbnail" for each kind of image.
+// A thumb is how "vips thumbnail" sizes one kind of image into a w x h box.
+type thumb struct {
+	w, h int
+	fill bool // scale to fill the box, enlarging a small image, then centre-crop; otherwise only shrink to fit
+}
+
 var (
 	// avatarThumb: avatars are shown small; a full-size original would cost every feed page.
-	avatarThumb = []string{"512", "--size", "down"}
+	avatarThumb = thumb{w: 512, h: 512}
 	// postImageThumb bounds post images: sharp on any phone screen, and a 50-megapixel original would
 	// otherwise reach every feed reader at full size.
-	postImageThumb = []string{"2048", "--size", "down"}
-	// coverThumb is exactly the drive's 16:9 file card: scaled to cover 960x540 (a small image is
-	// enlarged) and centre-cropped, so the KOL sees in the back office what users see.
-	coverThumb = []string{"960", "--height", "540", "--crop", "centre"}
+	postImageThumb = thumb{w: 2048, h: 2048}
+	// coverThumb is exactly the drive's 16:9 file card, so the KOL sees in the back office what users see.
+	coverThumb = thumb{w: 960, h: 540, fill: true}
 )
+
+func (t thumb) args() []string {
+	a := []string{strconv.Itoa(t.w), "--height", strconv.Itoa(t.h)}
+	if t.fill {
+		return append(a, "--crop", "centre")
+	}
+	return append(a, "--size", "down")
+}
+
+// tooThin: vips enlarges the whole image before it crops, so a fill of a very thin image (20000x2 needs
+// 3 GB and 20 s) holds far more than maxPixels. Both orientations count, because vips first turns the
+// image upright by its EXIF orientation, which the header's width and height do not reflect.
+func (t thumb) tooThin(w, h int) bool {
+	if !t.fill {
+		return false
+	}
+	filled := func(w, h float64) float64 {
+		s := max(float64(t.w)/w, float64(t.h)/h)
+		return w * h * s * s
+	}
+	return max(filled(float64(w), float64(h)), filled(float64(h), float64(w))) > maxPixels
+}
 
 // errMediaType and errMediaInvalid become 415 and 422 at the tus entry.
 var (
@@ -205,10 +231,10 @@ func imageMagic(head []byte) bool {
 	return string(head[4:8]) == "ftyp" && heicBrands[string(head[8:12])]
 }
 
-// imageWebp checks the image (415 / 422) and writes a webp of the thumb size (avatarThumb...) to out,
+// imageWebp checks the image (415 / 422) and writes a webp sized by t (avatarThumb...) to out,
 // turned upright and without metadata (EXIF may carry the shooter's GPS position). out's directory must
 // already be given to the sandbox user.
-func (s sandbox) imageWebp(ctx context.Context, in, out string, thumb []string) error {
+func (s sandbox) imageWebp(ctx context.Context, in, out string, t thumb) error {
 	f, err := os.Open(in)
 	if err != nil {
 		return err
@@ -240,10 +266,10 @@ func (s sandbox) imageWebp(ctx context.Context, in, out string, thumb []string) 
 	}
 	w, err1 := strconv.Atoi(fields[1])
 	h, err2 := strconv.Atoi(fields[2])
-	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels {
+	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels || t.tooThin(w, h) {
 		return errMediaInvalid
 	}
-	_, err = s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, thumb...)...)
+	_, err = s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, t.args()...)...)
 	if refused(err) {
 		return fmt.Errorf("%w: %v", errMediaInvalid, err)
 	}

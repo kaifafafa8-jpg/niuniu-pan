@@ -358,3 +358,28 @@ func tinyTIFF(desc string) []byte {
 	b = le.AppendUint32(b, 0)
 	return append(append(b, d...), bytes.Repeat([]byte{0}, 256)...)
 }
+
+// A cover fill enlarges the whole image before cropping, so a thin image is refused by the size it
+// would reach: 960*960*54 px fits in 50 million, 55 does not, in either orientation. Shrink-only
+// thumbs never enlarge and take any shape.
+func TestCoverThumbRefusesThinImages(t *testing.T) {
+	for _, c := range []struct {
+		t    thumb
+		w, h int
+		want bool
+	}{
+		{coverThumb, 1080, 1920, false},
+		{coverThumb, 1, 1, false},
+		{coverThumb, 100, 5400, false},
+		{coverThumb, 5400, 100, false},
+		{coverThumb, 100, 5500, true},
+		{coverThumb, 5500, 100, true}, // upright by EXIF it may be 100x5500
+		{coverThumb, 20000, 2, true},
+		{avatarThumb, 20000, 2, false},
+		{postImageThumb, 2, 20000, false},
+	} {
+		if got := c.t.tooThin(c.w, c.h); got != c.want {
+			t.Errorf("%+v %dx%d: tooThin %v, want %v", c.t, c.w, c.h, got, c.want)
+		}
+	}
+}

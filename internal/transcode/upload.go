@@ -529,9 +529,9 @@ func (w *Worker) storedImages(ctx context.Context, prefix string, count int) (in
 	return n, err
 }
 
-// convertImage checks an uploaded image and converts it to out.webp of the thumb size in a new job
+// convertImage checks an uploaded image and converts it to out.webp, sized by t, in a new job
 // directory, which it returns ("" if none was made) for the caller to read and remove.
-func (w *Worker) convertImage(ctx context.Context, path string, thumb []string) (string, error) {
+func (w *Worker) convertImage(ctx context.Context, path string, t thumb) (string, error) {
 	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "image-")
 	if err != nil {
 		return "", err
@@ -542,7 +542,7 @@ func (w *Worker) convertImage(ctx context.Context, path string, thumb []string) 
 	if err := w.box.giveDir(dir); err != nil {
 		return dir, err
 	}
-	err = w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), thumb)
+	err = w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), t)
 	if terr := w.box.takeDir(dir); err == nil {
 		err = terr
 	}

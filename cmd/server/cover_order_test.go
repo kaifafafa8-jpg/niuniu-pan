@@ -99,6 +99,12 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 	expectTusErr(t, we.create(we.coverToken(k, withCover), 20<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
 	mp4, _ := samples(t)
 	expectTusErr(t, we.upload(we.coverToken(k, withCover), mp4), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
+	// Enlarged to fill 960x540 it would be 5.4 billion px; refused before vips scales it.
+	start := time.Now()
+	expectTusErr(t, we.upload(we.coverToken(k, withCover), makeImage(t, "thin.png", 20000, 2)), http.StatusUnprocessableEntity, "MEDIA_INVALID")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("thin cover refused after %v", d)
+	}
 	if after, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), withCover); after != before {
 		t.Fatalf("refused cover changed cover_url from %v to %v", before, after)
 	}
