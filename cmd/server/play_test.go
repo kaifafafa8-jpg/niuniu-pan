@@ -41,10 +41,11 @@ func (e *env) setExpiry(userID string, at time.Time) {
 	e.exec(`UPDATE users SET member_expires_at = ? WHERE id = ?`, at, userID)
 }
 
-// savedVideo is a user who saved a published folder holding one playable video of segs segments.
+// savedVideo is a member who saved a published folder holding one playable video of segs segments.
 func (e *env) savedVideo(segs int) (account, string) {
 	e.t.Helper()
 	u := e.createUser()
+	e.setExpiry(u.id, e.now.Add(24*time.Hour))
 	_, folder := e.folderWithPost(5)
 	v := e.addPlayableVideo(folder, segs)
 	if st, out := e.save(u.token, folder); st != http.StatusOK {
@@ -58,12 +59,12 @@ func (e *env) play(token, videoID string) (int, map[string]any) {
 	return e.do(call{method: "GET", path: "/api/v1/videos/" + videoID + "/play", token: token})
 }
 
-// playURL plays and returns the signed m3u8 URL, failing unless the mode is wantMode.
-func (e *env) playURL(token, videoID, wantMode string) string {
+// playURL plays and returns the signed m3u8 URL.
+func (e *env) playURL(token, videoID string) string {
 	e.t.Helper()
 	st, out := e.play(token, videoID)
-	if st != http.StatusOK || out["mode"] != wantMode {
-		e.t.Fatalf("play = %d %v, want mode %s", st, out, wantMode)
+	if st != http.StatusOK {
+		e.t.Fatalf("play = %d %v", st, out)
 	}
 	return out["url"].(string)
 }
@@ -147,14 +148,13 @@ func expectKey(t *testing.T, w *httptest.ResponseRecorder) {
 func TestAC13_MemberPlaysFullVideo(t *testing.T) {
 	e := newEnv(t)
 	u, v := e.savedVideo(30)
-	e.setExpiry(u.id, e.now.Add(24*time.Hour))
 
 	if w := e.raw(call{method: "GET", path: "/api/v1/videos/" + v + "/play", token: u.token}); w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("/play Cache-Control = %q", w.Header().Get("Cache-Control"))
 	}
 	st, out := e.play(u.token, v)
 	exp := e.now.Add(6 * time.Hour)
-	if st != http.StatusOK || out["mode"] != "full" || out["expires_at"] != exp.Format(time.RFC3339) {
+	if st != http.StatusOK || len(out) != 2 || out["expires_at"] != exp.Format(time.RFC3339) { // url and expires_at only
 		t.Fatalf("play = %d %v", st, out)
 	}
 	m3u8 := expectM3u8(t, e.fetch(out["url"].(string)), 30)
@@ -181,45 +181,52 @@ func TestAC13_MemberPlaysFullVideo(t *testing.T) {
 	expectHLSErr(t, e.fetch(keyURL), http.StatusForbidden, "SIGNATURE_INVALID")
 }
 
-func TestAC14_NonMemberGetsTenSecondPreview(t *testing.T) {
+// A non-member gets no play URL at all. NOT_FOUND comes first: nobody is asked to buy a membership for a
+// video that is gone, or told that one they never saved exists.
+func TestAC14_NonMemberIsRefused(t *testing.T) {
 	e := newEnv(t)
-	u, v := e.savedVideo(30)
-	preview := expectM3u8(t, e.fetch(e.playURL(u.token, v, "preview")), 5) // 5 x 2s = 10s
+	_, v := e.savedVideo(3)
+	u := e.createUser() // never a member
+	st, out := e.play(u.token, v)
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 
-	// Preview and full share the same segments and key (AC18): issued at the same instant, the preview is
-	// exactly the first 5 segment URLs of the full list.
-	e.setExpiry(u.id, e.now.Add(time.Hour))
-	full := expectM3u8(t, e.fetch(e.playURL(u.token, v, "full")), 30)
-	if p, f := segmentsOf(preview), segmentsOf(full)[:5]; strings.Join(p, "\n") != strings.Join(f, "\n") {
-		t.Fatalf("preview segments %v differ from full %v", p, f)
+	if st, out := e.save(u.token, fmt.Sprint(e.folderOf(v))); st != http.StatusOK {
+		t.Fatalf("save %d %v", st, out)
 	}
-	expectKey(t, e.fetch(keyURLOf(t, preview)))
-	expectKey(t, e.fetch(keyURLOf(t, full)))
+	st, out = e.play(u.token, v)
+	expectErr(t, st, out, http.StatusForbidden, "MEMBER_REQUIRED")
+	e.setExpiry(u.id, e.now) // a membership that ends this second is over
+	w := e.raw(call{method: "GET", path: "/api/v1/videos/" + v + "/play", token: u.token})
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "MEMBER_REQUIRED") ||
+		strings.Contains(w.Body.String(), "/hls/") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expired member /play = %d %v %s", w.Code, w.Header(), w.Body.String())
+	}
 
-	// Expired membership is a non-member.
-	e.setExpiry(u.id, e.now)
-	e.playURL(u.token, v, "preview")
+	e.exec(`DELETE FROM videos WHERE id = ?`, v)
+	st, out = e.play(u.token, v)
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 }
 
-// Membership is read live at every /play (AC15), and only there: an m3u8 issued to a member stays full
+// Membership is read live at every /play (AC15), and only there: a URL issued to a member keeps working
 // for its 6h after the membership ends (the accepted grace).
 func TestAC15_PlayReadsExpiryEveryTime(t *testing.T) {
 	e := newEnv(t)
-	u, v := e.savedVideo(30)
-	e.playURL(u.token, v, "preview")
-	e.setExpiry(u.id, e.now.Add(time.Hour))
-	full := e.playURL(u.token, v, "full")
+	u, v := e.savedVideo(3)
+	issued := e.playURL(u.token, v)
 	e.setExpiry(u.id, e.now.Add(-time.Hour))
-	e.playURL(u.token, v, "preview")
-	expectM3u8(t, e.fetch(full), 30)
+	st, out := e.play(u.token, v)
+	expectErr(t, st, out, http.StatusForbidden, "MEMBER_REQUIRED")
+	expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(issued), 3))))
+	e.setExpiry(u.id, e.now.Add(time.Hour))
+	e.playURL(u.token, v)
 }
 
 // Ban takes effect at once, on URLs already issued too.
 func TestRule_BanOnHLS(t *testing.T) {
 	e := newEnv(t)
 	u, v := e.savedVideo(30)
-	m3u8URL := e.playURL(u.token, v, "preview")
-	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 5))
+	m3u8URL := e.playURL(u.token, v)
+	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 30))
 	e.exec(`UPDATE users SET status = 2 WHERE id = ?`, u.id)
 	expectHLSErr(t, e.fetch(m3u8URL), http.StatusForbidden, "USER_BANNED")
 	expectHLSErr(t, e.fetch(keyURL), http.StatusForbidden, "USER_BANNED")
@@ -233,7 +240,6 @@ func TestRule_BanOnHLS(t *testing.T) {
 func TestRule_PlayRequiresSavedPlayableVideo(t *testing.T) {
 	e := newEnv(t)
 	u, v := e.savedVideo(3)
-	e.setExpiry(u.id, e.now.Add(time.Hour))
 	other := e.createUser()
 	e.setExpiry(other.id, e.now.Add(time.Hour))
 	_, folder := e.folderWithPost(5)
@@ -254,7 +260,7 @@ func TestRule_PlayRequiresSavedPlayableVideo(t *testing.T) {
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
 
-	m3u8URL := e.playURL(u.token, v, "full")
+	m3u8URL := e.playURL(u.token, v)
 	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 3))
 	// Unsaving stops new plays; the URL already issued plays on, like any 6h URL.
 	e.do(call{method: "DELETE", path: "/api/v1/saves/" + fmt.Sprint(e.folderOf(v)), token: u.token})
@@ -281,13 +287,12 @@ func TestRule_HLSSignature(t *testing.T) {
 	e := newEnv(t)
 	u, v := e.savedVideo(30)
 	other, _ := e.savedVideo(3)
-	m3u8URL := e.playURL(u.token, v, "preview")
-	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 5))
+	m3u8URL := e.playURL(u.token, v)
+	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 30))
 
 	otherID := e.addPlayableVideo(fmt.Sprint(e.folderOf(v)), 3)
 	otherVideo := strings.Replace(m3u8URL, "/hls/"+v+".m3u8", "/hls/"+otherID+".m3u8", 1)
 	for name, bad := range map[string]string{
-		"mode":        setQuery(m3u8URL, "mode", "full"),
 		"uid":         setQuery(m3u8URL, "uid", other.id),
 		"exp":         setQuery(m3u8URL, "exp", strconv.FormatInt(e.now.Add(48*time.Hour).Unix(), 10)),
 		"sid":         setQuery(m3u8URL, "sid", "0000000000000000"),
@@ -308,12 +313,11 @@ func TestRule_HLSSignature(t *testing.T) {
 	ghost, sid, exp := "999999999", mustQuery(t, m3u8URL, "sid"), mustQuery(t, m3u8URL, "exp")
 	m3u8Key, keyKey := sign.Key(testSignMaster, "m3u8"), sign.Key(testSignMaster, "key")
 	// Signed the server's way, or the two checks below would pass on a bad signature alone.
-	if uid := mustQuery(t, m3u8URL, "uid"); sign.Sign(m3u8Key, v, "preview", uid, sid, exp) != mustQuery(t, m3u8URL, "sig") ||
+	if uid := mustQuery(t, m3u8URL, "uid"); sign.Sign(m3u8Key, v, uid, sid, exp) != mustQuery(t, m3u8URL, "sig") ||
 		sign.Sign(keyKey, v, uid, sid, exp) != mustQuery(t, keyURL, "sig") {
 		t.Fatal("the test signs HLS URLs differently from the server")
 	}
-	q := url.Values{"mode": {"preview"}, "uid": {ghost}, "sid": {sid}, "exp": {exp},
-		"sig": {sign.Sign(m3u8Key, v, "preview", ghost, sid, exp)}}
+	q := url.Values{"uid": {ghost}, "sid": {sid}, "exp": {exp}, "sig": {sign.Sign(m3u8Key, v, ghost, sid, exp)}}
 	expectHLSErr(t, e.fetch("https://"+driveHost+"/api/v1/hls/"+v+".m3u8?"+q.Encode()), http.StatusForbidden, "SIGNATURE_INVALID")
 	q = url.Values{"uid": {ghost}, "sid": {sid}, "exp": {exp}, "sig": {sign.Sign(keyKey, v, ghost, sid, exp)}}
 	expectHLSErr(t, e.fetch("https://"+driveHost+"/api/v1/hls/"+v+".key?"+q.Encode()), http.StatusForbidden, "SIGNATURE_INVALID")
@@ -351,14 +355,14 @@ func TestRule_PlayChecksOriginHLSDoesNot(t *testing.T) {
 	u, v := e.savedVideo(3)
 	st, out := e.do(call{method: "GET", path: "/api/v1/videos/" + v + "/play", token: u.token, origin: "https://player.example"})
 	expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-	expectM3u8(t, e.fetch(e.playURL(u.token, v, "preview")), 3) // fetch sends a foreign Origin; 3 x 2s < 10s, all listed
+	expectM3u8(t, e.fetch(e.playURL(u.token, v)), 3) // fetch sends a foreign Origin
 }
 
 // A playable row without its playlist or key is a broken transcode: 500 (logged), not a silent 404.
 func TestRule_BrokenPlayableVideoIsInternal(t *testing.T) {
 	e := newEnv(t)
 	u, v := e.savedVideo(3)
-	m3u8URL := e.playURL(u.token, v, "preview")
+	m3u8URL := e.playURL(u.token, v)
 	keyURL := keyURLOf(t, expectM3u8(t, e.fetch(m3u8URL), 3))
 	e.exec(`UPDATE videos SET playlist = NULL, enc_key = NULL WHERE id = ?`, v)
 	expectHLSErr(t, e.fetch(m3u8URL), http.StatusInternalServerError, "INTERNAL")
