@@ -182,7 +182,8 @@ test('Rule_离开的文件夹_迟到的应答不影响现在的页面', async ({
   await answered
   await page.locator('.cards').getByText('第1集.mp4').click()
   await expect(page.locator('.player')).toBeVisible()
-  await expect(page.getByRole('status')).toHaveCount(0)
+  // One look: a retrying check would wait until a wrong notice has left by itself.
+  expect(await page.getByRole('status').count()).toBe(0)
 })
 
 test('Rule_等播放应答时_连点只问一次_离开后不被拉回', async ({ page, api }) => {

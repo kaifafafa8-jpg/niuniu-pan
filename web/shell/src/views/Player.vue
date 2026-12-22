@@ -5,7 +5,7 @@ let kept = { vid: '', at: 0 }
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type Hls from 'hls.js/light'
+import Hls from 'hls.js/light'
 import { state, type Video } from '../api'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
@@ -36,7 +36,7 @@ let { vid: loaded, at: resumeAt } = kept
 kept = { vid: '', at: 0 }
 let gone = false
 
-async function attach() {
+function attach() {
   const { link } = props
   if (link?.vid !== props.vid) return
   stop()
@@ -45,14 +45,12 @@ async function attach() {
   failed.value = false
   waiting.value = true
   const v = video.value!
-  v.addEventListener('loadedmetadata', () => resumeAt && (v.currentTime = resumeAt), { once: true })
-  // iPhone Safari has no MediaSource and plays HLS itself (contract: iOS uses the system player);
-  // everything else uses hls.js, loaded only here.
+  v.addEventListener('loadedmetadata', () => {
+    if (resumeAt) v.currentTime = resumeAt
+    resumeAt = 0
+  }, { once: true })
+  // iPhone Safari has no MediaSource and plays HLS itself; everything else uses hls.js.
   if ('MediaSource' in window) {
-    const module = await import('hls.js/light').catch(() => null)
-    if (gone || link !== props.link) return
-    if (!module) return fail()
-    const Hls = module.default
     hls = new Hls()
     // Only fatal errors count. Before one, hls.js retries a failed segment for about 30 s while up to
     // 30 s of buffer keeps playing, so a short drop, or a link expiring mid-play, rarely shows at all.

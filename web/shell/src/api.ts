@@ -2,7 +2,7 @@ import { ref, type Ref } from 'vue'
 
 // The shell keeps three things in localStorage on 域名2: the recovery code, the session token and the
 // two sort choices. The recovery code is the account itself, so this page must never render HTML that a
-// KOL wrote (no v-html anywhere).
+// KOL wrote (CI checks).
 const RECOVERY = 'recovery_code'
 const TOKEN = 'session_token'
 
@@ -43,12 +43,12 @@ function screenFor(e: unknown, on401: State): State {
   return 'network'
 }
 
-// boot creates an account only when this device has no token at all. With a token, any failure keeps it:
+// boot creates an account only when this device has no recovery code. With one, any failure keeps it:
 // creating a new user then would silently drop the old account and its membership (contract M1).
 export async function boot() {
   state.value = 'boot'
   try {
-    if (localStorage.getItem(TOKEN)) {
+    if (localStorage.getItem(RECOVERY)) {
       await request('GET', '/me')
     } else {
       const r = await request<{ recovery_code: string; session_token: string }>('POST', '/users')
@@ -76,13 +76,14 @@ export async function relogin() {
 
 // call is every request made while the app runs. A 401 or a ban leaves the app for the matching
 // full-screen state; the app is rebuilt after a re-login, so every page reloads its data. An answer to
-// the token from before the re-login says nothing about the new one.
+// the token from before the re-login says nothing about the new one, nor may it interrupt the re-login.
 export async function call<T>(method: string, path: string): Promise<T> {
   const token = localStorage.getItem(TOKEN)
   try {
     return await request<T>(method, path)
   } catch (e) {
-    if (token === localStorage.getItem(TOKEN) && e instanceof ApiError && (e.status === 401 || e.code === 'USER_BANNED')) state.value = screenFor(e, 'kicked')
+    const current = state.value === 'ready' && token === localStorage.getItem(TOKEN)
+    if (current && e instanceof ApiError && (e.status === 401 || e.code === 'USER_BANNED')) state.value = screenFor(e, 'kicked')
     throw e
   }
 }

@@ -30,13 +30,8 @@ const b64 = f => readFileSync(join(tmp, f)).toString('base64')
 const segs = readdirSync(tmp).filter(f => /^seg\d+\.ts$/.test(f)).sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)))
 const media = { segments: segs.map(b64), full: b64('full.mp4') }
 
-// One chunk: the file has to work without loading anything else, hls.js included.
 const dist = join(tmp, 'dist')
-await build({
-  root,
-  logLevel: 'warn',
-  build: { outDir: dist, rolldownOptions: { output: { codeSplitting: false } } },
-})
+await build({ root, logLevel: 'warn', build: { outDir: dist } })
 const assets = join(dist, 'assets')
 const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
 const esc = s => s.replace(/<\/script/gi, '<\\/script')

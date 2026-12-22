@@ -44,22 +44,18 @@ const closePlayer = () => back(router, `/folders/${props.fid}`)
 async function play(vid: string) {
   if (pending.value) return
   const from = route.fullPath
-  const moved = () => gone || route.fullPath !== from
   pending.value = vid
   let url = ''
-  let code = ''
+  let failure: unknown
   try {
     url = (await call<{ url: string }>('GET', `/videos/${vid}/play`)).url
   } catch (e) {
-    code = e instanceof ApiError ? e.code : 'INTERNAL'
-    if (!moved()) {
-      if (code === 'MEMBER_REQUIRED') askMember.value = true
-      else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(e, '播放失败，请重试'))
-    }
+    failure = e
   }
   pending.value = ''
+  if (gone) return
   // Gone elsewhere while waiting: do not pull the user back into the player.
-  if (moved()) return
+  if (route.fullPath !== from) return needLink()
   if (url) {
     link.value = { vid, url }
     // Another video takes the player's place in the history, so 返回 always leads to the folder.
@@ -67,9 +63,12 @@ async function play(vid: string) {
     else if (route.params.vid !== vid) router.replace({ path: player(vid), state: { name } })
     return
   }
-  if (code === 'NOT_FOUND') load()
+  const code = failure instanceof ApiError ? failure.code : ''
+  if (code === 'MEMBER_REQUIRED') askMember.value = true
+  else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(failure, '播放失败，请重试'))
   // The open player has nothing to show: refused, deleted, or it never got a link.
   if (route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)) closePlayer()
+  else if (code === 'NOT_FOUND') load()
 }
 // Back on top: reload, like the folder list, and drop the link, so that a player reached by the browser's
 // forward asks the server again.
@@ -79,7 +78,11 @@ watch(() => route.name, page => {
   load()
 })
 // A player reached without a tap (reload, browser forward) still needs its link.
-watch(() => route.params.vid as string | undefined, vid => vid && link.value?.vid !== vid && play(vid), { immediate: true })
+function needLink() {
+  const vid = route.params.vid as string | undefined
+  if (vid && link.value?.vid !== vid) play(vid)
+}
+watch(() => route.params.vid, needLink, { immediate: true })
 
 function buy() {
   askMember.value = false

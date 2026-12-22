@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { expect, folder, openFolder, openPlayer, playing, sortBy, test, time, video } from './shell'
+import { expect, folder, gate, openFolder, openPlayer, playing, sortBy, test, time, video } from './shell'
 
 const series = () => folder('古装剧', video('第1集.mp4'), video('第2集.mp4'), video('第10集.mp4'))
 const seconds = 720
@@ -63,15 +63,47 @@ test('AC36_播放出错可以重试_从出错的位置继续', async ({ page, ap
   await playing(page)
 })
 
-test('AC36_播放器文件下载失败也能重试', async ({ page, api }) => {
-  await page.route('**/assets/hls*', r => r.abort())
+test('AC36_重试过之后又回到开头_再出错从开头继续', async ({ page, api }) => {
   api.folders = [series()]
-  await openFolder(page, '古装剧')
-  await page.locator('.cards').getByText('第1集.mp4').click()
-  await expect(page.getByText('播放失败')).toBeVisible()
-  await page.unroute('**/assets/hls*')
+  await openPlayer(page, api.folders[0])
+  const retry = async () => {
+    await page.locator('video').dispatchEvent('error')
+    await page.getByRole('button', { name: '重试' }).click()
+    await playing(page)
+  }
+  await jump(page, '前进 10m').click()
+  await at(page, 600)
+  await retry()
+  await at(page, 600)
+  // Paused at exactly 0, the one position that reads like "none yet".
+  await page.locator('video').evaluate(async (v: HTMLVideoElement) => {
+    v.pause()
+    v.currentTime = 0
+    await new Promise(done => v.addEventListener('seeked', done, { once: true }))
+  })
+  await retry()
+  await at(page, 0)
+})
+
+test('AC34_看到一半会员到期_重试时弹窗并退回列表', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  api.member = false
+  await page.locator('video').dispatchEvent('error')
   await page.getByRole('button', { name: '重试' }).click()
-  await playing(page)
+  await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
+  await expect(page.locator('.player')).toHaveCount(0)
+})
+
+test('AC35_看到一半视频被删_重试时提示并退回列表', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  api.folders[0].videos.shift()
+  await page.locator('video').dispatchEvent('error')
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.getByRole('status')).toHaveText('视频已被作者删除')
+  await expect(page.locator('.player')).toHaveCount(0)
+  await expect(page.locator('.cards').getByText('第1集.mp4')).toHaveCount(0)
 })
 
 test('AC36_出错后发现被踢下线_重新登录后从出错的位置继续', async ({ page, api }) => {
@@ -108,6 +140,23 @@ test('Rule_浏览器前进回到播放页_重新问服务器', async ({ page, ap
   await page.goForward()
   await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
   await expect(page.locator('.player')).toHaveCount(0)
+})
+
+test('Rule_等播放应答时按前进回到播放页_不会一直转圈', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  await page.goBack()
+  await expect(page.locator('.player')).toHaveCount(0)
+  const plays = () => api.calls.filter(c => c.endsWith('/play')).length
+  const [late, release] = gate()
+  api.hold = call => (call.endsWith('/play') ? late : undefined)
+  await page.locator('.cards').getByText('第2集.mp4').click()
+  await expect.poll(plays).toBe(2)
+  await page.goForward()
+  await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
+  release()
+  await playing(page)
+  await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
 })
 
 test('Rule_关掉播放页就停止下载', async ({ page, api }) => {
