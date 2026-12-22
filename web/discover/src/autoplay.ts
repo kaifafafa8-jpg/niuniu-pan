@@ -26,5 +26,6 @@ export function unwatchVideo(v: HTMLVideoElement) {
   observer.unobserve(v)
   shown.delete(v)
   v.pause()
-  choose()
+  // Not before the others of a list that closes are gone too, or each would play for a moment and load.
+  queueMicrotask(choose)
 }

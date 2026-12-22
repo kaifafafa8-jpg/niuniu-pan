@@ -79,14 +79,14 @@ Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），
 
 ## 外壳网页（`web/shell`）
 
-用户端网页，Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/shell/dist`。
+用户端网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_DISCOVER_URL=https://域名1/ npm run build`（先做类型检查），产物在 `web/shell/dist`。
 
 部署在 `https://域名2/`：Nginx 把 `web/shell/dist` 放在根路径（hash 路由，不需要回退规则），`/api/` 反代到 API 服务。要求：
 
-- 所有网页响应带上下面这个 CSP。`blob:` 是 hls.js 播放必需的；接入发现页时要加 `frame-src https://域名1`。改了它，要同步改 `web/shell/vite.config.ts` 里测试用的那一份。
+- 所有网页响应带上下面这个 CSP。`blob:` 是 hls.js 播放必需的，`frame-src` 是发现页的 iframe。改了它，要同步改 `web/shell/vite.config.ts` 里测试用的那一份。
 
 ```
-Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3; img-src 'self' https://static.域名1; media-src 'self' blob: https://域名3; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3; img-src 'self' https://static.域名1; media-src 'self' blob: https://域名3; frame-src https://域名1; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
 ```
 
 - `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
@@ -95,8 +95,14 @@ Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3;
 
 ```sh
 npx playwright install --with-deps chromium
-npm run build && npm test
+VITE_DISCOVER_URL=https://discover.test/ npm run build && npm test
 ```
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定）。开发依赖 `@playwright/test`（端到端测试）。
 - `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体。
+
+## 发现网页（`web/discover`）
+
+外壳的 iframe 里的网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_SHELL_ORIGIN=https://域名2 npm run build`（先做类型检查），产物在 `web/discover/dist`。目前是演示阶段：它用到的部分接口和字段还没有写进契约，后端也没有。
+
+- 依赖：`vue-router`（KOL 主页、大图、全屏视频各占一条浏览器历史，手机返回键能关掉它们），`photoswipe`（大图的左右滑、双指缩放、双击放大、下拉关闭）。

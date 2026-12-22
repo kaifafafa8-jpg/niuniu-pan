@@ -11,3 +11,10 @@ export const router = createRouter({
     { path: '/:rest(.*)*', redirect: '/' },
   ],
 })
+
+// The second half of a double tap must not hit what the first one uncovered: under 返回 lies 推荐, which
+// would take the feed back to its top.
+router.afterEach(() => {
+  document.body.style.pointerEvents = 'none'
+  setTimeout(() => (document.body.style.pointerEvents = ''), 300)
+})

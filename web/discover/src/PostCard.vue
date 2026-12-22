@@ -37,7 +37,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     <!-- One height for all, each at its own width; the row runs to both edges of the screen. -->
     <div v-if="post.media_type === 1" ref="strip" class="strip" :class="{ one: post.image_urls.length === 1 }">
       <img
-        v-for="(url, i) in post.image_urls" :key="url" :src="url" alt="" loading="lazy" role="button"
+        v-for="(url, i) in post.image_urls" :key="url" :src="url" :alt="`图片 ${i + 1}`" loading="lazy" role="button"
         :style="{ '--ratio': ratio(i) }" @click="openImages(post, i, strip!)"
       />
     </div>
@@ -54,7 +54,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
   padding: 16px 0 18px; border-bottom: 1px solid var(--line);
   display: grid; grid-template-columns: var(--left) minmax(0, 1fr);
 }
-.face { justify-self: center; align-self: start; margin-right: 0; border-radius: 50%; }
+.face { justify-self: center; align-self: start; border-radius: 50%; }
 .col { min-width: 0; padding-right: var(--side); }
 .by { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 2px; }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
@@ -63,18 +63,18 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .face:disabled, .name:disabled { opacity: 1; cursor: default; }
 
 .strip {
-  --height: clamp(200px, 62vw, 300px);
+  --height: clamp(200px, min(62vw, 60vh), 300px);
   grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 10px; padding: 0 var(--side) 0 var(--left);
-  overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  overflow-x: auto; scrollbar-width: none;
 }
 .strip::-webkit-scrollbar { display: none; }
 .strip img {
-  flex: none; width: calc(var(--height) * var(--ratio)); height: var(--height);
-  border-radius: 10px; background: #e9e5da; object-fit: cover; cursor: pointer;
+  flex: none; width: calc(var(--height) * var(--ratio)); min-width: 44px; height: var(--height); /* 44px for a finger: a long screenshot is thinner */
+  border-radius: 10px; background: #e9e5da; object-fit: cover; object-position: top; cursor: pointer;
 }
 /* A single wide one is made lower until it fits: there is nothing next to it to scroll to. */
 .strip.one img { height: auto; aspect-ratio: var(--ratio); max-width: 100%; }
 
-.film { grid-column: 2; margin-top: 10px; width: calc(clamp(240px, 100vw, 440px) * var(--ratio)); max-width: calc(100% - var(--side)); aspect-ratio: var(--ratio); }
+.film { grid-column: 2; margin-top: 10px; width: calc(clamp(240px, min(100vw, 70vh), 440px) * var(--ratio)); max-width: calc(100% - var(--side)); aspect-ratio: var(--ratio); }
 .get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; }
 </style>

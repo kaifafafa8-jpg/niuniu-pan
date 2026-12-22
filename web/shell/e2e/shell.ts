@@ -12,6 +12,7 @@ export const video = (title: string, more: Partial<Video> = {}): Video =>
 export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos })
 
 const key = Buffer.from('an AES-128 key !')
+const me = { discover_token: '1.signature' }
 const cdnHeaders = { 'Access-Control-Allow-Origin': '*' }
 
 // The drive API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
@@ -34,10 +35,13 @@ export class Api {
     await context.route('https://cdn.test/**', r => this.segment(r))
     await context.route('https://static.test/**', r =>
       r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"/>' }))
+    // Stands for web/discover: the least the shell needs from it.
+    await context.route('https://discover.test/', r =>
+      r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><h1>发现</h1><script>parent.postMessage({ type: 'ready' }, 'http://localhost:4173')</script>` }))
   }
 
   private login() {
-    return { session_token: (this.session = `session-${++lastId}`), me: {} }
+    return { session_token: (this.session = `session-${++lastId}`), me }
   }
 
   private api(r: Route) {
@@ -71,7 +75,7 @@ export class Api {
     }
     const [, resource, id, sub] = path.split('/')
     const f = this.folders.find(f => f.id === id)
-    if (call === 'GET /me') return ok({})
+    if (call === 'GET /me') return ok(me)
     if (call === 'GET /saves')
       return page(this.folders.map(f => ({ folder_id: f.id, name: f.name, video_count: f.videos.length })))
     if (resource === 'saves' && sub === 'videos') return f ? page(f.videos) : err(404, 'NOT_FOUND')

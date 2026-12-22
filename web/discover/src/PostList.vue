@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { request, type Page, type Post } from './api'
+import { followSent, loadFollowed, request, type Page, type Post } from './api'
 import PostCard from './PostCard.vue'
 import { notify } from './ui'
 
 // One scrolling list of posts, newest first, in the order the server gives. It loads itself.
+// fresh: it starts from the first page, at its opening, 重试 or a refresh.
 const props = defineProps<{ path: string; active: boolean; own?: boolean }>()
+const emit = defineEmits<{ fresh: [] }>()
 
 const posts = shallowRef<Post[] | null>(null)
 const next = ref<string | null>(null)
@@ -17,7 +19,12 @@ let seq = 0
 async function load(cursor = '') {
   const n = ++seq
   failed.value = false
+  if (!cursor) {
+    loadFollowed()
+    emit('fresh')
+  }
   try {
+    await followSent
     const page = await request<Page<Post>>('GET', `${props.path}${cursor && `${props.path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}`}`)
     if (n !== seq) return
     posts.value = cursor ? [...posts.value!, ...page.items] : page.items
@@ -60,7 +67,8 @@ onBeforeUnmount(() => {
   seq++
   observer!.disconnect()
 })
-// Watched anew after each page: a page shorter than the margin would never report again.
+// Called at every render, so it is watched anew after each page: a page shorter than the margin would
+// never report again.
 const watchEnd = (el: unknown) => {
   if (end) observer?.unobserve(end)
   end = el as HTMLElement | null
@@ -107,7 +115,7 @@ function release() {
       <slot v-if="!posts.length" name="empty"><p class="tail">还没有帖子</p></slot>
     </template>
     <p v-if="failed" class="load-error">加载失败<button @click="next && posts ? more() : load()">重试</button></p>
-    <div v-else-if="!posts || next" :key="posts?.length" :ref="watchEnd" class="tail"><i class="spin dark" /></div>
+    <div v-else-if="!posts || next" :ref="watchEnd" class="tail"><i class="spin dark" /></div>
     <p v-else-if="posts.length" class="tail">没有更多了</p>
   </div>
 </template>

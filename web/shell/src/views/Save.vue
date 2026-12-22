@@ -74,7 +74,7 @@ const tap = () => (step.value === 'idle' ? save() : view())
         <p v-else class="err">{{ error }}<button v-if="!gone" class="plain" @click="load">重试</button></p>
       </div>
       <p v-if="folder && error" class="err">{{ error }}</p>
-      <button class="primary go" :class="step" :disabled="!folder || gone" @click="step !== 'saving' && tap()">
+      <button class="primary go" :disabled="!folder || gone" @click="step !== 'saving' && tap()">
         <template v-if="step === 'idle'">立即保存</template>
         <template v-else-if="step === 'saving'"><i class="spin" />保存中</template>
         <template v-else-if="step === 'saved'"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>保存成功</template>
@@ -87,15 +87,17 @@ const tap = () => (step.value === 'idle' ? save() : view())
 <style>
 .cloth { position: fixed; inset: 0; z-index: 40; background: rgba(31, 30, 29, .36); }
 .sheet {
-  position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 480px;
+  position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 480px; max-height: 100%; overflow-y: auto;
   padding: 24px 0 calc(var(--bottom) + 16px); border-radius: 16px 16px 0 0; background: var(--paper);
 }
 .sheet-enter-active, .sheet-leave-active { transition: background-color .25s; }
+/* The second half of a double tap on 获得资源 would close it again. */
+.sheet-enter-active { pointer-events: none; }
 .sheet-enter-from, .sheet-leave-to { background-color: transparent; }
 .sheet-enter-active .sheet, .sheet-leave-active .sheet { transition: transform .25s cubic-bezier(.2, .8, .3, 1); }
 .sheet-enter-from .sheet, .sheet-leave-to .sheet { transform: translateY(100%); }
 
-.sheet h2 { margin: 0 52px 2px 20px; font: 600 19px/1.4 var(--serif); overflow-wrap: anywhere; }
+.sheet h2 { margin: 0 52px 2px 20px; font: 600 19px/1.4 var(--serif); overflow-wrap: break-word; }
 .sheet > .muted { margin: 0 20px; font-size: 14px; }
 .shut { position: absolute; top: 14px; right: 8px; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
 .shut svg { width: 22px; height: 22px; fill: none; stroke: var(--muted); stroke-width: 1.7; stroke-linecap: round; }

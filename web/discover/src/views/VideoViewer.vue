@@ -25,6 +25,7 @@ const start = () => video.value!.play().catch(e => {
 const toggle = () => (video.value!.paused ? start() : video.value!.pause())
 
 function loaded() {
+  dragging = false
   total.value = video.value!.duration
   video.value!.currentTime = at.value
 }
@@ -39,12 +40,13 @@ let dragging = false
 // The last one arrives after the page has closed.
 const moved = () => video.value && !dragging && (at.value = video.value.currentTime)
 function drag(e: PointerEvent) {
+  if (!total.value) return
   const bar = e.currentTarget as HTMLElement
   if (e.type === 'pointerdown') {
     bar.setPointerCapture(e.pointerId)
     dragging = true
   }
-  if (!dragging || !total.value) return
+  if (!dragging) return
   const r = bar.firstElementChild!.getBoundingClientRect()
   at.value = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * total.value
   if (e.type === 'pointerup') video.value!.currentTime = at.value

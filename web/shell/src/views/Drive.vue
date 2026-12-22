@@ -31,8 +31,8 @@ watch(() => tab.value === 'drive' && route.path === '/', async on => {
   }
   // Marked only once it is in its place: the old list may not have it, or have it further down.
   await load()
-  marked.value = id
-})
+  if (id) marked.value = id
+}, { immediate: true })
 const shown = computed(() => sorted(folders.value ?? [], sort.value, f => f.name))
 
 const open = (f: SavedFolder) => router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name } })

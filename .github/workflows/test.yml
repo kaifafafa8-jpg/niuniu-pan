@@ -58,4 +58,24 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run build
+        env:
+          VITE_DISCOVER_URL: https://discover.test/
       - run: npm test
+  discover-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/discover
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/discover/package-lock.json
+      # Nearly all text on this page is KOL-written; it must never become HTML.
+      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src"
+      - run: npm ci
+      - run: npm run build
+        env:
+          VITE_SHELL_ORIGIN: https://shell.test

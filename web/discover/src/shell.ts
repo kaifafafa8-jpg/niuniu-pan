@@ -2,7 +2,7 @@ import { ref } from 'vue'
 
 // This page runs in an iframe of the shell, on another domain. These messages are all that crosses the
 // border: the shell gives a token that can only follow, and the page never touches the drive API.
-const SHELL: string = import.meta.env.VITE_SHELL_ORIGIN
+const SHELL = new URL(import.meta.env.VITE_SHELL_ORIGIN).origin
 
 type Message =
   | { type: 'ready' }
@@ -12,7 +12,8 @@ type Message =
   | { type: 'cover'; on: boolean }
 export const send = (m: Message) => parent.postMessage(m, SHELL)
 
-// Empty until the shell answers ready. It can come again with another user's token.
+// Empty until the shell answers ready. One user for the life of this page: a change of session rebuilds
+// the shell's page, and this one with it.
 export const token = ref('')
 addEventListener('message', e => {
   if (e.origin === SHELL && e.source === parent && e.data?.type === 'auth') token.value = String(e.data.discover_token)

@@ -37,7 +37,7 @@ function pick(t: Tab) {
     </header>
     <div class="lists">
       <PostList ref="all" :class="{ off: tab !== 'all' }" path="/feed" :active="inFront && tab === 'all'" />
-      <PostList v-if="visited && token" ref="following" :key="token" :class="{ off: tab !== 'following' }" path="/feed?following=1" :active="inFront && tab === 'following'">
+      <PostList v-if="visited && token" ref="following" :class="{ off: tab !== 'following' }" path="/feed?following=1" :active="inFront && tab === 'following'">
         <template #empty>
           <div class="blank">
             <p class="blank-title">这里还没有帖子</p>

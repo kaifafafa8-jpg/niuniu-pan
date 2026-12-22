@@ -27,16 +27,18 @@ export async function request<T>(method: string, path: string): Promise<T> {
 }
 
 // Whom this user follows, in one place: the same KOL has a button on every post and on the KOL page.
-// null until known, and then no button shows: 关注 would flash before it turns into 已关注. If it cannot be
-// read, every button says 关注; following twice does no harm.
+// null until known, and then no button shows: a wrong 关注 would be tapped.
 export const followed = ref<ReadonlySet<string> | null>(null)
+// Every list that loads anew asks too, so a failure is made good by the same 重试 or pull.
+export async function loadFollowed() {
+  if (!token.value || followed.value) return
+  const { kol_ids } = await request<{ kol_ids: string[] }>('GET', '/follows').catch(() => ({ kol_ids: null }))
+  if (kol_ids && !followed.value) followed.value = new Set(kol_ids)
+}
+watch(token, loadFollowed)
+
 // Counts the changes made here, so the 关注 feed knows it is out of date.
 export const followChanges = ref(0)
-
-watch(token, async t => {
-  const { kol_ids } = await request<{ kol_ids: string[] }>('GET', '/follows').catch(() => ({ kol_ids: [] }))
-  if (t === token.value) followed.value = new Set(kol_ids)
-})
 
 function mark(id: string, on: boolean) {
   const next = new Set(followed.value)
@@ -45,14 +47,14 @@ function mark(id: string, on: boolean) {
   followed.value = next
 }
 
-// The button answers at once and goes back if the server refuses.
-export async function follow(id: string, on: boolean) {
+// The button answers at once and goes back if the server refuses. The requests go one after the other, and
+// a list waits for them (PostList): so the server ends up with, and answers from, what the buttons say.
+export let followSent: Promise<unknown> = Promise.resolve()
+export function follow(id: string, on: boolean) {
   mark(id, on)
-  try {
-    await request(on ? 'PUT' : 'DELETE', `/kols/${id}/follow`)
-    followChanges.value++
-  } catch {
+  followChanges.value++
+  followSent = followSent.then(() => request(on ? 'PUT' : 'DELETE', `/kols/${id}/follow`)).catch(() => {
     mark(id, !on)
     notify(on ? '关注失败，请重试' : '取消关注失败，请重试')
-  }
+  })
 }

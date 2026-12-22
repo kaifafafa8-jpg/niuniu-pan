@@ -152,7 +152,7 @@ function buy() {
 .cards li { margin-bottom: 20px; cursor: pointer; }
 .cards li:active .cover { opacity: .85; }
 .title {
-  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: break-word;
 }
 .cards .title { margin-top: 8px; }
 </style>
