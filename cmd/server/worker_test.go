@@ -222,8 +222,8 @@ func (we *workerEnv) videoStatus(id string) int {
 	return st
 }
 
-// AC18: a KOL's upload goes through the transcoder to encrypted HLS and plays; the full version and the
-// preview are the same stored segments, and each segment decrypts with the key and IV = its index.
+// AC18: a KOL's upload goes through the transcoder to encrypted HLS and a member plays it: every stored
+// segment is listed, and each one decrypts with the key and IV = its index.
 func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
@@ -248,20 +248,16 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 
 	we.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at) VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, we.now)
 	u := we.createUser()
+	we.setExpiry(u.id, we.now.Add(48*time.Hour))
 	if st, out := we.save(u.token, f); st != http.StatusOK {
 		t.Fatalf("save %d %v", st, out)
 	}
-	preview := expectM3u8(t, we.fetch(we.playURL(u.token, vid, "preview")), 5) // the first 10s
-	we.setExpiry(u.id, we.now.Add(48*time.Hour))
-	full := expectM3u8(t, we.fetch(we.playURL(u.token, vid, "full")), 7)
-	key := we.fetch(keyURLOf(t, full)).Body.Bytes()
-	for n, segURL := range segmentsOf(full) {
+	m3u8 := expectM3u8(t, we.fetch(we.playURL(u.token, vid)), 7)
+	key := we.fetch(keyURLOf(t, m3u8)).Body.Bytes()
+	for n, segURL := range segmentsOf(m3u8) {
 		obj := strings.TrimPrefix(strings.SplitN(segURL, "?", 2)[0], "https://"+cdnHost+"/")
 		if obj != media.SegmentObject(we.parseUint(vid), n) {
 			t.Fatalf("segment %d URL %s", n, segURL)
-		}
-		if n < len(segmentsOf(preview)) && segmentsOf(preview)[n] != segURL {
-			t.Fatalf("preview segment %d differs from full", n)
 		}
 		expectDecrypts(t, we.videos.Get(obj), key, n)
 	}

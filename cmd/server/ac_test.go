@@ -363,7 +363,7 @@ func TestRule_SingleSession(t *testing.T) {
 
 	// The m3u8/key half: a play URL issued before the new login stops working; one issued after works.
 	u2, v := e.savedVideo(3)
-	oldM3u8 := e.playURL(u2.token, v, "preview")
+	oldM3u8 := e.playURL(u2.token, v)
 	oldKey := keyURLOf(t, expectM3u8(t, e.fetch(oldM3u8), 3))
 	st, out = e.login(u2.code)
 	if st != http.StatusOK {
@@ -371,7 +371,7 @@ func TestRule_SingleSession(t *testing.T) {
 	}
 	expectHLSErr(t, e.fetch(oldM3u8), http.StatusForbidden, "SIGNATURE_INVALID")
 	expectHLSErr(t, e.fetch(oldKey), http.StatusForbidden, "SIGNATURE_INVALID")
-	fresh := e.playURL(out["session_token"].(string), v, "preview")
+	fresh := e.playURL(out["session_token"].(string), v)
 	expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(fresh), 3))))
 	// sid is signed: the old URLs with the new session's sid swapped in do not pass either.
 	sid := mustQuery(t, fresh, "sid")

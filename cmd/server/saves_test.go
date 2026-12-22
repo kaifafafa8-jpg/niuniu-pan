@@ -180,6 +180,7 @@ func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 	a, b := e.createUser(), e.createUser()
 	_, f := e.folderWithPost(5)
 	v := e.addPlayableVideo(f, 3)
+	e.setExpiry(a.id, e.now.Add(time.Hour))
 	e.save(a.token, f)
 	e.exec(`UPDATE posts SET status = 6 WHERE folder_id = ?`, f)
 
@@ -192,7 +193,7 @@ func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 		if got := ids(e.list(a.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v {
 			t.Fatalf("saver must still see the videos, got %s", got)
 		}
-		expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(e.playURL(a.token, v, "preview")), 3))))
+		expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(e.playURL(a.token, v)), 3))))
 	}
 	saverKeeps()
 	st, out := e.save(a.token, f)

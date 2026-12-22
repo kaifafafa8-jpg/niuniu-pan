@@ -27,6 +27,7 @@ func (e *AppError) Error() string { return e.Code }
 var (
 	ErrUnauthenticated  = &AppError{Code: "UNAUTHENTICATED", Status: http.StatusUnauthorized, Message: "凭证无效"}
 	ErrUserBanned       = &AppError{Code: "USER_BANNED", Status: http.StatusForbidden, Message: "账号不可用"}
+	ErrMemberRequired   = &AppError{Code: "MEMBER_REQUIRED", Status: http.StatusForbidden, Message: "需要开通会员"}
 	ErrForbiddenOrigin  = &AppError{Code: "FORBIDDEN_ORIGIN", Status: http.StatusForbidden, Message: "来源不允许"}
 	ErrSignatureInvalid = &AppError{Code: "SIGNATURE_INVALID", Status: http.StatusForbidden, Message: "签名无效或已过期"}
 	ErrNotFound         = &AppError{Code: "NOT_FOUND", Status: http.StatusNotFound, Message: "不存在"}
