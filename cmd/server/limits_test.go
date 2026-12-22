@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// Request bodies are capped (contract "响应和错误"): 4KB, and 32KB for a new post only, which must still
-// take 2000 characters of text that JSON escapes to 12 bytes each.
+// Request bodies are capped (contract "响应和错误"): 4KB, and 32KB for a new post, which must still take
+// 2000 characters of text that JSON escapes to 12 bytes each (and for a folder's video order, see
+// TestRule_VideoOrderBodyLimit).
 func TestRule_RequestBodyLimits(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
@@ -20,7 +21,7 @@ func TestRule_RequestBodyLimits(t *testing.T) {
 			t.Fatalf("%s %s: %v, want field body", c.method, c.path, out)
 		}
 	}
-	// 4KB on every route but POST /kol/posts, user API and KOL API alike.
+	// 4KB on every route but POST /kol/posts and PUT /kol/folders/{id}/video-order, user API and KOL API alike.
 	u := e.createUser()
 	f := e.kolFolder(k, "f")
 	v, _ := e.kolVideo(k, f, 1)

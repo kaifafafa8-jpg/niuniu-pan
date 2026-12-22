@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -28,6 +29,7 @@ const (
 	maxAvatarBytes    = 2 << 20
 	maxPostImageBytes = 20 << 20
 	maxPostVideoBytes = 50 << 20
+	maxCoverBytes     = 20 << 20
 	uploadTTL         = 24 * time.Hour
 )
 
@@ -302,14 +304,15 @@ type kolVideo struct {
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
 	DurationSec *uint32   `json:"duration_sec"`
+	CoverURL    *string   `json:"cover_url"`
 	Status      int       `json:"status"`
 	SizeBytes   uint64    `json:"size_bytes"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-func toKolVideo(v videoRow) kolVideo {
+func (h *Handler) toKolVideo(v videoRow) kolVideo {
 	return kolVideo{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
-		Status: v.Status, SizeBytes: v.SizeBytes, CreatedAt: v.CreatedAt}
+		CoverURL: media.CoverURL(h.StaticHost, v.ID, v.CoverKey), Status: v.Status, SizeBytes: v.SizeBytes, CreatedAt: v.CreatedAt}
 }
 
 func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
@@ -317,8 +320,13 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, after, ok := idPage(w, r)
-	if !ok {
+	p, err := httpx.ParsePage(r, 2)
+	var after videoCursor
+	if err == nil && p.Cursor != nil {
+		after, err = parseVideoCursor(p.Cursor)
+	}
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
 	rows, err := h.Store.FolderVideos(r.Context(), kolID(r), folderID, after, p.Limit+1)
@@ -329,13 +337,78 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 	out := httpx.List[kolVideo]{Items: []kolVideo{}}
 	if len(rows) > p.Limit {
 		rows = rows[:p.Limit]
-		c := httpx.Cursor(strconv.FormatUint(rows[len(rows)-1].ID, 10))
+		last := rows[len(rows)-1]
+		c := videoCursorString(last.Position, last.ID)
 		out.NextCursor = &c
 	}
 	for _, v := range rows {
-		out.Items = append(out.Items, toKolVideo(v))
+		out.Items = append(out.Items, h.toKolVideo(v))
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// parseVideoCursor reads the (position, id) cursor of a folder's video list.
+func parseVideoCursor(c []string) (videoCursor, error) {
+	pos, err1 := strconv.ParseUint(c[0], 10, 32)
+	id, err2 := strconv.ParseUint(c[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return videoCursor{}, httpx.InvalidArgument("cursor")
+	}
+	return videoCursor{Position: uint32(pos), ID: id}, nil
+}
+
+// videoCursorString is the cursor after a video at this position.
+func videoCursorString(position uint32, id uint64) string {
+	return httpx.Cursor(strconv.FormatUint(uint64(position), 10), strconv.FormatUint(id, 10))
+}
+
+// SetVideoOrder takes the whole folder's order at once ({video_ids: [...]}, up to 32KB). A list that is
+// not exactly the folder's videos is INVALID_STATE: the KOL's screen is stale and must reload.
+func (h *Handler) SetVideoOrder(w http.ResponseWriter, r *http.Request) {
+	folderID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	// Raw first, so a body that is JSON but whose video_ids is not an array of strings names video_ids.
+	var req struct {
+		VideoIDs json.RawMessage `json:"video_ids"`
+	}
+	if err := httpx.DecodeLargeJSON(w, r, &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var strs []string
+	if json.Unmarshal(req.VideoIDs, &strs) != nil || strs == nil {
+		writeError(w, r, httpx.InvalidArgument("video_ids"))
+		return
+	}
+	ids := make([]uint64, len(strs))
+	for i, s := range strs {
+		id, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			writeError(w, r, httpx.InvalidArgument("video_ids"))
+			return
+		}
+		ids[i] = id
+	}
+	if err := h.Store.SetVideoOrder(r.Context(), kolID(r), folderID, ids); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// CoverUpload issues a token for one cover of one of this KOL's videos, in any status.
+func (h *Handler) CoverUpload(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r, r.PathValue("video_id"))
+	if !ok {
+		return
+	}
+	if err := h.Store.OwnsVideo(r.Context(), kolID(r), id); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"upload": h.upload(sign.KindCover, id, 0, maxCoverBytes)})
 }
 
 func (h *Handler) CreateVideo(w http.ResponseWriter, r *http.Request) {
@@ -365,7 +438,7 @@ func (h *Handler) CreateVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	// The token allows exactly the declared size, so size_bytes is what the file really is.
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
-		"video":  toKolVideo(v),
+		"video":  h.toKolVideo(v),
 		"upload": h.upload(sign.KindVideo, v.ID, 0, req.SizeBytes),
 	})
 }
@@ -384,7 +457,7 @@ func (h *Handler) RenameVideo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toKolVideo(v))
+	httpx.WriteJSON(w, http.StatusOK, h.toKolVideo(v))
 }
 
 func (h *Handler) DeleteVideo(w http.ResponseWriter, r *http.Request) {
@@ -400,8 +473,8 @@ func (h *Handler) DeleteVideo(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// deleteObjects removes the segments of deleted videos after commit, off the request (data rule 4).
-// A failure is only logged; the transcoder's daily orphan sweep removes what is left.
+// deleteObjects removes the segments and covers of deleted videos after commit, off the request (data
+// rule 4). A failure is only logged; the transcoder's daily orphan sweep removes what is left.
 func (h *Handler) deleteObjects(videoIDs ...uint64) {
 	if len(videoIDs) == 0 {
 		return
@@ -412,6 +485,9 @@ func (h *Handler) deleteObjects(videoIDs ...uint64) {
 		for _, id := range videoIDs {
 			if err := media.DeletePrefix(ctx, h.Videos, media.VideoPrefix(id)); err != nil {
 				slog.Error("delete video objects", "video_id", id, "err", err.Error())
+			}
+			if err := media.DeletePrefix(ctx, h.Public, media.CoverPrefix(id)); err != nil {
+				slog.Error("delete video cover", "video_id", id, "err", err.Error())
 			}
 		}
 	}()
@@ -539,7 +615,7 @@ func (h *Handler) CreatePost(w http.ResponseWriter, r *http.Request) {
 		MediaType  *int   `json:"media_type"`
 		MediaCount *int   `json:"media_count"`
 	}
-	if err := httpx.DecodePostJSON(w, r, &req); err != nil {
+	if err := httpx.DecodeLargeJSON(w, r, &req); err != nil {
 		writeError(w, r, err)
 		return
 	}

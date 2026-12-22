@@ -38,16 +38,18 @@ type kolBrief struct {
 }
 
 type savedFolder struct {
-	FolderID string    `json:"folder_id"`
-	Name     string    `json:"name"`
-	Kol      kolBrief  `json:"kol"`
-	SavedAt  time.Time `json:"saved_at"`
+	FolderID   string    `json:"folder_id"`
+	Name       string    `json:"name"`
+	Kol        kolBrief  `json:"kol"`
+	SavedAt    time.Time `json:"saved_at"`
+	VideoCount uint64    `json:"video_count"`
 }
 
 type video struct {
 	ID          string  `json:"id"`
 	Title       string  `json:"title"`
 	DurationSec *uint32 `json:"duration_sec"`
+	CoverURL    *string `json:"cover_url"`
 }
 
 func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +115,8 @@ func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
 				Name:      s.KolName,
 				AvatarURL: media.AvatarURL(h.StaticHost, s.KolID, s.AvatarKey),
 			},
-			SavedAt: s.SavedAt,
+			SavedAt:    s.SavedAt,
+			VideoCount: s.VideoCount,
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -137,19 +140,22 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := httpx.ParsePage(r, 1)
+	p, err := httpx.ParsePage(r, 2)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	var afterID uint64
+	var after videoRow
 	if p.Cursor != nil {
-		if afterID, err = strconv.ParseUint(p.Cursor[0], 10, 64); err != nil {
+		pos, err1 := strconv.ParseUint(p.Cursor[0], 10, 32)
+		id, err2 := strconv.ParseUint(p.Cursor[1], 10, 64)
+		if err1 != nil || err2 != nil {
 			httpx.WriteError(w, r, httpx.InvalidArgument("cursor"))
 			return
 		}
+		after = videoRow{Position: uint32(pos), ID: id}
 	}
-	rows, saved, err := h.Store.Videos(r.Context(), user.FromContext(r.Context()).ID, folderID, afterID, p.Limit+1)
+	rows, saved, err := h.Store.Videos(r.Context(), user.FromContext(r.Context()).ID, folderID, after, p.Limit+1)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -161,11 +167,13 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 	out := httpx.List[video]{Items: []video{}}
 	if len(rows) > p.Limit {
 		rows = rows[:p.Limit]
-		c := httpx.Cursor(strconv.FormatUint(rows[len(rows)-1].ID, 10))
+		last := rows[len(rows)-1]
+		c := httpx.Cursor(strconv.FormatUint(uint64(last.Position), 10), strconv.FormatUint(last.ID, 10))
 		out.NextCursor = &c
 	}
 	for _, v := range rows {
-		out.Items = append(out.Items, video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec})
+		out.Items = append(out.Items, video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
+			CoverURL: media.CoverURL(h.StaticHost, v.ID, v.CoverKey)})
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

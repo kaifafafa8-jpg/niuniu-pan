@@ -27,6 +27,23 @@ func AvatarObject(kolID uint64, avatarKey string) string {
 	return "kols/" + strconv.FormatUint(kolID, 10) + "/" + avatarKey + ".webp"
 }
 
+// CoverURL is the public cover of a folder video, or nil when none was uploaded.
+func CoverURL(staticHost string, videoID uint64, coverKey *string) *string {
+	if coverKey == nil {
+		return nil
+	}
+	u := "https://" + staticHost + "/" + CoverObject(videoID, *coverKey)
+	return &u
+}
+
+// CoverPrefix holds every cover file of one video: the current one, and a replaced one until it is removed.
+func CoverPrefix(videoID uint64) string { return "covers/" + strconv.FormatUint(videoID, 10) + "/" }
+
+// CoverObject is the public-bucket key of a video cover.
+func CoverObject(videoID uint64, coverKey string) string {
+	return CoverPrefix(videoID) + coverKey + ".webp"
+}
+
 // Post media types (posts.media_type).
 const (
 	PostText   = 0

@@ -88,21 +88,24 @@ func (s *Store) Unsave(ctx context.Context, userID, folderID uint64) error {
 }
 
 type savedRow struct {
-	FolderID  uint64
-	Name      string
-	KolID     uint64
-	KolName   string
-	AvatarKey *string
-	SavedAt   time.Time
+	FolderID   uint64
+	Name       string
+	KolID      uint64
+	KolName    string
+	AvatarKey  *string
+	SavedAt    time.Time
+	VideoCount uint64
 }
 
 // Saves lists newest first by (created_at, folder_id). The name is joined live, so a KOL rename shows
-// at once (rule 6). after is nil on the first page.
+// at once (rule 6). video_count counts playable videos live in the same statement, through the folder's
+// index: no counter column (data rule 1), no query per folder. after is nil on the first page.
 func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit int) ([]savedRow, error) {
-	q := `SELECT s.folder_id, f.name, k.id, k.name, k.avatar_key, s.created_at
+	q := `SELECT s.folder_id, f.name, k.id, k.name, k.avatar_key, s.created_at,
+			(SELECT COUNT(*) FROM videos v WHERE v.folder_id = s.folder_id AND v.status = ?)
 		FROM user_saves s JOIN folders f ON f.id = s.folder_id JOIN kols k ON k.id = f.kol_id
 		WHERE s.user_id = ?`
-	args := []any{userID}
+	args := []any{videoPlayable, userID}
 	if after != nil {
 		q += ` AND (s.created_at < ? OR (s.created_at = ? AND s.folder_id < ?))`
 		args = append(args, after.SavedAt, after.SavedAt, after.FolderID)
@@ -116,7 +119,7 @@ func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit
 	var out []savedRow
 	for rows.Next() {
 		var r savedRow
-		if err := rows.Scan(&r.FolderID, &r.Name, &r.KolID, &r.KolName, &r.AvatarKey, &r.SavedAt); err != nil {
+		if err := rows.Scan(&r.FolderID, &r.Name, &r.KolID, &r.KolName, &r.AvatarKey, &r.SavedAt, &r.VideoCount); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -126,26 +129,30 @@ func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit
 
 type videoRow struct {
 	ID          uint64
+	Position    uint32
 	Title       string
 	DurationSec *uint32
+	CoverKey    *string
 }
 
-// Videos lists playable videos of a folder the user saved, by id ascending, read live (rules 10, 11).
+// Videos lists playable videos of a folder the user saved in the KOL's order, (position, id) ascending,
+// read live (rules 10, 11); after is the last (position, id) of the previous page, zero on the first.
 // ok is false when the user has not saved the folder.
-func (s *Store) Videos(ctx context.Context, userID, folderID, afterID uint64, limit int) (rows []videoRow, ok bool, err error) {
+func (s *Store) Videos(ctx context.Context, userID, folderID uint64, after videoRow, limit int) (rows []videoRow, ok bool, err error) {
 	if ok, err = s.isSaved(ctx, userID, folderID); err != nil || !ok {
 		return nil, ok, err
 	}
 	r, err := s.DB.QueryContext(ctx,
-		`SELECT id, title, duration_sec FROM videos WHERE folder_id = ? AND id > ? AND status = ? ORDER BY id LIMIT ?`,
-		folderID, afterID, videoPlayable, limit)
+		`SELECT id, position, title, duration_sec, cover_key FROM videos
+		 WHERE folder_id = ? AND status = ? AND (position > ? OR position = ? AND id > ?) ORDER BY position, id LIMIT ?`,
+		folderID, videoPlayable, after.Position, after.Position, after.ID, limit)
 	if err != nil {
 		return nil, false, err
 	}
 	defer r.Close()
 	for r.Next() {
 		var v videoRow
-		if err := r.Scan(&v.ID, &v.Title, &v.DurationSec); err != nil {
+		if err := r.Scan(&v.ID, &v.Position, &v.Title, &v.DurationSec, &v.CoverKey); err != nil {
 			return nil, false, err
 		}
 		rows = append(rows, v)

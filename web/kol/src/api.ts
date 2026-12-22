@@ -155,7 +155,8 @@ export type Me = {
 export type Folder = { id: string; name: string; post_id: string | null; created_at: string }
 
 export type KolVideo = {
-  id: string; title: string; duration_sec: number | null; status: number; size_bytes: number; created_at: string
+  id: string; title: string; duration_sec: number | null; cover_url: string | null; status: number; size_bytes: number
+  created_at: string
 }
 
 export type KolPost = {

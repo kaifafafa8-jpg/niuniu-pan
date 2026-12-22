@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -243,29 +244,39 @@ func (s *Store) DeleteFolder(ctx context.Context, kolID, folderID uint64) ([]uin
 
 type videoRow struct {
 	ID          uint64
+	Position    uint32
 	Title       string
 	DurationSec *uint32
 	Status      int
 	SizeBytes   uint64
+	CoverKey    *string
 	CreatedAt   time.Time
 }
 
-const videoColumns = `v.id, v.title, v.duration_sec, v.status, v.size_bytes, v.created_at`
+const videoColumns = `v.id, v.position, v.title, v.duration_sec, v.status, v.size_bytes, v.cover_key, v.created_at`
 
 func scanVideo(sc interface{ Scan(...any) error }) (videoRow, error) {
 	var v videoRow
-	err := sc.Scan(&v.ID, &v.Title, &v.DurationSec, &v.Status, &v.SizeBytes, &v.CreatedAt)
+	err := sc.Scan(&v.ID, &v.Position, &v.Title, &v.DurationSec, &v.Status, &v.SizeBytes, &v.CoverKey, &v.CreatedAt)
 	return v, err
 }
 
-// FolderVideos lists every video of the folder, any status, by id ascending.
-func (s *Store) FolderVideos(ctx context.Context, kolID, folderID, afterID uint64, limit int) ([]videoRow, error) {
+// videoCursor is the sort key of a folder's video list: (position, id), both ascending.
+type videoCursor struct {
+	Position uint32
+	ID       uint64
+}
+
+// FolderVideos lists every video of the folder, any status, in the KOL's order; after is the last
+// (position, id) of the previous page, zero on the first.
+func (s *Store) FolderVideos(ctx context.Context, kolID, folderID uint64, after videoCursor, limit int) ([]videoRow, error) {
 	if err := s.ownsFolder(ctx, s.DB, kolID, folderID, ""); err != nil {
 		return nil, err
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT `+videoColumns+` FROM videos v WHERE v.folder_id = ? AND v.id > ? ORDER BY v.id LIMIT ?`,
-		folderID, afterID, limit)
+		`SELECT `+videoColumns+` FROM videos v WHERE v.folder_id = ? AND (v.position > ? OR v.position = ? AND v.id > ?)
+		 ORDER BY v.position, v.id LIMIT ?`,
+		folderID, after.Position, after.Position, after.ID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -281,8 +292,9 @@ func (s *Store) FolderVideos(ctx context.Context, kolID, folderID, afterID uint6
 	return out, rows.Err()
 }
 
-// CreateVideo inserts an uploading video. The folder is locked first so a concurrent folder delete
-// cannot leave the new row pointing at nothing (concurrency rule 2).
+// CreateVideo inserts an uploading video at the end of the folder. The folder is locked first, so a
+// concurrent folder delete cannot leave the new row pointing at nothing, and two creates cannot take
+// the same position (concurrency rule 2).
 func (s *Store) CreateVideo(ctx context.Context, kolID, folderID uint64, title string, size uint64, now time.Time) (videoRow, error) {
 	v := videoRow{Title: title, Status: videoUploading, SizeBytes: size, CreatedAt: now}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -293,9 +305,13 @@ func (s *Store) CreateVideo(ctx context.Context, kolID, folderID uint64, title s
 	if err := s.ownsFolder(ctx, tx, kolID, folderID, "FOR UPDATE"); err != nil {
 		return v, err
 	}
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) + 1 FROM videos WHERE folder_id = ?`, folderID).Scan(&v.Position)
+	if err != nil {
+		return v, err
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO videos (folder_id, title, status, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)`,
-		folderID, title, videoUploading, size, now)
+		`INSERT INTO videos (folder_id, position, title, status, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		folderID, v.Position, title, videoUploading, size, now)
 	if err != nil {
 		return v, err
 	}
@@ -373,7 +389,77 @@ func (s *Store) DeleteVideo(ctx context.Context, kolID, videoID uint64) error {
 	return tx.Commit()
 }
 
-var ErrInvalidState = errors.New("post status does not allow this")
+var ErrInvalidState = errors.New("status or content does not allow this")
+
+// SetVideoOrder stores the KOL's order of a folder: ids must be exactly the folder's videos, in any status,
+// each once; otherwise the list on the KOL's screen is stale and nothing changes (ErrInvalidState). The
+// folder lock keeps the set fixed meanwhile, since creating and deleting a video take it too, so the
+// videos are read without locks and then locked one by one through the primary key: only this folder's
+// rows, no gaps (concurrency rule 2). Locking them through the folder index took them in position order
+// with gap locks into the next folder, and deadlocked with the next folder's reorder and the daily expiry.
+func (s *Store) SetVideoOrder(ctx context.Context, kolID, folderID uint64, ids []uint64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.ownsFolder(ctx, tx, kolID, folderID, "FOR UPDATE"); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM videos WHERE folder_id = ?`, folderID)
+	if err != nil {
+		return err
+	}
+	current := map[uint64]bool{}
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		current[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) != len(current) {
+		return ErrInvalidState
+	}
+	for _, id := range ids {
+		if !current[id] {
+			return ErrInvalidState
+		}
+		delete(current, id) // a duplicate is then missing the second time
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// FIELD gives each id its 1-based place in the list, all in one statement. FORCE INDEX: when the folder
+	// holds a good part of a small table, MySQL would rather scan the whole primary key and lock every row
+	// of every folder. No folder_id condition either: the ids are the folder's.
+	args := []any{}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	list := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	_, err = tx.ExecContext(ctx, `UPDATE videos FORCE INDEX (PRIMARY) SET position = FIELD(id, `+list+`) WHERE id IN (`+list+`)`,
+		append(args, args...)...)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// OwnsVideo reports ErrNotFound unless the video is in one of this KOL's folders.
+func (s *Store) OwnsVideo(ctx context.Context, kolID, videoID uint64) error {
+	var one int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM videos v JOIN folders f ON f.id = v.folder_id WHERE v.id = ? AND f.kol_id = ?`, videoID, kolID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
 
 // Posts lists this KOL's posts in every status by id descending; beforeID 0 means the first page.
 func (s *Store) Posts(ctx context.Context, kolID, beforeID uint64, limit int) ([]discover.PostRow, error) {
