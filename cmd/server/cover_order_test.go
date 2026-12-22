@@ -397,9 +397,9 @@ func TestRule_SavedFolderVideoCount(t *testing.T) {
 // same videos and another KOL reordering and adding videos in the neighbouring folder, without a
 // deadlock (which MySQL resolves by failing one side: a 500 for the KOL, or a lost transcoder update).
 // Locking the folder's rows through the folder index deadlocked with the neighbour (gap locks shared
-// with the next folder). The daily expiry is not a competitor here: it deadlocks with the transcoder's
-// updates on its own, a separate known issue; TestRule_VideoOrderLocksOnlyItsRows pins what keeps the
-// reorder out of its way: only the folder's own rows, by primary key, no gaps.
+// with the next folder). The daily expiry is not a competitor here: TestRule_DailyExpiryLocksOneRowAtATime
+// pins that it holds one row at a time, and TestRule_VideoOrderLocksOnlyItsRows that the reorder holds
+// only the folder's own rows, by primary key, no gaps.
 func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	k, k2 := e.newKol(), e.newKol()

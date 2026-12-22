@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -230,4 +232,156 @@ func imageSize(t *testing.T, img []byte) (int, int) {
 		return n
 	}
 	return dim("width"), dim("height")
+}
+
+// A chunk sent to an upload while a new upload of the same target replaces it either lands before the
+// replacement (204) or is refused with the contract's NOT_FOUND; it never gets a bare 500, nor anything
+// naming the transcoder's local files.
+func TestRule_ReplacedUploadRaceIsNotFound(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	for i := range 300 {
+		c := we.create(tokens[0], len(png))
+		if c.Code != http.StatusCreated {
+			t.Fatalf("round %d: create = %d %s", i, c.Code, c.Body)
+		}
+		old := c.Header().Get("Location")
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); we.create(tokens[0], len(png)) }()
+		time.Sleep(time.Duration(i%40) * 25 * time.Microsecond)
+		w := we.patch(old, 0, png[:10])
+		wg.Wait()
+		body := w.Body.String()
+		if strings.Contains(body, we.w.Dir) || w.Code != http.StatusNoContent && !(w.Code == http.StatusNotFound && strings.Contains(body, `"code":"NOT_FOUND"`)) {
+			t.Fatalf("round %d: chunk to a replaced upload = %d %q", i, w.Code, body)
+		}
+	}
+}
+
+// A file error inside tusd (here: the upload's data file or the tus directory is not what it expects, as
+// a full or broken disk would be) is the contract's INTERNAL, on a chunk and on a creation; the error
+// text, which names the transcoder's local files, stays in the log.
+func TestRule_TusFileErrorIsInternal(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	logs := captureLog(t)
+	expectHidden := func(what string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if strings.Contains(w.Body.String(), we.w.Dir) {
+			t.Fatalf("%s: answer names the local files: %s", what, w.Body)
+		}
+		expectTusErr(t, w, http.StatusInternalServerError, "INTERNAL")
+		if line := lastLine(logs, "level=ERROR msg=tus "); !strings.Contains(line, we.w.Dir) {
+			t.Fatalf("%s: logged %q, want the error text", what, line)
+		}
+		logs.Reset()
+	}
+	c := we.create(tokens[0], 1<<20)
+	if c.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", c.Code, c.Body)
+	}
+	loc := c.Header().Get("Location")
+	data := filepath.Join(we.w.Dir, "tus", filepath.Base(mustPath(t, loc)))
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(data, 0o700); err != nil { // stat still works; opening it for writing does not
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectHidden("chunk", we.patch(loc, int(fi.Size()), []byte("0123456789")))
+
+	dir := filepath.Join(we.w.Dir, "tus")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil { // no directory to create the upload in
+		t.Fatal(err)
+	}
+	expectHidden("creation", we.create(tokens[0], 10))
+}
+
+// Over real connections, a chunk stalled mid-body lets go of its upload as soon as a query for the same
+// upload arrives: tusd interrupts it through the connection's read deadline, which it reaches through
+// the Unwrap of every ResponseWriter wrapped around it. Without that the query waits for tusd's lock
+// timeout (20s) and fails with 500.
+func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	srv := httptest.NewServer(we.h)
+	defer srv.Close()
+	c := we.create(tokens[0], len(png))
+	if c.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", c.Code, c.Body)
+	}
+	path := mustPath(t, c.Header().Get("Location"))
+	send := func(method string, body io.Reader, hdr map[string]string) (*http.Response, error) {
+		r, err := http.NewRequest(method, srv.URL+path, body)
+		if err != nil {
+			return nil, err
+		}
+		r.Host = "upload." + driveHost
+		r.Header.Set("Tus-Resumable", "1.0.0")
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		if body != nil {
+			r.ContentLength = int64(len(png))
+		}
+		return srv.Client().Do(r)
+	}
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	patched := make(chan error, 1)
+	go func() {
+		resp, err := send("PATCH", pr, map[string]string{"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream"})
+		if err == nil {
+			resp.Body.Close()
+		}
+		patched <- err
+	}()
+	if _, err := pw.Write(png[:10]); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(we.w.Dir, "tus", filepath.Base(path))
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		if fi, err := os.Stat(data); err == nil && fi.Size() == 10 {
+			break // tusd is inside the chunk, holding the upload
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the chunk never reached the file")
+		}
+	}
+	start := time.Now()
+	resp, err := send("HEAD", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if took := time.Since(start); resp.StatusCode != http.StatusOK || resp.Header.Get("Upload-Offset") != "10" || took > 5*time.Second {
+		t.Fatalf("query during a stalled chunk = %d offset %q after %v, want 200 offset 10 at once",
+			resp.StatusCode, resp.Header.Get("Upload-Offset"), took)
+	}
+	pw.Close()
+	<-patched
+}
+
+// lastLine is the last line of logs that contains substr ("" if none).
+func lastLine(logs *bytes.Buffer, substr string) string {
+	lines := strings.Split(logs.String(), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.Contains(lines[i], substr) {
+			return lines[i]
+		}
+	}
+	return ""
 }
