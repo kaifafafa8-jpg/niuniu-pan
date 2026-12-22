@@ -4,7 +4,6 @@ package drive
 import (
 	"bufio"
 	"errors"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -196,16 +195,9 @@ func parseID(w http.ResponseWriter, r *http.Request, s string) (uint64, bool) {
 // /play issues it, so this is also the grace an expiring member gets for a playback already started.
 const playTTL = 6 * time.Hour
 
-// previewSec is how much a non-member sees: segments are listed until their total reaches it.
-const previewSec = 10
-
-const (
-	modeFull    = "full"
-	modePreview = "preview"
-)
-
-// Play issues the signed m3u8 URL. Ban was checked by the middleware. The video must be playable and in
-// a folder this user saved, so a member cannot walk sequential ids into folders they never saved.
+// Play issues the signed m3u8 URL, to members only. Ban was checked by the middleware. The video must be
+// playable and in a folder this user saved, so a member cannot walk sequential ids into folders they never
+// saved. That comes before membership: nobody is asked to buy a membership for a video that is gone.
 func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 	videoID, ok := parseID(w, r, r.PathValue("video_id"))
 	if !ok {
@@ -222,16 +214,14 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.Now().UTC().Truncate(time.Second)
-	mode := modePreview
-	if u.IsMember(now) {
-		mode = modeFull
+	if !u.IsMember(now) {
+		httpx.WriteError(w, r, httpx.ErrMemberRequired)
+		return
 	}
 	exp := now.Add(playTTL)
 	vid, uid, e := strconv.FormatUint(videoID, 10), strconv.FormatUint(u.ID, 10), strconv.FormatInt(exp.Unix(), 10)
-	q := url.Values{"mode": {mode}, "uid": {uid}, "sid": {u.Sid()}, "exp": {e},
-		"sig": {sign.Sign(h.M3u8Key, vid, mode, uid, u.Sid(), e)}}
+	q := url.Values{"uid": {uid}, "sid": {u.Sid()}, "exp": {e}, "sig": {sign.Sign(h.M3u8Key, vid, uid, u.Sid(), e)}}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"mode":       mode,
 		"url":        "https://" + h.DriveHost + "/api/v1/hls/" + vid + ".m3u8?" + q.Encode(),
 		"expires_at": exp,
 	})
@@ -252,8 +242,8 @@ func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
-	p, mode := hlsParams(r, idStr), r.URL.Query().Get("mode")
-	if !h.authorizeHLS(w, r, p, sign.Verify(h.M3u8Key, p.sig, idStr, mode, p.uid, p.sid, p.exp)) {
+	p := hlsParams(r, idStr)
+	if !h.authorizeHLS(w, r, p, sign.Verify(h.M3u8Key, p.sig, idStr, p.uid, p.sid, p.exp)) {
 		return
 	}
 	playlist, err := h.Store.Playlist(r.Context(), p.videoID)
@@ -268,7 +258,7 @@ func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
 	// The key URL inherits the play window, so nothing a play URL leads to outlives it.
 	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, idStr, p.uid, p.sid, p.exp)}}
 	keyURL := "https://" + h.DriveHost + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
-	out, err := rewritePlaylist(*playlist, mode == modePreview, keyURL, func(n int) string {
+	out, err := rewritePlaylist(*playlist, keyURL, func(n int) string {
 		return media.SegmentURL(h.CDNHost, h.CDNKey, p.videoID, n, p.expAt)
 	})
 	if err != nil {
@@ -355,18 +345,16 @@ var errBadPlaylist = errors.New("stored playlist has a segment without #EXTINF")
 
 // rewritePlaylist turns the transcoder's stored playlist into what a player gets: every #EXT-X-KEY is
 // replaced by one pointing at keyURL, the n-th segment (0-based, matching MEDIA-SEQUENCE 0 and the IV
-// derived from it) becomes segURL(n), and the list always ends with #EXT-X-ENDLIST. In preview it stops
-// right after the segment that brings the total duration to previewSec.
+// derived from it) becomes segURL(n), and the list always ends with #EXT-X-ENDLIST.
 //
 // Assumptions about ffmpeg's output, for spike T9 to confirm: one #EXTINF before each segment URI; the
 // stored URIs are ignored because the n-th segment is uploaded as videos/{id}/{n}.ts; no IV attribute is
 // needed (the contract derives the IV from the sequence number, so any stored IV= is dropped with its
 // #EXT-X-KEY line); MPEG-TS segments only, so no #EXT-X-MAP.
-func rewritePlaylist(stored string, preview bool, keyURL string, segURL func(n int) string) (string, error) {
+func rewritePlaylist(stored, keyURL string, segURL func(n int) string) (string, error) {
 	var b strings.Builder
 	sc := bufio.NewScanner(strings.NewReader(stored))
 	keyWritten, haveInf := false, false
-	var total, dur float64
 	n := 0
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -374,16 +362,11 @@ func rewritePlaylist(stored string, preview bool, keyURL string, segURL func(n i
 		case line == "" || strings.HasPrefix(line, "#EXT-X-KEY") || line == "#EXT-X-ENDLIST":
 			continue
 		case strings.HasPrefix(line, "#EXTINF:"):
-			d, err := strconv.ParseFloat(strings.SplitN(line[len("#EXTINF:"):], ",", 2)[0], 64)
-			// NaN would never reach previewSec and leak the whole video into a preview.
-			if err != nil || !(d > 0) || math.IsInf(d, 0) {
-				return "", errBadPlaylist
-			}
 			if !keyWritten {
 				b.WriteString("#EXT-X-KEY:METHOD=AES-128,URI=\"" + keyURL + "\"\n")
 				keyWritten = true
 			}
-			dur, haveInf = d, true
+			haveInf = true
 			b.WriteString(line + "\n")
 		case strings.HasPrefix(line, "#"):
 			b.WriteString(line + "\n")
@@ -393,12 +376,7 @@ func rewritePlaylist(stored string, preview bool, keyURL string, segURL func(n i
 			}
 			b.WriteString(segURL(n) + "\n")
 			n++
-			total += dur
 			haveInf = false
-			if preview && total >= previewSec {
-				b.WriteString("#EXT-X-ENDLIST\n")
-				return b.String(), nil
-			}
 		}
 	}
 	if err := sc.Err(); err != nil {
