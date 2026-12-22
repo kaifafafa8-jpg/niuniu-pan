@@ -15,7 +15,6 @@ const emit = defineEmits<{ play: [vid: string]; close: [] }>()
 const sort = defineModel<string>('sort', { required: true })
 const title = computed(() => props.videos.find(v => v.id === props.vid)?.title ?? '')
 
-const frame = ref<HTMLElement>()
 const video = ref<HTMLVideoElement>()
 const list = ref<HTMLElement>()
 
@@ -24,7 +23,6 @@ const paused = ref(true)
 const waiting = ref(true)
 const failed = ref(false)
 const muted = ref(false)
-const full = ref(false)
 const at = ref(0)
 const total = ref(0)
 
@@ -85,6 +83,8 @@ function stop() {
     v.load()
   }
   hls = null
+  // The bar may vanish under the finger, and then nobody reports the end of the drag.
+  dragging = false
 }
 
 // The controls stay while paused, otherwise they leave after 3 seconds; a tap on the picture toggles them.
@@ -93,7 +93,7 @@ let sleep = 0
 function wake() {
   awake.value = true
   clearTimeout(sleep)
-  sleep = window.setTimeout(() => (awake.value = false), 3000)
+  sleep = window.setTimeout(() => (awake.value = dragging), 3000)
 }
 const tapPicture = () => (awake.value && !paused.value ? (awake.value = false) : wake())
 
@@ -114,40 +114,58 @@ function read() {
   if (!dragging) at.value = v.currentTime
 }
 
+// While the controls are hidden the bar still takes a drag, but a tap there only brings them back.
 let dragging = false
+let pressed = 0
 function drag(e: PointerEvent) {
   const bar = e.currentTarget as HTMLElement
   if (e.type === 'pointerdown') {
-    dragging = true
     bar.setPointerCapture(e.pointerId)
+    pressed = e.clientX
   }
+  if (!total.value || !bar.hasPointerCapture(e.pointerId)) return
+  dragging ||= awake.value || paused.value || Math.abs(e.clientX - pressed) > 8
   if (!dragging) return
   wake()
-  const r = bar.getBoundingClientRect()
+  const r = bar.firstElementChild!.getBoundingClientRect()
   at.value = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * total.value
   if (e.type === 'pointerup') {
     dragging = false
     seek(at.value)
   }
 }
+function dropped() {
+  dragging = false
+  read()
+}
 
+// Full screen is the whole document, not the player alone: a notice has to show there too.
+const full = ref(false)
+const fullChanged = () => (full.value = !!document.fullscreenElement)
 async function fullscreen() {
-  if (document.fullscreenElement) return void document.exitFullscreen()
+  if (full.value) return void document.exitFullscreen()
   const v = video.value as HTMLVideoElement & { webkitEnterFullscreen?(): void }
   // An iPhone gives full screen to the video alone, with the system's own controls.
-  if (!frame.value!.requestFullscreen) return v.webkitEnterFullscreen?.()
-  await frame.value!.requestFullscreen()
+  if (!document.documentElement.requestFullscreen) return v.webkitEnterFullscreen?.()
+  await document.documentElement.requestFullscreen()
   // Without this a wide video stays a narrow strip on a phone held upright. Browsers may refuse.
   const o = screen.orientation as ScreenOrientation & { lock?(to: string): Promise<void> }
   if (v.videoWidth > v.videoHeight) o.lock?.('landscape').catch(() => {})
 }
+// 返回 leaves full screen first, then the page.
+const back = () => (full.value ? document.exitFullscreen() : emit('close'))
 
-const fullChanged = () => (full.value = !!document.fullscreenElement)
+// A phone turned sideways is too low for the page below the picture, so the picture takes the screen.
+const sideways = matchMedia('(orientation: landscape) and (max-height: 480px)')
+const turned = ref(sideways.matches)
+const turn = () => (turned.value = sideways.matches)
 
 watch([() => props.link, () => props.vid], attach, { flush: 'post' })
 onMounted(() => {
   attach()
   wake()
+  document.addEventListener('fullscreenchange', fullChanged)
+  sideways.addEventListener('change', turn)
   // Opened from the middle of a long folder: start the list at this video, next to its neighbours.
   list.value!.querySelector('.on')?.scrollIntoView({ block: 'center' })
 })
@@ -155,55 +173,62 @@ onBeforeUnmount(() => {
   gone = true
   clearTimeout(sleep)
   stop()
+  document.removeEventListener('fullscreenchange', fullChanged)
+  sideways.removeEventListener('change', turn)
+  if (document.fullscreenElement) document.exitFullscreen()
 })
 </script>
 
 <template>
   <section class="layer player">
-    <header class="subhead">
-      <button class="plain back" aria-label="返回" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
-      <p class="player-title">{{ title }}</p>
-    </header>
+    <div class="stage" :class="{ filled: full || turned, off: !awake && !paused && !failed }">
+      <header class="subhead" @click="wake">
+        <button class="plain back" aria-label="返回" @click="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
+        <p class="player-title">{{ title }}</p>
+      </header>
 
-    <div ref="frame" class="frame" @click="tapPicture" @fullscreenchange="fullChanged">
-      <video
-        ref="video" playsinline preload="auto" :muted="muted"
-        @play="read(); wake()" @pause="read" @emptied="read" @timeupdate="read" @durationchange="read"
-        @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false"
-        @error="fail"
-      />
-      <div v-if="failed" class="failed" @click.stop>
-        <p>播放失败</p>
-        <button :disabled="!!pending" @click="emit('play', vid)">重试</button>
-      </div>
-      <template v-else>
-        <i v-if="waiting" class="spin centre" />
-        <button v-else-if="paused" class="plain disc centre" aria-label="播放" @click.stop="toggle"><i class="tri" /></button>
-        <div class="controls" :class="{ off: !awake && !paused }" @click.stop="wake">
-          <div class="bar" @pointerdown="drag" @pointermove="drag" @pointerup="drag" @pointercancel="dragging = false">
-            <div class="track"><div class="done" :style="{ width: `${total ? (at / total) * 100 : 0}%` }" /></div>
-          </div>
-          <div class="line">
-            <button class="plain" :aria-label="paused ? '播放' : '暂停'" @click="toggle">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="paused" class="solid" d="M8 5.5v13l10.5-6.5z" /><path v-else class="solid" d="M7 5.5h3.4v13H7zM13.6 5.5H17v13h-3.4z" /></svg>
-            </button>
-            <span class="clock">{{ duration(Math.floor(at)) }} / {{ duration(Math.floor(total)) }}</span>
-            <button class="plain" :aria-label="muted ? '打开声音' : '关闭声音'" @click="muted = !muted">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path v-if="muted" d="m16 9.5 5 5m0-5-5 5" /><path v-else d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" /></svg>
-            </button>
-            <button class="plain" :aria-label="full ? '退出全屏' : '全屏'" :disabled="!total" @click="fullscreen">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="full" d="M9.5 4.5v5h-5M14.5 4.5v5h5M9.5 19.5v-5h-5M14.5 19.5v-5h5" /><path v-else d="M4.5 9.5v-5h5M19.5 9.5v-5h-5M4.5 14.5v5h5M19.5 14.5v5h-5" /></svg>
-            </button>
-          </div>
+      <div class="frame" @click="tapPicture">
+        <video
+          ref="video" playsinline preload="auto" :muted="muted"
+          @play="read(); wake()" @pause="read" @emptied="read" @timeupdate="read" @durationchange="read"
+          @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false"
+          @error="fail"
+        />
+        <div v-if="failed" class="failed" @click.stop>
+          <p>播放失败</p>
+          <button :disabled="!!pending" @click="emit('play', vid)">重试</button>
         </div>
-      </template>
-    </div>
+        <template v-else>
+          <i v-if="waiting" class="spin centre" />
+          <button v-else-if="paused" class="plain disc centre" aria-label="播放" @click.stop="toggle"><i class="tri" /></button>
+          <div class="controls" @click.stop="wake">
+            <!-- Its own click handler is not for the click: without one, Chrome on Android gives a touch on the
+                 bar to the nearest thing that has one, which is a button below. -->
+            <div class="bar" @click.stop="wake" @pointerdown="drag" @pointermove="drag" @pointerup="drag" @pointercancel="dropped">
+              <div class="track"><div class="done" :style="{ width: `${total ? (at / total) * 100 : 0}%` }" /></div>
+            </div>
+            <div class="line">
+              <button class="plain" :aria-label="paused ? '播放' : '暂停'" @click="toggle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="paused" class="solid" d="M8 5.5v13l10.5-6.5z" /><path v-else class="solid" d="M7 5.5h3.4v13H7zM13.6 5.5H17v13h-3.4z" /></svg>
+              </button>
+              <span class="clock">{{ duration(Math.floor(at)) }} / {{ duration(Math.floor(total)) }}</span>
+              <button class="plain" :aria-label="muted ? '打开声音' : '关闭声音'" @click="muted = !muted">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path v-if="muted" d="m16 9.5 5 5m0-5-5 5" /><path v-else d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" /></svg>
+              </button>
+              <button class="plain" :aria-label="full ? '退出全屏' : '全屏'" :disabled="!total" @click="fullscreen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="full" d="M9.5 4.5v5h-5M14.5 4.5v5h5M9.5 19.5v-5h-5M14.5 19.5v-5h5" /><path v-else d="M4.5 9.5v-5h5M19.5 9.5v-5h-5M4.5 14.5v5h5M19.5 14.5v5h-5" /></svg>
+              </button>
+            </div>
+          </div>
+        </template>
+      </div>
 
-    <div class="jumps">
-      <div v-for="(group, i) in jumps" :key="i" class="group">
-        <button v-for="[text, sec] in group" :key="text" class="plain" :disabled="!total || failed" :aria-label="`${sec < 0 ? '后退' : '前进'} ${text}`" @click="seek(video!.currentTime + sec)">
-          {{ sec < 0 ? (sec === -600 ? '«' : '‹') : '' }} {{ text }} {{ sec > 0 ? (sec === 600 ? '»' : '›') : '' }}
-        </button>
+      <div class="jumps" @click="wake">
+        <div v-for="(group, i) in jumps" :key="i" class="group">
+          <button v-for="[text, sec] in group" :key="text" class="plain" :disabled="!total || failed" :aria-label="`${sec < 0 ? '后退' : '前进'} ${text}`" @click="seek(video!.currentTime + sec)">
+            {{ sec < 0 ? (sec === -600 ? '«' : '‹') : '' }} {{ text }} {{ sec > 0 ? (sec === 600 ? '»' : '›') : '' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -224,15 +249,12 @@ onBeforeUnmount(() => {
 .player { z-index: 30; display: flex; flex-direction: column; overflow: hidden; }
 .player-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
-.frame { position: relative; flex: none; aspect-ratio: 16 / 9; overflow: hidden; background: #000; color: #fff; }
+/* Selected text would be dragged along by the mouse in place of the bar. */
+.stage { flex: none; -webkit-user-select: none; user-select: none; }
+.frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #000; color: #fff; }
 .frame video { position: absolute; width: 100%; height: 100%; }
-.frame:fullscreen { width: 100%; height: 100%; aspect-ratio: auto; }
-/* A phone turned sideways is too low for the page below the picture, so the picture takes the screen. */
-@media (orientation: landscape) and (max-height: 480px) {
-  .frame { position: fixed; inset: 0; z-index: 2; aspect-ratio: auto; }
-}
-.centre { --disc: 60px; position: absolute; left: 50%; top: 50%; }
-.spin.centre { margin: -14px 0 0 -14px; }
+.centre { --disc: 60px; position: absolute; z-index: 1; left: 50%; top: 50%; }
+.spin.centre { margin: -14px 0 0 -14px; pointer-events: none; }
 .frame .disc { background: rgba(31, 30, 29, .7); }
 .failed {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
@@ -242,11 +264,13 @@ onBeforeUnmount(() => {
 
 .controls {
   position: absolute; left: 0; right: 0; bottom: 0; transition: opacity .2s;
-  padding: 20px calc(env(safe-area-inset-right, 0px) + 8px) 4px calc(env(safe-area-inset-left, 0px) + 8px);
+  padding: 0 calc(env(safe-area-inset-right, 0px) + 8px) 4px calc(env(safe-area-inset-left, 0px) + 8px);
   background: linear-gradient(transparent, rgba(0, 0, 0, .6));
 }
-.controls.off { opacity: 0; pointer-events: none; }
-.bar { padding: 12px 8px 8px; cursor: pointer; touch-action: none; }
+.stage.off .controls { opacity: 0; pointer-events: none; }
+/* 44px high for a finger; it takes a drag even while hidden, see drag(). The track starts
+   25px in, because a swipe from the very edge of the screen is the system's own 返回. */
+.bar { padding: 28px 17px 13px; cursor: pointer; touch-action: none; pointer-events: auto; }
 .track { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, .35); }
 .done { position: relative; height: 100%; border-radius: 2px; background: #fff; }
 .done::after { content: ''; position: absolute; right: -6px; top: -4.5px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
@@ -257,11 +281,32 @@ onBeforeUnmount(() => {
 .line .solid { fill: currentColor; stroke: none; }
 .clock { flex: 1; font-size: 13px; font-variant-numeric: tabular-nums; }
 
-.jumps { flex: none; display: flex; justify-content: space-between; gap: 12px; padding: 14px 20px; }
-.group { flex: 1; max-width: 200px; display: flex; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
-.group button { flex: 1; height: 40px; border-radius: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
-.group button + button { border-left: 1px solid var(--line); }
+.jumps { display: flex; justify-content: space-between; gap: 12px; padding: 14px 20px; }
+.group { flex: 1; max-width: 200px; display: flex; gap: 1px; border: 1px solid var(--line); border-radius: 8px; background: var(--line); overflow: hidden; }
+.group button { flex: 1; height: 40px; border-radius: 0; background: var(--surface); font-size: 13px; font-variant-numeric: tabular-nums; }
 .group button:active { background: var(--hover); }
+
+/* Full screen, or a phone turned sideways: the same parts, laid over the picture. They come and go with
+   the controls. 10s sits lowest on both sides, nearest to the thumbs. */
+.filled { position: fixed; inset: 0; z-index: 2; color: #fff; }
+.filled .frame { height: 100%; aspect-ratio: auto; }
+.filled .subhead, .filled .group { transition: opacity .2s; }
+.filled.off .subhead, .filled.off .group { opacity: 0; pointer-events: none; }
+.filled .subhead {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1; border: none;
+  padding: calc(var(--top) + 4px) calc(env(safe-area-inset-right, 0px) + 16px) 20px calc(env(safe-area-inset-left, 0px) + 8px);
+  background: linear-gradient(rgba(0, 0, 0, .6), transparent);
+}
+.filled .back { color: inherit; }
+.filled .jumps { padding: 0; }
+.filled .group {
+  position: absolute; top: 50%; left: calc(env(safe-area-inset-left, 0px) + 16px); transform: translateY(-50%);
+  flex-direction: column; border: none; background: none;
+}
+.filled .group:last-child { left: auto; right: calc(env(safe-area-inset-right, 0px) + 16px); flex-direction: column-reverse; }
+.filled .group button { flex: none; width: 60px; height: 44px; background: rgba(31, 30, 29, .6); color: #fff; }
+.filled .group button:active { background: rgba(31, 30, 29, .9); }
+.filled .controls { padding-bottom: calc(var(--bottom) + 4px); }
 
 .listhead { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 20px; border-bottom: 1px solid var(--line); }
 .listhead h2 { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 16px/1.4 var(--serif); }

@@ -184,6 +184,9 @@
   const style = document.createElement('style')
   style.textContent = `
 #demo-panel { position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 66px); right: 10px; display: flex; flex-direction: column-reverse; align-items: flex-end; z-index: 1000; max-width: 300px; font: 13px/1.5 -apple-system, 'PingFang SC', system-ui, sans-serif; }
+/* The panel would sit on the player's right-hand buttons. */
+:fullscreen #demo-panel { display: none; }
+@media (orientation: landscape) and (max-height: 480px) { #demo-panel { display: none; } }
 #demo-panel button { font: inherit; cursor: pointer; }
 #demo-panel .demo-head { padding: 3px 10px; border: 1px dashed #c6613f; border-radius: 999px; background: #fff8f3; color: #c6613f; }
 #demo-panel .demo-body { margin-bottom: 6px; padding: 10px 12px; max-height: 75vh; overflow-y: auto; border: 1px dashed #c6613f; border-radius: 10px; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.12); color: #1f1e1d; }
