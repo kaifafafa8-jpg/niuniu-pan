@@ -42,12 +42,11 @@ async function attach() {
   const v = video.value!
   v.addEventListener('loadedmetadata', () => resumeAt && (v.currentTime = resumeAt), { once: true })
   // iPhone Safari has no MediaSource and plays HLS itself (contract: iOS uses the system player);
-  // everything else uses hls.js, loaded only here. Its worker is off: the page's CSP allows scripts
-  // from this origin only, and the worker would be a blob.
+  // everything else uses hls.js, loaded only here.
   if ('MediaSource' in window) {
     const { default: Hls } = await import('hls.js/light')
     if (gone || link !== props.link) return
-    hls = new Hls({ enableWorker: false })
+    hls = new Hls()
     // Only fatal errors count. Before one, hls.js retries a failed segment for about 30 s while up to
     // 30 s of buffer keeps playing, so a short drop, or a link expiring mid-play, rarely shows at all.
     hls.on(Hls.Events.ERROR, (_, d) => d.fatal && fail())

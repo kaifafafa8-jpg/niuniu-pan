@@ -76,3 +76,27 @@ Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），
 - 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
 - 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。
 - 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。
+
+## 外壳网页（`web/shell`）
+
+用户端网页，Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/shell/dist`。
+
+部署在 `https://域名2/`：Nginx 把 `web/shell/dist` 放在根路径（hash 路由，不需要回退规则），`/api/` 反代到 API 服务。要求：
+
+- 所有网页响应带上下面这个 CSP。`blob:` 是 hls.js 播放必需的；接入发现页时要加 `frame-src https://域名1`。改了它，要同步改 `web/shell/vite.config.ts` 里测试用的那一份。
+
+```
+Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3; img-src 'self' https://static.域名1; media-src 'self' blob: https://域名3; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+```
+
+- `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
+
+端到端测试（验收标准 2、28–37、40、41）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成：
+
+```sh
+npx playwright install --with-deps chromium
+npm run build && npm test
+```
+
+- 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定；只在播放时加载）。开发依赖 `@playwright/test`（端到端测试）。
+- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体。

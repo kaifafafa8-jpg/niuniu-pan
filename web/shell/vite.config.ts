@@ -7,4 +7,13 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig({
   plugins: [vue()],
   build: { target: ['safari15', 'ios15', 'chrome90'] },
+  // The policy Nginx sends in production (README), with the hosts of the end-to-end tests filled in:
+  // they run against this server, so what the policy would break in production breaks there first.
+  preview: {
+    headers: {
+      'Content-Security-Policy':
+        "default-src 'self'; connect-src 'self' https://cdn.test; img-src 'self' https://static.test; " +
+        "media-src 'self' blob: https://cdn.test; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    },
+  },
 })

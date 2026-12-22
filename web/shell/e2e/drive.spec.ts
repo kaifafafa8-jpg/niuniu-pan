@@ -1,0 +1,131 @@
+import { expect, folder, openDrive, openFolder, sortBy, tab, test, video } from './shell'
+
+test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: _ }) => {
+  await openDrive(page)
+  await expect(page.getByText('网盘还是空的')).toBeVisible()
+  await expect(page.getByText('在「发现」里看到喜欢的内容，点保存，它就会出现在这里')).toBeVisible()
+  await page.getByRole('button', { name: '去发现' }).click()
+  await expect(page.locator('.tabbar .on')).toHaveText('发现')
+  await expect(page.getByRole('heading', { name: '发现' })).toBeVisible()
+})
+
+test('AC29_每行有图标名字和视频数_数量和点进去一致', async ({ page, api }) => {
+  // More than the 100 of one page: the list has to be read to its end.
+  const many = folder('健身入门', ...Array.from({ length: 120 }, (_, i) => video(`第${i + 1}天.mp4`)))
+  api.folders = [many, folder('还没上传')]
+  await openDrive(page)
+  const row = page.locator('.rows li').first()
+  await expect(row.locator('.icon')).toBeVisible()
+  await expect(row.locator('.name')).toHaveText('健身入门')
+  await expect(row).toContainText('120 个视频')
+  await expect(page.locator('.rows li').nth(1)).toContainText('0 个视频')
+  await row.click()
+  await expect(page.locator('.sub .toolbar')).toContainText('120 个视频')
+  await expect(page.locator('.cards li')).toHaveCount(120)
+})
+
+test('AC30_文件夹四种排序_重启后保留', async ({ page, api }) => {
+  // By name: digits, Latin, Chinese by pinyin (a, di, zhang), and 第2 before 第10.
+  const saved = ['第10季', '张三讲历史', 'Excel 技巧', '第2季', '100 部电影', '阿杰健身']
+  api.folders = saved.map(name => folder(name))
+  const names = page.locator('.rows .name')
+  await openDrive(page)
+  await expect(page.getByRole('button', { name: '排序：最近保存' })).toBeVisible()
+  await expect(names).toHaveText(saved)
+
+  const byName = ['100 部电影', 'Excel 技巧', '阿杰健身', '第2季', '第10季', '张三讲历史']
+  await sortBy(page, '.pane:not(.off)', '最早保存')
+  await expect(names).toHaveText([...saved].reverse())
+  await sortBy(page, '.pane:not(.off)', '名字顺序')
+  await expect(names).toHaveText(byName)
+  await sortBy(page, '.pane:not(.off)', '名字倒序')
+  await expect(names).toHaveText([...byName].reverse())
+
+  await page.reload()
+  await tab(page, '网盘')
+  await expect(names).toHaveText([...byName].reverse())
+})
+
+test('AC31_删除一个文件夹_取消则不变', async ({ page, api }) => {
+  api.folders = ['古装剧', '健身入门', 'Excel 技巧'].map(name => folder(name))
+  const [, target] = api.folders
+  const names = page.locator('.rows .name')
+  const ask = async () => {
+    await page.locator('.rows li').nth(1).getByRole('button', { name: '更多' }).click()
+    await page.locator('.menu').getByText('删除').click()
+    await expect(page.getByRole('dialog')).toContainText('删除「健身入门」？')
+  }
+  const inDialog = (name: string) => page.getByRole('dialog').getByRole('button', { name }).click()
+  await openDrive(page)
+
+  await ask()
+  await inDialog('取消')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(names).toHaveCount(3)
+
+  await ask()
+  api.fail = call => (call.startsWith('DELETE') ? [500, 'INTERNAL'] : undefined)
+  await inDialog('删除')
+  await expect(page.getByRole('dialog')).toContainText('删除失败，请重试')
+  await expect(names).toHaveCount(3)
+
+  api.fail = () => undefined
+  await inDialog('删除')
+  await expect(names).toHaveText(['古装剧', 'Excel 技巧'])
+  await expect(page.locator('.toolbar').first()).toContainText('2 个文件夹')
+  expect(api.calls.filter(c => c.startsWith('DELETE'))).toEqual(Array(2).fill(`DELETE /saves/${target.id}`))
+  await expect(page.locator('input[type=checkbox]')).toHaveCount(0)
+})
+
+test('AC32_文件列表显示封面或占位卡片_时长_文件名', async ({ page, api }) => {
+  api.folders = [folder('古装剧',
+    video('第1集.mp4', { duration_sec: 2791, cover_url: 'https://static.test/covers/1/a.webp' }),
+    video('第2集.mp4', { duration_sec: 3725 }))]
+  await openFolder(page, '古装剧')
+  const [one, two] = [page.locator('.cards li').nth(0), page.locator('.cards li').nth(1)]
+  await expect(one.locator('.title')).toHaveText('第1集.mp4')
+  await expect(one.locator('.time')).toHaveText('46:31')
+  await expect.poll(() => one.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0)
+  await expect(two.locator('.title')).toHaveText('第2集.mp4')
+  await expect(two.locator('.time')).toHaveText('1:02:05')
+  await expect(two.locator('img')).toHaveCount(0)
+  await expect(two.locator('.cover')).toBeVisible()
+})
+
+test('AC33_文件三种排序_对所有文件夹生效_重启后保留', async ({ page, api }) => {
+  const order = ['预告片.mp4', '第10集.mp4', '第2集.mp4']
+  api.folders = [folder('古装剧', ...order.map(t => video(t))), folder('健身', video('第3天.mp4'), video('第20天.mp4'))]
+  const titles = page.locator('.cards .title')
+  await openFolder(page, '古装剧')
+  await expect(page.locator('.sub').getByRole('button', { name: '排序：默认顺序' })).toBeVisible()
+  await expect(titles).toHaveText(order)
+  await sortBy(page, '.sub', '名字顺序')
+  await expect(titles).toHaveText(['第2集.mp4', '第10集.mp4', '预告片.mp4'])
+  await sortBy(page, '.sub', '名字倒序')
+  await expect(titles).toHaveText(['预告片.mp4', '第10集.mp4', '第2集.mp4'])
+
+  await openFolder(page, '健身') // opens the app anew
+  await expect(titles).toHaveText(['第20天.mp4', '第3天.mp4'])
+})
+
+test('AC35_文件夹被作者删除_提示并刷新列表', async ({ page, api }) => {
+  api.folders = [folder('古装剧', video('第1集.mp4')), folder('健身')]
+  await openDrive(page)
+  await expect(page.locator('.rows li')).toHaveCount(2)
+  api.folders.shift()
+  await page.locator('.rows').getByText('古装剧').click()
+  await expect(page.getByRole('status')).toHaveText('该文件夹已被作者删除')
+  await expect(page.locator('.rows .name')).toHaveText(['健身'])
+  await expect(page.locator('.sub')).toHaveCount(0)
+})
+
+test('AC35_视频被作者删除_提示并刷新列表', async ({ page, api }) => {
+  api.folders = [folder('古装剧', video('第1集.mp4'), video('第2集.mp4'))]
+  await openFolder(page, '古装剧')
+  await expect(page.locator('.cards li')).toHaveCount(2)
+  api.folders[0].videos.shift()
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await expect(page.getByRole('status')).toHaveText('视频已被作者删除')
+  await expect(page.locator('.cards .title')).toHaveText(['第2集.mp4'])
+  await expect(page.locator('.player')).toHaveCount(0)
+})
