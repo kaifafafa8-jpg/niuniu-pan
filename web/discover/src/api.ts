@@ -21,9 +21,16 @@ export type Post = {
 export type Page<T> = { items: T[]; next_cursor: string | null }
 
 export async function request<T>(method: string, path: string): Promise<T> {
-  const res = await fetch(`/api/v1${path}`, { method, headers: token.value ? { Authorization: `Bearer ${token.value}` } : {} })
-  if (!res.ok) throw new Error(`${method} ${path}: ${res.status}`)
-  return res.status === 204 ? (undefined as T) : res.json()
+  // A connection that hangs would leave a spinner without 重试, and a 关注 button that does nothing.
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), 10000)
+  try {
+    const res = await fetch(`/api/v1${path}`, { method, signal: stop.signal, headers: token.value ? { Authorization: `Bearer ${token.value}` } : {} })
+    if (!res.ok) throw new Error(`${method} ${path}: ${res.status}`)
+    return res.status === 204 ? (undefined as T) : await res.json()
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // Whom this user follows, in one place: the same KOL has a button on every post and on the KOL page.
@@ -48,7 +55,7 @@ function mark(id: string, on: boolean) {
 }
 
 // The button answers at once and goes back if the server refuses. One request at a time for a KOL: two
-// could arrive in the wrong order, and a double tap would follow and unfollow.
+// could arrive in the wrong order.
 const waiting = new Map<string, Promise<unknown>>()
 export const followsSent = () => Promise.all(waiting.values())
 export function follow(id: string, on: boolean) {
