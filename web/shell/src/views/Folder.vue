@@ -67,8 +67,10 @@ async function play(vid: string) {
   if (code === 'MEMBER_REQUIRED') askMember.value = true
   else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(failure, '播放失败，请重试'))
   // The open player has nothing to show: refused, deleted, or it never got a link.
-  if (route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)) closePlayer()
-  else if (code === 'NOT_FOUND') load()
+  if (route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)) return closePlayer()
+  if (code === 'NOT_FOUND') load()
+  // Left and come back while waiting, the player lost the link it had.
+  needLink()
 }
 // Back on top: reload, like the folder list, and drop the link, so that a player reached by the browser's
 // forward asks the server again.

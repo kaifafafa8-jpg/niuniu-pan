@@ -159,6 +159,23 @@ test('Rule_等播放应答时按前进回到播放页_不会一直转圈', async
   await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
 })
 
+test('Rule_换集被拒之前退出又前进_不会一直转圈', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  const [late, release] = gate()
+  api.hold = call => (call.endsWith('/play') ? late : undefined)
+  api.fail = call => (call.endsWith('/play') ? [500, 'INTERNAL'] : undefined)
+  await page.locator('.queue').getByText('第2集.mp4').click()
+  await expect.poll(() => api.calls.filter(c => c.endsWith('/play')).length).toBe(2)
+  api.fail = () => undefined
+  await page.goBack()
+  await expect(page.locator('.player')).toHaveCount(0)
+  await page.goForward()
+  await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
+  release()
+  await playing(page)
+})
+
 test('Rule_关掉播放页就停止下载', async ({ page, api }) => {
   api.hold = call => (call === 'segment' ? new Promise(done => setTimeout(done, 400)) : undefined)
   api.folders = [series()]
