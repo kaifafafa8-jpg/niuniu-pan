@@ -4,6 +4,7 @@ import App from './App.vue'
 import Home from './views/Home.vue'
 import Folder from './views/Folder.vue'
 import Player from './views/Player.vue'
+import Save from './views/Save.vue'
 
 // Hash history: Nginx serves the built files as they are, with no fallback rule to keep in sync.
 // Sub-pages are nested so the pages under them stay mounted: going back keeps the scroll position.
@@ -15,6 +16,8 @@ const router = createRouter({
       path: '/',
       component: Home,
       children: [
+        // The save sheet is a page of the history too, so the phone's back key closes it.
+        { path: 'save/:id(\\d+)', name: 'save', component: Save, props: true },
         {
           path: 'folders/:fid(\\d+)',
           name: 'folder',

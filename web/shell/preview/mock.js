@@ -1,7 +1,7 @@
 // Preview only, never in the production build: an in-memory stand-in for the drive API, a demo clip
 // and a small panel to switch the states the user has to see. build.mjs puts this before the app.
 // window.__DEMO_MEDIA__ (set by build.mjs) holds the clip as base64: ts segments for hls.js, mp4 files
-// for the iPhone's own player.
+// for the iPhone's own player. window.__DEMO_DISCOVER__ is the whole 发现 page, posts.js has its posts.
 (function () {
   const media = window.__DEMO_MEDIA__
   const now = Date.now()
@@ -62,10 +62,25 @@
     })),
     playedFlaky: false,
   }
-  const flaky = db.saves[1].videos[1].id
-  const goneVideo = db.saves[1].videos[2].id
+  const cases = db.saves[1]
+  const flaky = cases.videos[1].id
+  const goneVideo = cases.videos[2].id
 
-  const flags = { member: true, empty: false, offline: false, limited: false, kicked: false, reset: false, banned: false }
+  const flags = window.__DEMO_FLAGS__ = { member: true, empty: false, offline: false, limited: false, kicked: false, reset: false, banned: false }
+
+  // The folders behind the posts of 发现: the ones in the drive already, and the rest made up here.
+  const drive = db.saves.slice()
+  const shared = new Map(window.__DEMO_POSTS__.posts.map(({ raw, json }) => {
+    const kept = raw.saved !== undefined && drive[raw.saved]
+    if (kept) kept.kol = json.kol
+    const unit = { fit: '天', film: '段', excel: '课' }[raw.kol] || '集'
+    const { n, sec, covered } = raw.folder
+    return [json.folder.id, kept || {
+      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky,
+      videos: range(n, i => video(`第${i}${unit}.mp4`, sec + ((i * 97) % 400), covered)),
+    }]
+  }))
+
   const me = () => ({ id: '10086', is_member: flags.member, member_expires_at: flags.member ? iso(now + 23 * 864e5) : null, member_days_left: flags.member ? 23 : 0, discover_token: 'mock' })
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const err = (status, code) => json(status, { error: { code, message: code } })
@@ -104,6 +119,20 @@
     if (flags.banned) return err(403, 'USER_BANNED')
     if (flags.kicked || flags.reset) return err(401, 'UNAUTHENTICATED')
     if (path === '/me') return json(200, me())
+    if ((x = path.match(/^\/folders\/(\d+)$/))) {
+      const f = shared.get(x[1])
+      if (f.hidden) return err(404, 'NOT_FOUND')
+      return json(200, { kol: f.kol, video_count: f.videos.length, videos: f.videos.slice(0, 20) })
+    }
+    if (path === '/saves' && m === 'POST') {
+      const f = shared.get(JSON.parse(init.body).folder_id)
+      if (f.flaky) return (f.flaky = false), err(500, 'INTERNAL')
+      const already_saved = db.saves.includes(f)
+      f.saved_at = iso(Date.now())
+      db.saves = [f, ...db.saves.filter(g => g !== f)]
+      flags.empty = false
+      return json(200, { folder_id: f.folder_id, already_saved })
+    }
     if (path === '/saves' && m === 'GET') return json(200, { items: flags.empty ? [] : db.saves.map(saved), next_cursor: null })
     if ((x = path.match(/^\/saves\/(\d+)$/)) && m === 'DELETE') {
       db.saves = db.saves.filter(f => f.folder_id !== x[1])
@@ -119,7 +148,7 @@
     }
     if ((x = path.match(/^\/videos\/(\d+)\/play$/))) {
       if (x[1] === goneVideo) {
-        db.saves[1].videos = db.saves[1].videos.filter(v => v.id !== goneVideo)
+        cases.videos = cases.videos.filter(v => v.id !== goneVideo)
         return err(404, 'NOT_FOUND')
       }
       if (!flags.member) return err(403, 'MEMBER_REQUIRED')
@@ -128,10 +157,53 @@
     return err(404, 'NOT_FOUND')
   }
 
+  // The 发现 page is on another domain in production. Here it is written into the iframe that asks for it,
+  // and what the two say to each other arrives with the origins it will have there.
+  const write = frame => {
+    frame.srcdoc = '<p>'
+    frame.addEventListener('load', () => {
+      const d = frame.contentDocument
+      d.open()
+      d.write(window.__DEMO_DISCOVER__)
+      d.close()
+    }, { once: true })
+  }
+  const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')
+  Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+    ...src, set(url) { url === 'https://discover.demo/' ? write(this) : src.set.call(this, url) },
+  })
+  const realPost = window.postMessage.bind(window)
+  window.postMessage = (m, target) => {
+    if (target !== 'https://drive.demo') return realPost(m, target)
+    if (m.type === 'cover') panel.classList.toggle('covered', m.on)
+    dispatchEvent(new MessageEvent('message', { data: m, origin: 'https://discover.demo', source: document.querySelector('iframe').contentWindow }))
+  }
+
+  // A mouse cannot swipe: on a computer, let it drag the rows that run sideways. The phone needs none of this.
+  window.__DEMO_DRAG__ = win => {
+    let row = null, x = 0, from = 0, moved = false
+    win.addEventListener('pointerdown', e => {
+      row = e.pointerType === 'mouse' ? e.target.closest('.strip, .shelf') : null
+      if (row) [x, from, moved] = [e.clientX, row.scrollLeft, false]
+    })
+    win.addEventListener('pointermove', e => {
+      if (!row || !e.buttons) return
+      if (Math.abs(e.clientX - x) > 4) moved = true
+      row.scrollLeft = from - (e.clientX - x)
+    })
+    win.addEventListener('dragstart', e => e.preventDefault())
+    win.addEventListener('click', e => {
+      if (row && moved) e.stopPropagation(), e.preventDefault()
+      row = null
+      moved = false
+    }, true)
+  }
+  window.__DEMO_DRAG__(window)
+
   // The panel: plain DOM, outside the app.
   const toggles = [
     ['member', '会员', '开：点视频直接播放；关：点视频弹出开通会员'],
-    ['empty', '网盘为空', '新用户看到的空白页。切到「发现」再切回「网盘」生效'],
+    ['empty', '网盘为空', '新用户看到的空白页。切到「发现」再切回「网盘」生效。保存一次就不空了'],
     ['offline', '断网', '下一次请求失败。重新打开页面可看启动时的“网络异常”'],
     ['limited', '限流', '下一次请求返回“操作太频繁”'],
   ]
@@ -153,7 +225,7 @@
     if (!open) return
     const body = document.createElement('div')
     body.className = 'demo-body'
-    body.innerHTML = '<p class="demo-note">只在演示版里有。所有视频播的都是同一段 12 分钟的片段。数据在内存里，刷新页面会恢复。</p>'
+    body.innerHTML = '<p class="demo-note">只在演示版里有。图片和视频都是占位素材，网盘里所有视频播的是同一段 12 分钟的片段。数据在内存里，刷新页面会恢复。</p>'
     for (const [k, label, hint] of toggles) {
       const b = document.createElement('button')
       b.textContent = `${label}：${flags[k] ? '开' : '关'}`
@@ -183,10 +255,11 @@
   }
   const style = document.createElement('style')
   style.textContent = `
-#demo-panel { position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 66px); right: 10px; display: flex; flex-direction: column-reverse; align-items: flex-end; z-index: 1000; max-width: 300px; font: 13px/1.5 -apple-system, 'PingFang SC', system-ui, sans-serif; }
+#demo-panel { position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 66px); right: 10px; display: flex; flex-direction: column-reverse; align-items: flex-end; z-index: 35; max-width: 300px; font: 13px/1.5 -apple-system, 'PingFang SC', system-ui, sans-serif; }
 /* The panel would sit on the player's right-hand buttons. */
 :fullscreen #demo-panel { display: none; }
 @media (orientation: landscape) and (max-height: 480px) { #demo-panel { display: none; } }
+#demo-panel.covered { display: none; }
 #demo-panel button { font: inherit; cursor: pointer; }
 #demo-panel .demo-head { padding: 3px 10px; border: 1px dashed #c6613f; border-radius: 999px; background: #fff8f3; color: #c6613f; }
 #demo-panel .demo-body { margin-bottom: 6px; padding: 10px 12px; max-height: 75vh; overflow-y: auto; border: 1px dashed #c6613f; border-radius: 10px; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.12); color: #1f1e1d; }

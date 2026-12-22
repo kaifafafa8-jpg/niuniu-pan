@@ -1,0 +1,54 @@
+import PhotoSwipe from 'photoswipe'
+import 'photoswipe/style.css'
+import { shallowRef, watch } from 'vue'
+import { router } from './router'
+import type { Post } from './api'
+
+// A picture or a video over the whole screen. Each is one history entry: the phone's back key, the
+// swipe back and ✕ all close it and leave the feed where it was.
+const isOpen = () => router.currentRoute.value.query.view !== undefined
+const open = () => router.push({ query: { view: 1 } })
+export const close = () => isOpen() && router.back()
+
+export const video = shallowRef<{ post: Post; at: number } | null>(null)
+export function openVideo(post: Post, at: number) {
+  video.value = { post, at }
+  open()
+}
+
+// PhotoSwipe does the gestures: swipe, pinch, double tap, pull down to close.
+let pictures: PhotoSwipe | null = null
+export function openImages(post: Post, index: number, strip: HTMLElement) {
+  const thumb = (i: number) => strip.children[i] as HTMLImageElement
+  pictures = new PhotoSwipe({
+    dataSource: post.image_urls.map((src, i) => ({ src, msrc: src, ...post.media_sizes[i] })),
+    index,
+    bgOpacity: 1,
+    zoom: false,
+    tapAction: 'close',
+    // A long screenshot opens at the width of the screen and scrolls; whole, it would be a thin line.
+    initialZoomLevel: z => (z.elementSize!.y / z.elementSize!.x > 2.6 ? z.fill : z.fit),
+    closeSVG: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>',
+    closeTitle: '关闭', arrowPrevTitle: '上一张', arrowNextTitle: '下一张', errorMsg: '图片加载失败',
+  })
+  pictures.addFilter('thumbEl', (_, __, i) => thumb(i))
+  pictures.on('initialZoomPan', ({ slide }) => {
+    if (slide.bounds.center.y < 0) slide.pan.y = slide.bounds.min.y
+  })
+  // Closing shrinks the picture back into the feed, so the one being looked at has to be in sight there.
+  pictures.on('change', () => thumb(pictures!.currIndex).scrollIntoView({ block: 'nearest', inline: 'center' }))
+  pictures.on('close', close)
+  pictures.on('destroy', () => (pictures = null))
+  pictures.init()
+  open()
+}
+
+watch(() => router.currentRoute.value.query.view, () => {
+  if (isOpen()) {
+    // Reached with the forward key: nothing is open any more to show.
+    if (!video.value && !pictures) router.replace({ query: {} })
+    return
+  }
+  video.value = null
+  pictures?.close()
+})

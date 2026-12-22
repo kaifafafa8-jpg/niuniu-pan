@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { call, errorText, loader } from '../api'
 import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
-import { folderIcon, sorted, stored, tab } from '../ui'
+import { folderIcon, justSaved, sorted, stored, tab } from '../ui'
 
 type SavedFolder = { folder_id: string; name: string; video_count: number }
 
@@ -14,12 +14,25 @@ const folders = ref<SavedFolder[] | null>(null)
 const error = ref('')
 const load = loader('/saves', folders, error)
 
-// Reload every time the list comes into view (tab switch, or back from a folder): a KOL's rename or new
-// videos must show on the next look (AC 6, 10, 11). The old list stays on screen meanwhile.
-watch(() => tab.value === 'drive' && route.path === '/', on => on && load(), { immediate: true })
-
 const sorts = { recent: '最近保存', oldest: '最早保存', name: '名字顺序', name_desc: '名字倒序' }
 const sort = stored('sort_folders', Object.keys(sorts) as (keyof typeof sorts)[])
+
+// Reload every time the list comes into view (tab switch, or back from a folder): a KOL's rename or new
+// videos must show on the next look (AC 6, 10, 11). The old list stays on screen meanwhile.
+const pane = ref<HTMLElement>()
+const marked = ref('')
+watch(() => tab.value === 'drive' && route.path === '/', async on => {
+  if (!on) return
+  const id = justSaved.value
+  justSaved.value = marked.value = ''
+  if (id) {
+    sort.value = 'recent'
+    pane.value!.scrollTop = 0
+  }
+  // Marked only once it is in its place: the old list may not have it, or have it further down.
+  await load()
+  marked.value = id
+})
 const shown = computed(() => sorted(folders.value ?? [], sort.value, f => f.name))
 
 const open = (f: SavedFolder) => router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name } })
@@ -50,7 +63,7 @@ async function remove() {
 </script>
 
 <template>
-  <section>
+  <section ref="pane">
     <header class="head"><h1>网盘</h1></header>
     <p v-if="error" class="load-error">{{ error }}<button @click="load">重试</button></p>
 
@@ -67,7 +80,7 @@ async function remove() {
         <SortMenu v-model="sort" :items="sorts" />
       </div>
       <ul class="rows">
-        <li v-for="f in shown" :key="f.folder_id" @click="open(f)">
+        <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked }" @click="open(f)">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
           <div class="text">
             <p class="name">{{ f.name }}</p>
@@ -102,6 +115,9 @@ async function remove() {
 .rows { list-style: none; margin: 0; padding: 0 0 24px; border-top: 1px solid var(--line); }
 .rows li { display: flex; align-items: center; gap: 14px; padding: 0 8px 0 20px; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rows li:active { background: var(--hover); }
+/* 立即查看 lands here. It fades by itself: the row is the first one, and stays that. */
+.rows li.marked { animation: marked 4s ease-out; }
+@keyframes marked { 0%, 60% { background: #f6e3d8; box-shadow: inset 3px 0 var(--clay); } }
 .rows .text { flex: 1; min-width: 0; padding: 10px 0; }
 .rows .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .icon { flex: none; width: 26px; height: 26px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linejoin: round; }

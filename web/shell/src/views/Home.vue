@@ -1,6 +1,11 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { folderIcon, tab, type Tab } from '../ui'
+import Discover from './Discover.vue'
 import Drive from './Drive.vue'
+
+// 发现 is showing a page that covers the tab bar, like a folder does here.
+const covered = ref(false)
 
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'discover', label: '发现', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm3.5 5.5-2 5-5 2 2-5 5-2Z' },
@@ -11,29 +16,31 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
 
 <template>
   <!-- The three tabs stay mounted; a hidden one keeps its state and scroll position. -->
-  <section class="layer pane" :class="{ off: tab !== 'discover' }">
-    <header class="head"><h1>发现</h1></header>
-    <p class="wip">建设中</p>
-  </section>
+  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover' }" />
   <Drive class="layer pane" :class="{ off: tab !== 'drive' }" />
   <section class="layer pane" :class="{ off: tab !== 'me' }">
     <header class="head"><h1>我的</h1></header>
     <p class="wip">建设中</p>
   </section>
 
-  <nav class="tabbar">
+  <nav v-show="tab !== 'discover' || !covered" class="tabbar">
     <button v-for="t in tabs" :key="t.id" class="plain" :class="{ on: tab === t.id }" @click="tab = t.id">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="t.icon" /></svg>
       {{ t.label }}
     </button>
   </nav>
 
-  <RouterView :key="String($route.params.fid)" />
+  <RouterView v-slot="{ Component, route }">
+    <Transition name="sheet"><component :is="Component" v-if="route.name === 'save'" /></Transition>
+    <component :is="Component" v-if="Component && route.name !== 'save'" :key="String(route.params.fid)" />
+  </RouterView>
 </template>
 
 <style>
 .pane { bottom: calc(var(--tabbar) + var(--bottom)); }
 .pane.off { visibility: hidden; }
+/* Off the screen, not only invisible: a video in the iframe cannot tell that it is invisible. */
+.away { visibility: hidden; transform: translateX(-200vw); }
 .head { padding: calc(var(--top) + 20px) 20px 12px; }
 .wip { padding: 30vh 20px 0; text-align: center; color: var(--muted); }
 

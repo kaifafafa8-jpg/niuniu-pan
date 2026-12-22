@@ -43,17 +43,22 @@ function screenFor(e: unknown, on401: State): State {
   return 'network'
 }
 
+// What the 发现 page gets: it can only follow with it, and it never sees the session token.
+export const discoverToken = ref('')
+type Me = { discover_token: string }
+
 // boot creates an account only when this device has no recovery code. With one, any failure keeps it:
 // creating a new user then would silently drop the old account and its membership (contract M1).
 export async function boot() {
   state.value = 'boot'
   try {
     if (localStorage.getItem(RECOVERY)) {
-      await request('GET', '/me')
+      discoverToken.value = (await request<Me>('GET', '/me')).discover_token
     } else {
-      const r = await request<{ recovery_code: string; session_token: string }>('POST', '/users')
+      const r = await request<{ recovery_code: string; session_token: string; me: Me }>('POST', '/users')
       localStorage.setItem(RECOVERY, r.recovery_code)
       localStorage.setItem(TOKEN, r.session_token)
+      discoverToken.value = r.me.discover_token
     }
     state.value = 'ready'
   } catch (e) {
@@ -66,8 +71,9 @@ export async function relogin() {
   if (!code) return void (state.value = 'reset')
   state.value = 'boot'
   try {
-    const r = await request<{ session_token: string }>('POST', '/sessions', { recovery_code: code })
+    const r = await request<{ session_token: string; me: Me }>('POST', '/sessions', { recovery_code: code })
     localStorage.setItem(TOKEN, r.session_token)
+    discoverToken.value = r.me.discover_token
     state.value = 'ready'
   } catch (e) {
     state.value = screenFor(e, 'reset')
@@ -77,10 +83,10 @@ export async function relogin() {
 // call is every request made while the app runs. A 401 or a ban leaves the app for the matching
 // full-screen state; the app is rebuilt after a re-login, so every page reloads its data. An answer to
 // the token from before the re-login says nothing about the new one, nor may it interrupt the re-login.
-export async function call<T>(method: string, path: string): Promise<T> {
+export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = localStorage.getItem(TOKEN)
   try {
-    return await request<T>(method, path)
+    return await request<T>(method, path, body)
   } catch (e) {
     const current = state.value === 'ready' && token === localStorage.getItem(TOKEN)
     if (current && e instanceof ApiError && (e.status === 401 || e.code === 'USER_BANNED')) state.value = screenFor(e, 'kicked')
