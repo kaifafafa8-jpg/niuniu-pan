@@ -63,6 +63,77 @@ test('AC36_播放出错可以重试_从出错的位置继续', async ({ page, ap
   await playing(page)
 })
 
+test('AC36_播放器文件下载失败也能重试', async ({ page, api }) => {
+  await page.route('**/assets/hls*', r => r.abort())
+  api.folders = [series()]
+  await openFolder(page, '古装剧')
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await expect(page.getByText('播放失败')).toBeVisible()
+  await page.unroute('**/assets/hls*')
+  await page.getByRole('button', { name: '重试' }).click()
+  await playing(page)
+})
+
+test('AC36_出错后发现被踢下线_重新登录后从出错的位置继续', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  await jump(page, '前进 10m').click()
+  await at(page, 600)
+  await page.locator('video').dispatchEvent('error')
+  api.session = 'taken by another device'
+  await page.getByRole('button', { name: '重试' }).click()
+  await page.getByRole('button', { name: '重新登录' }).click()
+  await at(page, 600)
+  // Closed and opened again by hand, it starts over.
+  await page.locator('.player .back').click()
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await playing(page)
+  await at(page, 0)
+})
+
+test('Rule_刷新播放页_重新问服务器_列表停在当前一集', async ({ page, api }) => {
+  api.folders = [folder('健身入门', ...Array.from({ length: 30 }, (_, i) => video(`第${i + 1}天.mp4`)))]
+  await openPlayer(page, api.folders[0], '第25天.mp4')
+  await page.reload()
+  await expect(page.locator('.player-title')).toHaveText('第25天.mp4')
+  await expect(page.locator('.queue .on')).toBeInViewport()
+  expect(api.calls.filter(c => c.endsWith('/play'))).toHaveLength(2)
+})
+
+test('Rule_浏览器前进回到播放页_重新问服务器', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  await page.goBack()
+  api.member = false
+  await page.goForward()
+  await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
+  await expect(page.locator('.player')).toHaveCount(0)
+})
+
+test('Rule_关掉播放页就停止下载', async ({ page, api }) => {
+  api.hold = call => (call === 'segment' ? new Promise(done => setTimeout(done, 400)) : undefined)
+  api.folders = [series()]
+  await openFolder(page, '古装剧')
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await expect.poll(() => api.segments, { intervals: [50] }).toBe(1)
+  await page.goBack()
+  await expect(page.locator('.player')).toHaveCount(0)
+  const asked = api.segments
+  await page.waitForTimeout(1500) // time for three more, had it gone on
+  expect(api.segments).toBe(asked)
+})
+
+test('AC37_从地址直接打开播放页_返回仍逐级退回', async ({ page, api }) => {
+  api.folders = [series()]
+  const { id, videos } = api.folders[0]
+  await page.goto(`/#/folders/${id}/videos/${videos[0].id}`)
+  await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
+  await page.locator('.player .back').click()
+  await expect(page).toHaveURL(new RegExp(`#/folders/${id}$`))
+  await page.locator('.sub .back').click()
+  await expect(page).toHaveURL(/#\/$/)
+})
+
 test('AC37_后退和返回逐级退回_换过视频也一样', async ({ page, api }) => {
   api.folders = [series()]
   const player = page.locator('.player'), files = page.locator('.sub'), folders = page.locator('.rows')
@@ -161,6 +232,29 @@ test('AC40_拖动进度条_手指不必落准', async ({ page, api }) => {
       await dragBar(page, p, 0.9, 0.25, dy)
       await at(page, seconds * 0.25)
     }
+})
+
+test('AC40_页面上有选中的文字时_鼠标仍能拖动进度条', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  await page.evaluate(() => getSelection()!.selectAllChildren(document.querySelector('.player')!))
+  await dragBar(page, mouse(page), 0.1, 0.5, 0)
+  await at(page, seconds * 0.5)
+})
+
+test('AC40_拖到一半出错_重试后进度照常走', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  const b = (await page.locator('.track').boundingBox())!
+  await page.mouse.move(b.x + 20, b.y)
+  await page.mouse.down()
+  await page.mouse.move(b.x + 200, b.y)
+  await page.locator('video').dispatchEvent('error') // takes the bar away from under the pointer
+  await page.mouse.up()
+  await page.getByRole('button', { name: '重试' }).click()
+  await playing(page)
+  const shown = await clock(page).textContent()
+  await expect(clock(page)).not.toHaveText(shown!)
 })
 
 test('AC40_控件自动隐藏后仍能拖动_轻点只唤出控件', async ({ page, api }) => {

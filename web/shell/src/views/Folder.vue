@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, call, errorText, loader, type Video } from '../api'
 import Cover from '../Cover.vue'
@@ -15,14 +15,16 @@ const name: string = history.state?.name ?? ''
 const videos = ref<Video[] | null>(null)
 const error = ref('')
 const close = () => back(router, '/')
+// An answer that arrives after this page was left must not move the page the user is on by then.
+let gone = false
+onBeforeUnmount(() => (gone = true))
 // NOT_FOUND: the KOL deleted the folder, or this user's save is gone (AC 11).
 const load = loader(`/saves/${props.fid}/videos`, videos, error, () => {
+  if (gone) return
   notify('该文件夹已被作者删除')
   close()
 })
 load()
-// Reload each time this page is on top again, like the folder list.
-watch(() => route.name, page => page === 'folder' && load())
 
 // The player lists the same videos in the same order, so the list and its sort live here, and one
 // choice serves every folder.
@@ -42,6 +44,7 @@ const closePlayer = () => back(router, `/folders/${props.fid}`)
 async function play(vid: string) {
   if (pending.value) return
   const from = route.fullPath
+  const moved = () => gone || route.fullPath !== from
   pending.value = vid
   let url = ''
   let code = ''
@@ -49,14 +52,14 @@ async function play(vid: string) {
     url = (await call<{ url: string }>('GET', `/videos/${vid}/play`)).url
   } catch (e) {
     code = e instanceof ApiError ? e.code : 'INTERNAL'
-    if (route.fullPath === from) {
+    if (!moved()) {
       if (code === 'MEMBER_REQUIRED') askMember.value = true
       else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(e, '播放失败，请重试'))
     }
   }
   pending.value = ''
   // Gone elsewhere while waiting: do not pull the user back into the player.
-  if (route.fullPath !== from) return
+  if (moved()) return
   if (url) {
     link.value = { vid, url }
     // Another video takes the player's place in the history, so 返回 always leads to the folder.
@@ -68,6 +71,13 @@ async function play(vid: string) {
   // The open player has nothing to show: refused, deleted, or it never got a link.
   if (route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)) closePlayer()
 }
+// Back on top: reload, like the folder list, and drop the link, so that a player reached by the browser's
+// forward asks the server again.
+watch(() => route.name, page => {
+  if (page !== 'folder') return
+  link.value = null
+  load()
+})
 // A player reached without a tap (reload, browser forward) still needs its link.
 watch(() => route.params.vid as string | undefined, vid => vid && link.value?.vid !== vid && play(vid), { immediate: true })
 

@@ -52,6 +52,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/shell/package-lock.json
+      # The recovery code sits in this page's localStorage; KOL-written text must never become HTML.
+      - run: "! grep -rn v-html src"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium

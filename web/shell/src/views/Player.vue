@@ -1,7 +1,12 @@
+<script lang="ts">
+// Where to go on after 重新登录, which builds the whole app anew: the video and its position.
+let kept = { vid: '', at: 0 }
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type Hls from 'hls.js/light'
-import type { Video } from '../api'
+import { state, type Video } from '../api'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
 import { duration } from '../ui'
@@ -27,8 +32,8 @@ const at = ref(0)
 const total = ref(0)
 
 let hls: Hls | null = null
-let loaded = ''
-let resumeAt = 0
+let { vid: loaded, at: resumeAt } = kept
+kept = { vid: '', at: 0 }
 let gone = false
 
 async function attach() {
@@ -44,8 +49,10 @@ async function attach() {
   // iPhone Safari has no MediaSource and plays HLS itself (contract: iOS uses the system player);
   // everything else uses hls.js, loaded only here.
   if ('MediaSource' in window) {
-    const { default: Hls } = await import('hls.js/light')
+    const module = await import('hls.js/light').catch(() => null)
     if (gone || link !== props.link) return
+    if (!module) return fail()
+    const Hls = module.default
     hls = new Hls()
     // Only fatal errors count. Before one, hls.js retries a failed segment for about 30 s while up to
     // 30 s of buffer keeps playing, so a short drop, or a link expiring mid-play, rarely shows at all.
@@ -65,11 +72,13 @@ function start() {
   })
 }
 
+const position = () => video.value!.currentTime || resumeAt
+
 // Keeps the position: 重试 asks the server for a new link and goes on from here. The same for no network
 // and for a link past its 6 hours; a kicked device gets a 401 on that request and leaves for its screen.
 function fail() {
   if (failed.value || gone) return
-  resumeAt = video.value!.currentTime || resumeAt
+  resumeAt = position()
   stop()
   failed.value = true
 }
@@ -165,11 +174,14 @@ onMounted(() => {
   wake()
   document.addEventListener('fullscreenchange', fullChanged)
   sideways.addEventListener('change', turn)
-  // Opened from the middle of a long folder: start the list at this video, next to its neighbours.
-  list.value!.querySelector('.on')?.scrollIntoView({ block: 'center' })
+  // Opened from the middle of a long folder: start the list at this video, next to its neighbours. After
+  // a reload the list arrives later than the page.
+  const show = () => list.value!.querySelector('.on')?.scrollIntoView({ block: 'center' })
+  watch(() => props.videos.length > 0, show, { immediate: true, flush: 'post' })
 })
 onBeforeUnmount(() => {
   gone = true
+  if (state.value !== 'ready') kept = { vid: props.vid, at: position() }
   clearTimeout(sleep)
   stop()
   document.removeEventListener('fullscreenchange', fullChanged)

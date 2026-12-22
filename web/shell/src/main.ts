@@ -7,6 +7,7 @@ import Player from './views/Player.vue'
 
 // Hash history: Nginx serves the built files as they are, with no fallback rule to keep in sync.
 // Sub-pages are nested so the pages under them stay mounted: going back keeps the scroll position.
+// Ids go into request paths as they are, so an address with anything but digits is not a page.
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
@@ -15,11 +16,11 @@ const router = createRouter({
       component: Home,
       children: [
         {
-          path: 'folders/:fid',
+          path: 'folders/:fid(\\d+)',
           name: 'folder',
           component: Folder,
           props: true,
-          children: [{ path: 'videos/:vid', name: 'player', component: Player }],
+          children: [{ path: 'videos/:vid(\\d+)', name: 'player', component: Player }],
         },
       ],
     },
@@ -28,7 +29,7 @@ const router = createRouter({
 })
 
 // Ask the browser not to evict localStorage under storage pressure: losing it means a silent new
-// account (risk R6). Browsers may ignore it.
+// account. Browsers may ignore it.
 navigator.storage?.persist?.()
 
 createApp(App).use(router).mount('#app')

@@ -90,6 +90,7 @@ Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3;
 ```
 
 - `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
+- 发版时保留上一版的 `/assets/`：播放器是用到时才下载的，还开着旧页面的手机仍会来取旧文件。
 
 端到端测试（验收标准 2、28–37、40、41）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成：
 

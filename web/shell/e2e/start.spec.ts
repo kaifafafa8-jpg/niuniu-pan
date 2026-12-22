@@ -1,4 +1,4 @@
-import { expect, folder, openDrive, tab, test, video, type Api } from './shell'
+import { expect, folder, gate, openDrive, tab, test, video, type Api } from './shell'
 
 const stored = (key: string) => localStorage.getItem(key)
 
@@ -74,6 +74,34 @@ test('Rule_使用中被踢下线_重新登录后回到网盘', async ({ page, ap
   await tab(page, '网盘')
   await page.getByRole('button', { name: '重新登录' }).click()
   await expect(page.locator('.rows li')).toHaveCount(1)
+})
+
+test('Rule_重新登录后_迟到的401不再把人踢出去', async ({ page, api }) => {
+  await openDrive(page)
+  await expect(page.getByText('网盘还是空的')).toBeVisible()
+  const [late, release] = gate()
+  api.hold = call => (call === 'GET /saves' ? late : undefined)
+  api.session = 'taken by another device'
+  await tab(page, '我的')
+  await tab(page, '网盘') // this 401 is still on its way
+  api.hold = () => undefined
+  await tab(page, '我的')
+  await tab(page, '网盘')
+  await page.getByRole('button', { name: '重新登录' }).click()
+  await expect(page.getByText('网盘还是空的')).toBeVisible()
+  const answered = page.waitForResponse(r => r.status() === 401)
+  release()
+  await answered
+  await tab(page, '我的')
+  await expect(page.getByRole('heading', { name: '我的' })).toBeVisible()
+  await expect(page.locator('.screen')).toHaveCount(0)
+})
+
+test('Rule_地址里不是数字的编号不会变成请求', async ({ page, api }) => {
+  await page.goto('/#/folders/..%2F..%2Fx%3Fa')
+  await expect(page.locator('.tabbar')).toBeVisible()
+  await expect(page).toHaveURL(/#\/$/)
+  expect(api.calls).toEqual(['POST /users'])
 })
 
 test('Rule_KOL写的文字不会变成网页代码', async ({ page, api }) => {

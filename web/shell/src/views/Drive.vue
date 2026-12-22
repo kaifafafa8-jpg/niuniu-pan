@@ -6,10 +6,7 @@ import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
 import { folderIcon, sorted, stored, tab } from '../ui'
 
-type SavedFolder = {
-  folder_id: string; name: string; kol: { id: string; name: string; avatar_url: string | null }; saved_at: string
-  video_count: number
-}
+type SavedFolder = { folder_id: string; name: string; video_count: number }
 
 const router = useRouter()
 const route = useRoute()

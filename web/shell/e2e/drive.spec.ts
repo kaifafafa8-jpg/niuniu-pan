@@ -1,4 +1,4 @@
-import { expect, folder, openDrive, openFolder, sortBy, tab, test, video } from './shell'
+import { expect, folder, gate, openDrive, openFolder, sortBy, tab, test, video } from './shell'
 
 test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: _ }) => {
   await openDrive(page)
@@ -127,5 +127,82 @@ test('AC35_视频被作者删除_提示并刷新列表', async ({ page, api }) =
   await page.locator('.cards').getByText('第1集.mp4').click()
   await expect(page.getByRole('status')).toHaveText('视频已被作者删除')
   await expect(page.locator('.cards .title')).toHaveText(['第2集.mp4'])
+  await expect(page.locator('.player')).toHaveCount(0)
+})
+
+test('Rule_回到列表时重新取', async ({ page, api }) => {
+  api.folders = [folder('古装剧', video('第1集.mp4'))]
+  await openFolder(page, '古装剧')
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await expect(page.locator('.player')).toBeVisible()
+  api.folders[0].videos.push(video('第2集.mp4'))
+  api.folders[0].name = '古装剧（全）'
+  await page.goBack()
+  await expect(page.locator('.cards .title')).toHaveText(['第1集.mp4', '第2集.mp4'])
+  await page.goBack()
+  await expect(page.locator('.rows .name')).toHaveText(['古装剧（全）'])
+})
+
+test('Rule_先发后到的旧列表不覆盖新列表', async ({ page, api }) => {
+  api.folders = [folder('旧名字')]
+  await openDrive(page)
+  await expect(page.locator('.rows li')).toHaveCount(1)
+  const [late, release] = gate()
+  api.hold = () => late
+  await tab(page, '我的')
+  await tab(page, '网盘')
+  await expect.poll(() => api.calls.filter(c => c === 'GET /saves').length).toBe(2)
+  api.hold = () => undefined
+  api.folders[0].name = '新名字'
+  await tab(page, '我的')
+  await tab(page, '网盘')
+  await expect(page.locator('.rows .name')).toHaveText(['新名字'])
+  const answered = page.waitForResponse(/\/saves\?/)
+  release()
+  await answered
+  await tab(page, '我的') // two frames later the late answer would have been drawn
+  await expect(page.locator('.rows .name')).toHaveText(['新名字'])
+})
+
+test('Rule_离开的文件夹_迟到的应答不影响现在的页面', async ({ page, api }) => {
+  api.folders = [folder('被删的'), folder('古装剧', video('第1集.mp4'))]
+  await openDrive(page)
+  const [gone] = api.folders
+  const [late, release] = gate()
+  api.hold = call => (call.includes(gone.id) ? late : undefined)
+  await expect(page.locator('.rows li')).toHaveCount(2)
+  api.folders.shift()
+  await page.locator('.rows').getByText('被删的').click()
+  await expect(page.locator('.sub')).toBeVisible()
+  await page.goBack()
+  await page.locator('.rows').getByText('古装剧').click()
+  await expect(page.locator('.cards li')).toHaveCount(1)
+  const answered = page.waitForResponse(r => r.url().includes(gone.id))
+  release()
+  await answered
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await expect(page.locator('.player')).toBeVisible()
+  await expect(page.getByRole('status')).toHaveCount(0)
+})
+
+test('Rule_等播放应答时_连点只问一次_离开后不被拉回', async ({ page, api }) => {
+  api.folders = [folder('古装剧', video('第1集.mp4'))]
+  await openFolder(page, '古装剧')
+  const plays = () => api.calls.filter(c => c.endsWith('/play')).length
+  const [late, release] = gate()
+  api.hold = call => (call.endsWith('/play') ? late : undefined)
+  await page.locator('.cards li').click()
+  await page.locator('.cards li').click()
+  await expect(page.locator('.cards .spin')).toBeVisible()
+  expect(plays()).toBe(1)
+  // Back in the same folder the address is the same as before, but it is another visit.
+  await page.goBack()
+  await page.locator('.rows li').click()
+  await expect(page.locator('.cards li')).toHaveCount(1)
+  const answered = page.waitForResponse(/\/play$/)
+  release()
+  await answered
+  await page.locator('.sub').getByRole('button', { name: /^排序/ }).click()
+  await expect(page.locator('.menu')).toBeVisible()
   await expect(page.locator('.player')).toHaveCount(0)
 })

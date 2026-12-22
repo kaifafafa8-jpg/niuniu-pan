@@ -25,6 +25,9 @@ export class Api {
   // Answers a call in place of the server: an error, or no connection.
   fail: (call: string) => [status: number, code: string] | 'offline' | undefined = () => undefined
   cdnDown = false
+  segments = 0 // asked from the CDN so far
+  // Holds an answer back, already made up, until the promise settles.
+  hold: (call: string) => Promise<unknown> | undefined = () => undefined
 
   async start(context: BrowserContext) {
     await context.route('**/api/v1/**', r => this.api(r))
@@ -41,8 +44,11 @@ export class Api {
     const url = new URL(r.request().url())
     const path = url.pathname.replace('/api/v1', '')
     const call = `${r.request().method()} ${path}`
-    const ok = (body: unknown, status = 200) => r.fulfill({ status, json: body })
-    const err = (status: number, code: string) => r.fulfill({ status, json: { error: { code, message: '' } } })
+    const ok = async (body: unknown, status = 200) => {
+      await this.hold(call)
+      return r.fulfill({ status, json: body })
+    }
+    const err = (status: number, code: string) => ok({ error: { code, message: '' } }, status)
     this.calls.push(call)
     const failure = this.fail(call)
     if (failure === 'offline') return r.abort('internetdisconnected')
@@ -88,7 +94,9 @@ export class Api {
   }
 
   // Encrypted as the contract says: AES-128-CBC, the IV is the segment's number.
-  private segment(r: Route) {
+  private async segment(r: Route) {
+    this.segments++
+    await this.hold('segment')
     if (this.cdnDown) return r.fulfill({ status: 403, headers: cdnHeaders })
     const n = Number(new URL(r.request().url()).pathname.match(/(\d+)\.ts$/)![1])
     const iv = Buffer.alloc(16)
@@ -132,6 +140,12 @@ export const time = (page: Page) => page.locator('video').evaluate((v: HTMLVideo
 export async function playing(page: Page) {
   const from = await time(page)
   await expect.poll(() => time(page)).toBeGreaterThan(from + 0.2)
+}
+
+// A promise to give to hold, and the function that lets it go.
+export function gate(): [Promise<void>, () => void] {
+  let open = () => {}
+  return [new Promise(r => (open = r)), () => open()]
 }
 
 export async function sortBy(page: Page, within: string, order: string) {
