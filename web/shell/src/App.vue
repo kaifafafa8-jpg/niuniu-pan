@@ -26,7 +26,7 @@ boot()
       </button>
     </template>
   </div>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+  <p v-if="notice && state === 'ready'" class="notice" role="status">{{ notice }}</p>
 </template>
 
 <style>
@@ -64,7 +64,6 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
 button.primary:active { background: #000; }
 button.plain { border: none; background: none; padding: 0; }
 button:disabled { opacity: .4; }
-select { font: inherit; color: var(--muted); }
 
 /* Every page is a fixed layer with its own scroll; the body never scrolls. A sub-page covers the page
    below it, which stays rendered and keeps its scroll position. On a wide screen the app is one
@@ -84,11 +83,16 @@ select { font: inherit; color: var(--muted); }
 .load-error button { padding: 4px 12px; font-size: 13px; }
 
 .toolbar { display: flex; align-items: center; justify-content: space-between; padding: 4px 20px 8px; color: var(--muted); font-size: 13px; }
-/* The visible text is ours; the native select lies invisible on top of it, so tapping opens the
-   phone's own picker. At 16px, iOS does not zoom in when it opens. */
-.sort { position: relative; display: flex; align-items: center; gap: 2px; padding: 6px 0 6px 12px; }
-.sort svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.sort select { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; }
+
+.backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(31, 30, 29, .36); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.dialog { width: 100%; max-width: 320px; padding: 22px 20px 16px; border-radius: 12px; background: var(--surface); }
+.dialog-title { margin-bottom: 8px; font: 600 17px/1.4 var(--serif); overflow-wrap: anywhere; }
+.dialog .muted { font-size: 14px; line-height: 1.6; }
+.dialog .err { margin-top: 8px; }
+.actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+
+.spin { width: 28px; height: 28px; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 
 .screen {
   height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;

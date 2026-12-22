@@ -9,14 +9,13 @@
   const blobUrl = (b64, type) => URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type }))
   const segments = media.segments.map(s => blobUrl(s, 'video/mp2t'))
   const fullMp4 = blobUrl(media.full, 'video/mp4')
-  const previewMp4 = blobUrl(media.preview, 'video/mp4')
   const broken = blobUrl('', 'video/mp2t')
   URL.revokeObjectURL(broken) // a link that fails like an expired CDN signature
 
   const cover = (a, b, k) =>
     'data:image/svg+xml,' +
     encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="160" height="90" fill="url(#g)"/><circle cx="${30 + ((k * 37) % 100)}" cy="${25 + ((k * 23) % 40)}" r="${14 + (k % 4) * 6}" fill="#fff" fill-opacity=".18"/><rect x="0" y="64" width="160" height="26" fill="#000" fill-opacity=".12"/></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="160" height="90" fill="url(#g)"/><circle cx="${30 + ((k * 37) % 100)}" cy="${25 + ((k * 23) % 40)}" r="${14 + (k % 4) * 6}" fill="#fff" fill-opacity=".18"/></svg>`,
     )
   const palettes = [['#5b3a29', '#c08a5b'], ['#20384a', '#6f9bb3'], ['#3e4a2f', '#a3b07a'], ['#4a2f43', '#b98aa6']]
 
@@ -41,9 +40,9 @@
     {
       name: '（演示）播放的几种情况', kol: kol('牛牛网盘'), days: 0.1,
       videos: [
-        video('（演示）完整播放或试看：用右上角面板切换会员.mp4', 30, true),
-        video('（演示）播到 28 秒断网：卡几秒后提示播放失败，点重试从断处继续.mp4', 30, true),
-        video('（演示）作者已删除这个视频.mp4', 30, false),
+        video('（演示）正常播放.mp4', 720, true),
+        video('（演示）播到 30 秒断网：卡几秒后提示播放失败，点重试从断处继续.mp4', 720, true),
+        video('（演示）作者已删除这个视频.mp4', 720, false),
       ],
     },
     { name: '健身入门 30 天', kol: kol('阿杰健身'), days: 3, videos: range(30, i => video(`Day ${i} ${['热身与拉伸', '核心训练', '有氧燃脂', '上肢力量', '下肢力量'][i % 5]}.mp4`, 600 + i * 17, false)) },
@@ -72,14 +71,14 @@
   const err = (status, code) => json(status, { error: { code, message: code } })
   const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length })
 
-  // Plays the same 30 s clip for every video. hls.js gets a playlist of blob segments, cut at 10 s for a
-  // preview the way the server cuts it; the iPhone player (no MediaSource) gets an mp4 instead.
-  function playUrl(vid, mode) {
+  // Plays the same 12 min clip for every video. hls.js gets a playlist of blob segments; the iPhone player
+  // (no MediaSource) gets an mp4 instead.
+  function playUrl(vid) {
     const first = vid === flaky && !db.playedFlaky
     if (vid === flaky) db.playedFlaky = true
-    if (!('MediaSource' in window)) return first ? broken : mode === 'full' ? fullMp4 : previewMp4
-    const segs = segments.slice(0, mode === 'full' ? segments.length : 5).map((u, i) => (first && i === 14 ? broken : u))
-    const m3u8 = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:2', '#EXT-X-PLAYLIST-TYPE:VOD', ...segs.flatMap(u => ['#EXTINF:2.0,', u]), '#EXT-X-ENDLIST'].join('\n')
+    if (!('MediaSource' in window)) return first ? broken : fullMp4
+    const segs = segments.map((u, i) => (first && i === 3 ? broken : u))
+    const m3u8 = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:10', '#EXT-X-PLAYLIST-TYPE:VOD', ...segs.flatMap(u => ['#EXTINF:10.0,', u]), '#EXT-X-ENDLIST'].join('\n')
     return URL.createObjectURL(new Blob([m3u8], { type: 'application/vnd.apple.mpegurl' }))
   }
 
@@ -123,15 +122,15 @@
         db.saves[1].videos = db.saves[1].videos.filter(v => v.id !== goneVideo)
         return err(404, 'NOT_FOUND')
       }
-      const mode = flags.member ? 'full' : 'preview'
-      return json(200, { mode, url: playUrl(x[1], mode), expires_at: iso(Date.now() + 6 * 3600e3) })
+      if (!flags.member) return err(403, 'MEMBER_REQUIRED')
+      return json(200, { url: playUrl(x[1]), expires_at: iso(Date.now() + 6 * 3600e3) })
     }
     return err(404, 'NOT_FOUND')
   }
 
   // The panel: plain DOM, outside the app.
   const toggles = [
-    ['member', '会员', '开：完整播放；关：只播前 10 秒，然后显示“试看结束”'],
+    ['member', '会员', '开：点视频直接播放；关：点视频弹出开通会员'],
     ['empty', '网盘为空', '新用户看到的空白页。切到「发现」再切回「网盘」生效'],
     ['offline', '断网', '下一次请求失败。重新打开页面可看启动时的“网络异常”'],
     ['limited', '限流', '下一次请求返回“操作太频繁”'],
@@ -154,7 +153,7 @@
     if (!open) return
     const body = document.createElement('div')
     body.className = 'demo-body'
-    body.innerHTML = '<p class="demo-note">只在演示版里有。所有数据在内存里，刷新页面会恢复。</p>'
+    body.innerHTML = '<p class="demo-note">只在演示版里有。所有视频播的都是同一段 12 分钟的片段。数据在内存里，刷新页面会恢复。</p>'
     for (const [k, label, hint] of toggles) {
       const b = document.createElement('button')
       b.textContent = `${label}：${flags[k] ? '开' : '关'}`

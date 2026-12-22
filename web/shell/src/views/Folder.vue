@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { loader } from '../api'
-import { back, byName, duration, notify, stored } from '../ui'
-
-type Video = { id: string; title: string; duration_sec: number | null; cover_url: string | null }
+import { ApiError, call, errorText, loader, type Video } from '../api'
+import Cover from '../Cover.vue'
+import SortMenu from '../SortMenu.vue'
+import { back, notify, sorted, stored } from '../ui'
 
 const props = defineProps<{ fid: string }>()
 const router = useRouter()
 const route = useRoute()
-// The name comes with the history entry, so it survives a reload of this page.
+// The name comes with the history entry, so it survives a reload of this page or of the player.
 const name: string = history.state?.name ?? ''
 
 const videos = ref<Video[] | null>(null)
@@ -20,24 +20,67 @@ const load = loader(`/saves/${props.fid}/videos`, videos, error, () => {
   notify('该文件夹已被作者删除')
   close()
 })
-// Reload each time this page is on top again, like the folder list: back from the player included.
-watch(() => route.name === 'folder', on => on && load(), { immediate: true })
+load()
+// Reload each time this page is on top again, like the folder list.
+watch(() => route.name, page => page === 'folder' && load())
 
-// "default" is the server's order, which the KOL sets. One choice for every folder.
-const sorts = { default: '默认顺序', name: '名字' } as const
+// The player lists the same videos in the same order, so the list and its sort live here, and one
+// choice serves every folder.
+const sorts = { default: '默认顺序', name: '名字顺序', name_desc: '名字倒序' }
 const sort = stored('sort_videos', Object.keys(sorts) as (keyof typeof sorts)[])
-const shown = computed(() =>
-  sort.value === 'name' ? [...(videos.value ?? [])].sort((a, b) => byName(a.title, b.title)) : videos.value ?? [],
-)
+const shown = computed(() => sorted(videos.value ?? [], sort.value, v => v.title))
 
-const play = (v: Video) =>
-  router.push({ path: `/folders/${props.fid}/videos/${v.id}`, state: { name, title: v.title } })
+// Every start of a video goes through play: a tap here, a tap in the player's list, 重试, a reload of the
+// player. The server decides each time whether this user may watch; a membership remembered here would
+// be wrong right after it was bought or ran out (AC 15). The player opens only once there is a link.
+const link = ref<{ vid: string; url: string } | null>(null)
+const pending = ref('')
+const askMember = ref(false)
+const player = (vid: string) => `/folders/${props.fid}/videos/${vid}`
+const closePlayer = () => back(router, `/folders/${props.fid}`)
+
+async function play(vid: string) {
+  if (pending.value) return
+  const from = route.fullPath
+  pending.value = vid
+  let url = ''
+  let code = ''
+  try {
+    url = (await call<{ url: string }>('GET', `/videos/${vid}/play`)).url
+  } catch (e) {
+    code = e instanceof ApiError ? e.code : 'INTERNAL'
+    if (route.fullPath === from) {
+      if (code === 'MEMBER_REQUIRED') askMember.value = true
+      else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(e, '播放失败，请重试'))
+    }
+  }
+  pending.value = ''
+  // Gone elsewhere while waiting: do not pull the user back into the player.
+  if (route.fullPath !== from) return
+  if (url) {
+    link.value = { vid, url }
+    // Another video takes the player's place in the history, so 返回 always leads to the folder.
+    if (route.name === 'folder') router.push({ path: player(vid), state: { name } })
+    else if (route.params.vid !== vid) router.replace({ path: player(vid), state: { name } })
+    return
+  }
+  if (code === 'NOT_FOUND') load()
+  // The open player has nothing to show: refused, deleted, or it never got a link.
+  if (route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)) closePlayer()
+}
+// A player reached without a tap (reload, browser forward) still needs its link.
+watch(() => route.params.vid as string | undefined, vid => vid && link.value?.vid !== vid && play(vid), { immediate: true })
+
+function buy() {
+  askMember.value = false
+  notify('会员功能建设中')
+}
 </script>
 
 <template>
   <section class="layer sub">
     <header class="subhead">
-      <button class="plain back" aria-label="返回" @click="close">‹</button>
+      <button class="plain back" aria-label="返回" @click="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
       <h1>{{ name }}</h1>
     </header>
     <p v-if="error" class="load-error">{{ error }}<button @click="load">重试</button></p>
@@ -46,60 +89,55 @@ const play = (v: Video) =>
     <template v-else-if="videos">
       <div class="toolbar">
         <span>{{ videos.length }} 个视频</span>
-        <label class="sort">
-          {{ sorts[sort] }}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" /></svg>
-          <select v-model="sort" aria-label="排序">
-            <option v-for="(label, key) in sorts" :key="key" :value="key">{{ label }}</option>
-          </select>
-        </label>
+        <SortMenu v-model="sort" :items="sorts" />
       </div>
       <ul class="cards">
-        <li v-for="v in shown" :key="v.id" @click="play(v)">
-          <div class="cover">
-            <img v-if="v.cover_url" :src="v.cover_url" alt="" loading="lazy" />
-            <span class="play" aria-hidden="true" />
-            <span v-if="v.duration_sec !== null" class="time">{{ duration(v.duration_sec) }}</span>
-          </div>
+        <li v-for="v in shown" :key="v.id" @click="play(v.id)">
+          <Cover :video="v" :busy="pending === v.id" />
           <p class="title">{{ v.title }}</p>
         </li>
       </ul>
     </template>
     <p v-else-if="!error" class="loading">加载中…</p>
   </section>
-  <RouterView />
+
+  <RouterView v-slot="{ Component }">
+    <component
+      :is="Component" v-if="Component" v-model:sort="sort"
+      :vid="$route.params.vid" :link="link" :pending="pending" :name="name" :videos="shown" :sorts="sorts"
+      @play="play" @close="closePlayer"
+    />
+  </RouterView>
+
+  <Teleport to="body">
+    <div v-if="askMember" class="backdrop" @click.self="askMember = false">
+      <div class="dialog" role="dialog" aria-modal="true">
+        <p class="dialog-title">开通会员即可观看</p>
+        <p class="muted">开通后可以观看网盘里的全部视频。</p>
+        <div class="actions">
+          <button @click="askMember = false">取消</button>
+          <button class="primary" @click="buy">开通会员</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style>
 .sub { z-index: 20; }
 .subhead {
-  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px;
+  position: sticky; top: 0; z-index: 1; flex: none; display: flex; align-items: center; gap: 4px;
   padding: calc(var(--top) + 8px) 16px 8px 4px; background: var(--paper);
 }
 .subhead h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 19px; }
-.back { flex: none; width: 44px; height: 44px; font: 300 34px/40px -apple-system, system-ui, sans-serif; color: inherit; }
+.back { flex: none; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
+.back svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 .cards { list-style: none; margin: 0; padding: 4px 20px 32px; }
 .cards li { margin-bottom: 20px; cursor: pointer; }
-.cover {
-  position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 10px;
-  border: 1px solid var(--line); background: #efece4;
-}
-.cover img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
-.play {
-  position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%;
-  background: rgba(31, 30, 29, .55);
-}
-.play::after {
-  content: ''; position: absolute; left: 21px; top: 16px;
-  border-style: solid; border-width: 10px 0 10px 16px; border-color: transparent transparent transparent #fff;
-}
-.time {
-  position: absolute; right: 8px; bottom: 8px; padding: 1px 8px; border-radius: 6px;
-  background: rgba(31, 30, 29, .6); color: #fff; font-size: 13px; font-variant-numeric: tabular-nums;
-}
 .cards li:active .cover { opacity: .85; }
 .title {
-  margin-top: 8px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow-wrap: anywhere;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
 }
+.cards .title { margin-top: 8px; }
 </style>

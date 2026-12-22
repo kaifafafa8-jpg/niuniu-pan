@@ -30,18 +30,26 @@ export function stored<T extends string>(key: string, values: readonly T[]): Ref
 // ("第2集" before "第10集"). The zh collator alone puts Chinese before Latin, hence the rank.
 const collator = new Intl.Collator('zh-CN', { numeric: true })
 const rank = (s: string) => (/^\d/.test(s) ? 0 : /^[a-z]/i.test(s) ? 1 : 2)
-export const byName = (a: string, b: string) => rank(a) - rank(b) || collator.compare(a, b)
+const byName = (a: string, b: string) => rank(a) - rank(b) || collator.compare(a, b)
 
-export function duration(sec: number | null): string {
-  if (sec === null) return ''
+// Both lists sort in the browser. "recent" and "default" are the server's own order: newest save first,
+// and the order the KOL arranged. name_desc is name turned around as a whole.
+export function sorted<T>(list: T[], order: string, name: (item: T) => string): T[] {
+  if (order === 'oldest') return [...list].reverse()
+  if (order === 'name') return [...list].sort((a, b) => byName(name(a), name(b)))
+  if (order === 'name_desc') return [...list].sort((a, b) => byName(name(b), name(a)))
+  return list
+}
+
+export function duration(sec: number): string {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60
   const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0')
   return h ? `${h}:${mm}:${ss}` : `${m}:${ss}`
 }
 
-// back leaves a sub-page. A sub-page opened as the first entry (a link pasted into a new tab) has
-// nothing behind it, so it is replaced by its parent instead.
+// back leaves a sub-page for the page it belongs to. When that page is not the one before it in the
+// history (a link pasted into the address bar), it takes the sub-page's place instead.
 export function back(router: Router, parent: string) {
-  if (history.state?.back) router.back()
+  if (history.state?.back === parent) router.back()
   else router.replace(parent)
 }

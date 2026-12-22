@@ -19,7 +19,7 @@ const router = createRouter({
           name: 'folder',
           component: Folder,
           props: true,
-          children: [{ path: 'videos/:vid', name: 'player', component: Player, props: true }],
+          children: [{ path: 'videos/:vid', name: 'player', component: Player }],
         },
       ],
     },

@@ -12,21 +12,23 @@ if (!out) throw new Error('usage: node preview/build.mjs <output.html>')
 const root = new URL('..', import.meta.url).pathname
 const tmp = mkdtempSync(join(tmpdir(), 'shell-preview-'))
 
-// A 30 s clip that shows its own second counter, so the 10 s preview cut and the resume after 重试
-// are visible. 2 s segments, like the real transcode.
+// A 12 min clip that shows its own clock and ticks once a second, so the jumps, the resume after 重试 and
+// the sound switch can all be checked. Long enough for one 10 min jump, 1 frame a second to stay small.
 const font = '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'
 const text = (t, size, y) => `drawtext=fontfile=${font}:text='${t}':fontcolor=0xfaf9f5:fontsize=${size}:x=(w-text_w)/2:y=${y}`
-const enc = ['-f', 'lavfi', '-i', 'color=c=0x3a3631:s=640x360:r=15:d=30',
-  '-vf', [text('演示视频', 34, 'h/2-60'), text('第 %{eif\\:t\\:d\\:2} 秒', 64, 'h/2-8')].join(','),
-  '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-preset', 'veryslow', '-crf', '32',
-  '-g', '30', '-keyint_min', '30', '-sc_threshold', '0']
+const clock = '%{eif\\:trunc(t/60)\\:d\\:2} 分 %{eif\\:mod(t\\,60)\\:d\\:2} 秒'
+const enc = ['-f', 'lavfi', '-i', 'color=c=0x3a3631:s=480x270:r=1:d=720',
+  '-f', 'lavfi', '-i', "aevalsrc='0.15*sin(2*PI*660*t)*lt(mod(t,1),0.06)':s=16000:d=720",
+  '-vf', [text('演示视频', 24, 'h/2-52'), text(clock, 40, 'h/2-14')].join(','),
+  '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-preset', 'veryslow', '-crf', '34',
+  '-g', '10', '-keyint_min', '10', '-sc_threshold', '0', '-bf', '0', '-c:a', 'aac', '-b:a', '12k']
 const ff = args => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { cwd: tmp })
-ff([...enc, '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_filename', 'seg%d.ts', 'index.m3u8'])
 ff([...enc, '-movflags', '+faststart', 'full.mp4'])
-ff(['-i', 'full.mp4', '-t', '10', '-c', 'copy', '-movflags', '+faststart', 'preview.mp4'])
+// Cut from the finished file: at 1 frame a second a direct HLS encode puts sound and picture 40 s apart.
+ff(['-i', 'full.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '10', '-hls_playlist_type', 'vod', '-hls_segment_filename', 'seg%d.ts', 'index.m3u8'])
 const b64 = f => readFileSync(join(tmp, f)).toString('base64')
 const segs = readdirSync(tmp).filter(f => /^seg\d+\.ts$/.test(f)).sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)))
-const media = { segments: segs.map(b64), full: b64('full.mp4'), preview: b64('preview.mp4') }
+const media = { segments: segs.map(b64), full: b64('full.mp4') }
 
 // One chunk: the file has to work without loading anything else, hls.js included.
 const dist = join(tmp, 'dist')
