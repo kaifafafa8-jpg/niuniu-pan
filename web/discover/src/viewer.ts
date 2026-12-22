@@ -43,8 +43,8 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
   })
   // While it is opening PhotoSwipe does not listen to close(), and the back key may have come by then.
   p.on('openingAnimationEnd', () => isOpen() || p.close())
-  p.init()
-  open()
+  // The page of the history first: with the phone's animations off, opening ends inside init().
+  open().then(() => p.init())
 }
 
 watch(() => router.currentRoute.value.query.view, () => {

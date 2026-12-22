@@ -73,7 +73,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
   border-radius: 10px; background: #e9e5da; object-fit: cover; object-position: top; cursor: pointer;
 }
 /* A single wide one is made lower until it fits: there is nothing next to it to scroll to. */
-.strip.one img { height: auto; aspect-ratio: var(--ratio); max-width: 100%; }
+.strip.one img { height: auto; max-height: var(--height); aspect-ratio: var(--ratio); max-width: 100%; }
 
 .film { grid-column: 2; margin-top: 10px; width: calc(clamp(240px, min(100vw, 70vh), 440px) * var(--ratio)); max-width: calc(100% - var(--side)); aspect-ratio: var(--ratio); }
 .get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { followSent, loadFollowed, request, type Page, type Post } from './api'
+import { followsSent, loadFollowed, request, type Page, type Post } from './api'
 import PostCard from './PostCard.vue'
 import { notify } from './ui'
 
@@ -24,7 +24,8 @@ async function load(cursor = '') {
     emit('fresh')
   }
   try {
-    await followSent
+    // Or an author followed a moment ago would be missing.
+    if (props.path.includes('following')) await followsSent()
     const page = await request<Page<Post>>('GET', `${props.path}${cursor && `${props.path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}`}`)
     if (n !== seq) return
     posts.value = cursor ? [...posts.value!, ...page.items] : page.items

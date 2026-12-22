@@ -47,14 +47,18 @@ function mark(id: string, on: boolean) {
   followed.value = next
 }
 
-// The button answers at once and goes back if the server refuses. The requests go one after the other, and
-// a list waits for them (PostList): so the server ends up with, and answers from, what the buttons say.
-export let followSent: Promise<unknown> = Promise.resolve()
+// The button answers at once and goes back if the server refuses. One request at a time for a KOL: two
+// could arrive in the wrong order, and a double tap would follow and unfollow.
+const waiting = new Map<string, Promise<unknown>>()
+export const followsSent = () => Promise.all(waiting.values())
 export function follow(id: string, on: boolean) {
+  if (waiting.has(id)) return
   mark(id, on)
   followChanges.value++
-  followSent = followSent.then(() => request(on ? 'PUT' : 'DELETE', `/kols/${id}/follow`)).catch(() => {
-    mark(id, !on)
-    notify(on ? '关注失败，请重试' : '取消关注失败，请重试')
-  })
+  waiting.set(id, request(on ? 'PUT' : 'DELETE', `/kols/${id}/follow`)
+    .catch(() => {
+      mark(id, !on)
+      notify(on ? '关注失败，请重试' : '取消关注失败，请重试')
+    })
+    .finally(() => waiting.delete(id)))
 }

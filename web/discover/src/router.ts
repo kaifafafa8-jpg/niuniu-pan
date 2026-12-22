@@ -13,8 +13,7 @@ export const router = createRouter({
 })
 
 // The second half of a double tap must not hit what the first one uncovered: under 返回 lies 推荐, which
-// would take the feed back to its top.
-router.afterEach(() => {
-  document.body.style.pointerEvents = 'none'
-  setTimeout(() => (document.body.style.pointerEvents = ''), 300)
-})
+// would take the feed back to its top. Only clicks: a swipe may start at once.
+let changed = -300
+router.isReady().then(() => router.afterEach(() => (changed = performance.now())))
+addEventListener('click', e => performance.now() - changed < 300 && e.stopPropagation(), true)
