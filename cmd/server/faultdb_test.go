@@ -17,8 +17,8 @@ import (
 // that committed and then lost its connection before the answer arrived.
 type sqlFault func(query string, args []driver.NamedValue) (run bool, err error)
 
-// faultDB is a pool on the test database whose statements all pass through the fault set with
-// setFault (none: they just run). Every statement goes through Prepare, as the MySQL driver does for any
+// faultDB is a pool on the test database whose statements, and commits as "COMMIT", all pass through the
+// fault set with setFault (none: they just run). Every statement goes through Prepare, as the MySQL driver does for any
 // statement with arguments.
 type faultDB struct {
 	*sql.DB
@@ -90,6 +90,31 @@ func (c faultConn) Prepare(query string) (driver.Stmt, error) {
 	return faultStmt{s, query, c.f}, nil
 }
 
+func (c faultConn) Begin() (driver.Tx, error) {
+	tx, err := c.Conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return faultTx{tx, c.f}, nil
+}
+
+type faultTx struct {
+	driver.Tx
+	f *faultDB
+}
+
+func (t faultTx) Commit() error {
+	run, ferr := t.f.check("COMMIT", nil)
+	if !run {
+		t.Tx.Rollback()
+		return ferr
+	}
+	if err := t.Tx.Commit(); err != nil {
+		return err
+	}
+	return ferr
+}
+
 type faultStmt struct {
 	driver.Stmt
 	query string
@@ -148,6 +173,9 @@ func faults(fs ...sqlFault) sqlFault {
 		return true, nil
 	}
 }
+
+// commit matches the end of a transaction.
+func commit(query string, _ []driver.NamedValue) bool { return query == "COMMIT" }
 
 // statusUpdate matches the transcoder's conditional update of a row of table to status to.
 func statusUpdate(table string, to int) func(string, []driver.NamedValue) bool {

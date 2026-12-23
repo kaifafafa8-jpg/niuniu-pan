@@ -20,6 +20,7 @@ import (
 	tusd "github.com/tus/tusd/v2/pkg/handler"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/posts"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
@@ -359,7 +360,8 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	return nil
 }
 
-// encodePost runs ffmpeg on a video post, stores the faststart mp4 and publishes the post (2 -> 5).
+// encodePost runs ffmpeg on a video post, stores the faststart mp4 and publishes the post (2 -> 5), or puts
+// it in the place of the post it is an edit of.
 func (w *Worker) encodePost(ctx context.Context, j job) error {
 	dir := w.workDir(j)
 	w.box.removeTree(dir) // leftovers of a crashed start
@@ -391,7 +393,16 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(w.postPrefix(j.id)), root, "video.mp4", "video/mp4"); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, j.table(), j.id, postProcessing, postPublished, `, published_at = ?`, w.Now().UTC().Truncate(time.Second))
+	p, err := w.st.post(ctx, j.id)
+	if err != nil {
+		return err
+	}
+	var ok bool
+	if p.edit {
+		ok, err = w.replacePost(ctx, j.id, postProcessing)
+	} else {
+		ok, err = w.st.transition(ctx, j.table(), j.id, postProcessing, postPublished, `, published_at = ?`, w.Now().UTC().Truncate(time.Second))
+	}
 	if err != nil {
 		return err
 	}
@@ -400,6 +411,17 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 		w.removeUnlessLive(ctx, j)
 	}
 	return nil
+}
+
+// replacePost publishes an edit row whose files are all stored in place of its post and deletes that post's
+// files. It reports false when the row was not in status from any more, or its post is gone.
+func (w *Worker) replacePost(ctx context.Context, editID uint64, from int) (bool, error) {
+	old, err := posts.Replace(ctx, w.st.db, editID, from, w.Now().UTC().Truncate(time.Second))
+	if err != nil || old == 0 {
+		return false, err
+	}
+	w.removeObjects(job{post: true, id: old})
+	return true, nil
 }
 
 func (w *Worker) postPrefix(postID uint64) string {

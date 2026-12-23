@@ -486,11 +486,16 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	e.kolPost(k, f, "second", 0, 0)
 }
 
+// The back office lists every status, the last published first; a post never published counts from its
+// creation. Editing moves a post to the top, pinning does not.
 func TestRule_KolPostList(t *testing.T) {
 	e := newEnv(t)
 	k, other := e.newKol(), e.newKol()
 	var want []string
-	for i := range 5 {
+	for i := range 6 {
+		if i%2 == 0 {
+			e.now = e.now.Add(time.Second) // two posts in each second: the id decides between them
+		}
 		mt, n := 0, 0
 		if i%2 == 1 {
 			mt, n = 1, 1 // still uploading: the back office lists every status
@@ -499,6 +504,11 @@ func TestRule_KolPostList(t *testing.T) {
 		want = append([]string{p["id"].(string)}, want...)
 	}
 	e.kolPost(other, e.kolFolder(other, "o"), "t", 0, 0)
+	e.now = e.now.Add(time.Second)
+	first := want[5]
+	e.edit(k, first, "new text", 0, 0)
+	want = append([]string{first}, want[:5]...)
+	e.pin(k, want[3], true)
 	var got []string
 	cursor := ""
 	for {

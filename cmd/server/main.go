@@ -38,7 +38,7 @@ type config struct {
 	signMaster      []byte
 	contentKey      []byte // opens videos.enc_key
 	// videos is the private COS bucket, public the public one; the API only deletes from them (segments
-	// of deleted videos, media of deleted posts).
+	// of deleted videos, media of deleted posts) and, in the public one, copies the images an edit keeps.
 	videos, public media.Bucket
 }
 
@@ -164,6 +164,8 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("GET "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.ListPosts))
 	mux.Handle("POST "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.CreatePost))
 	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/hidden", kolAuthed(kols.SetPostHidden))
+	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/pinned", kolAuthed(kols.SetPostPinned))
+	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.EditPost))
 	mux.Handle("DELETE "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.DeletePost))
 	// The discover domain is same-origin with its iframe page: no Origin check and no CORS (contract).
 	discoverHost := cfg.discoverHost

@@ -46,6 +46,7 @@ type Post struct {
 	VideoURL    *string     `json:"video_url"`
 	Folder      FolderBrief `json:"folder"`
 	PublishedAt *time.Time  `json:"published_at"`
+	Pinned      bool        `json:"pinned"`
 }
 
 // JSON renders the row. Media URLs are derived from ids (the database stores no paths).
@@ -60,23 +61,35 @@ func (p PostRow) JSON(staticHost string, postDirKey []byte) Post {
 		VideoURL:    video,
 		Folder:      FolderBrief{ID: strconv.FormatUint(p.FolderID, 10), Name: p.FolderName},
 		PublishedAt: p.PublishedAt,
+		Pinned:      p.PinnedAt > 0,
 	}
 }
 
-// Feed is GET /feed[?kol_id=]: published posts only, by (published_at, id) descending.
+// Feed is GET /feed[?kol_id=]: published posts only, by (published_at, id) descending; with kol_id by
+// (pinned_at, published_at, id) descending, and the cursor then holds these three.
 func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
-	p, err := httpx.ParsePage(r, 2)
+	oneKol := r.URL.Query().Has("kol_id")
+	fields := 2
+	if oneKol {
+		fields = 3
+	}
+	p, err := httpx.ParsePage(r, fields)
 	var after *feedCursor
 	if err == nil && p.Cursor != nil {
-		sec, err1 := strconv.ParseInt(p.Cursor[0], 10, 64)
-		id, err2 := strconv.ParseUint(p.Cursor[1], 10, 64)
-		if err1 != nil || err2 != nil || sec < 0 || sec > httpx.MaxDatetimeUnix {
-			err = httpx.InvalidArgument("cursor")
+		after = &feedCursor{}
+		c := p.Cursor
+		if oneKol {
+			if after.PinnedAt, err = strconv.ParseUint(c[0], 10, 64); err != nil {
+				err = httpx.InvalidArgument("cursor")
+			}
+			c = c[1:]
 		}
-		after = &feedCursor{PublishedAt: time.Unix(sec, 0).UTC(), ID: id}
+		if err == nil {
+			after.PublishedAt, after.ID, err = httpx.ParseTimeCursor(c[0], c[1])
+		}
 	}
 	var kolID uint64
-	if err == nil && r.URL.Query().Has("kol_id") {
+	if err == nil && oneKol {
 		if kolID, err = strconv.ParseUint(r.URL.Query().Get("kol_id"), 10, 64); err != nil || kolID == 0 {
 			err = httpx.InvalidArgument("kol_id")
 		}
@@ -93,7 +106,11 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 	if len(rows) > p.Limit {
 		rows = rows[:p.Limit]
 		last := rows[len(rows)-1]
-		c := httpx.Cursor(strconv.FormatInt(last.PublishedAt.Unix(), 10), strconv.FormatUint(last.ID, 10))
+		key := httpx.TimeCursor(*last.PublishedAt, last.ID)
+		if oneKol {
+			key = append([]string{strconv.FormatUint(last.PinnedAt, 10)}, key...)
+		}
+		c := httpx.Cursor(key...)
 		out.NextCursor = &c
 	}
 	for _, row := range rows {

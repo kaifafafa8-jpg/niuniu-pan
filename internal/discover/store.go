@@ -28,43 +28,55 @@ type PostRow struct {
 	MediaType, MediaCount int
 	Status                int
 	PublishedAt           *time.Time
+	PinnedAt              uint64 // Unix microseconds, 0 when not pinned
 }
 
-// PostColumns and PostFrom select a PostRow from posts p joined to its KOL k and folder f.
+// PostColumns and PostFrom select a PostRow from posts p joined to its KOL k and folder f. The join leaves
+// out the edit rows (posts.edit_of): they have no folder.
 const (
-	PostColumns = `p.id, p.kol_id, k.name, k.avatar_key, p.folder_id, f.name, p.text, p.media_type, p.media_count, p.status, p.published_at`
+	PostColumns = `p.id, p.kol_id, k.name, k.avatar_key, p.folder_id, f.name, p.text, p.media_type, p.media_count, p.status, p.published_at, p.pinned_at`
 	PostFrom    = ` FROM posts p JOIN kols k ON k.id = p.kol_id JOIN folders f ON f.id = p.folder_id `
 )
 
-func ScanPost(sc interface{ Scan(...any) error }) (PostRow, error) {
+// ScanPost reads PostColumns; extra are the destinations of columns selected after them.
+func ScanPost(sc interface{ Scan(...any) error }, extra ...any) (PostRow, error) {
 	var p PostRow
-	err := sc.Scan(&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderID, &p.FolderName, &p.Text,
-		&p.MediaType, &p.MediaCount, &p.Status, &p.PublishedAt)
+	err := sc.Scan(append([]any{&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderID, &p.FolderName, &p.Text,
+		&p.MediaType, &p.MediaCount, &p.Status, &p.PublishedAt, &p.PinnedAt}, extra...)...)
 	return p, err
 }
 
 type Store struct{ DB *sql.DB }
 
-// feedCursor is the sort key (published_at, id) of the last post of the previous page.
+// feedCursor is the sort key of the last post of the previous page; PinnedAt counts only in one KOL's feed.
 type feedCursor struct {
+	PinnedAt    uint64
 	PublishedAt time.Time
 	ID          uint64
 }
 
-// Feed lists published posts, newest first, optionally of one KOL. The OR form of the cursor condition
-// (not a row comparison) lets MySQL range-scan idx_feed / idx_kol_feed.
+// Feed lists published posts, newest first. One KOL's feed starts with that KOL's pinned posts, the last
+// pinned on top; pinned or not, they are in one order, which is idx_kol_feed read backwards. The OR form
+// of the cursor condition (not a row comparison) lets MySQL range-scan idx_feed / idx_kol_feed.
 func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit int) ([]PostRow, error) {
 	q := `SELECT ` + PostColumns + PostFrom + `WHERE p.status = ?`
 	args := []any{StatusPublished}
+	order := `p.published_at DESC, p.id DESC`
 	if kolID != 0 {
 		q += ` AND p.kol_id = ?`
 		args = append(args, kolID)
+		order = `p.pinned_at DESC, ` + order
 	}
 	if after != nil {
-		q += ` AND (p.published_at < ? OR (p.published_at = ? AND p.id < ?))`
+		older := `(p.published_at < ? OR (p.published_at = ? AND p.id < ?))`
+		if kolID != 0 {
+			older = `(p.pinned_at < ? OR (p.pinned_at = ? AND ` + older + `))`
+			args = append(args, after.PinnedAt, after.PinnedAt)
+		}
+		q += ` AND ` + older
 		args = append(args, after.PublishedAt, after.PublishedAt, after.ID)
 	}
-	q += ` ORDER BY p.published_at DESC, p.id DESC LIMIT ?`
+	q += ` ORDER BY ` + order + ` LIMIT ?`
 	rows, err := s.DB.QueryContext(ctx, q, append(args, limit)...)
 	if err != nil {
 		return nil, err
