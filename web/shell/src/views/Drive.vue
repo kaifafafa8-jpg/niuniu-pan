@@ -48,7 +48,9 @@ const shown = computed(() => {
 function open(f: SavedFolder) {
   f.has_update = false
   router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name, seen: f.seen_at } })
-  f.seen_at = '' // opened again before the list has loaded anew, it has nothing new
+  // Until the list has loaded anew, which it does on the way back. An answer from before would bring both back.
+  f.seen_at = ''
+  load.drop()
 }
 
 // The row jumps to another place, often out of sight, so a line says what happened.

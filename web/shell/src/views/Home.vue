@@ -15,8 +15,9 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
 </script>
 
 <template>
-  <!-- The three tabs stay mounted; a hidden one keeps its state and scroll position. -->
-  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover' }" />
+  <!-- The three tabs stay mounted; a hidden one keeps its state and scroll position. After a reload a folder can
+       lie over 发现. -->
+  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover' || $route.params.fid }" />
   <Drive class="layer pane" :class="{ off: tab !== 'drive' }" />
   <section class="layer pane" :class="{ off: tab !== 'me' }">
     <header class="head"><h1>我的</h1></header>

@@ -115,10 +115,10 @@ async function fetchAll<T>(path: string): Promise<T[]> {
 }
 
 // loader reloads a list while the old one stays on screen. Loads can overlap (each visit starts one), so
-// only the newest is applied.
+// only the newest is applied. drop makes it none: what is on its way is out of date.
 export function loader<T>(path: string, items: Ref<T[] | null>, error: Ref<string>, onNotFound?: () => void) {
   let seq = 0
-  return async () => {
+  const load = async () => {
     const n = ++seq
     try {
       const all = await fetchAll<T>(path)
@@ -131,4 +131,6 @@ export function loader<T>(path: string, items: Ref<T[] | null>, error: Ref<strin
       else error.value = errorText(e, '加载失败')
     }
   }
+  load.drop = () => { seq++ }
+  return load
 }
