@@ -1,17 +1,18 @@
-# 牛牛网盘 数据模型与接口契约 v1.8
+# 牛牛网盘 数据模型与接口契约 v1.9
 
 Dec 24, 2026 · @Niubility
 
 ## 状态与待确认项
 
-**契约 v1.8（在 v1 重写版基础上的八次修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
+**契约 v1.9（在 v1 重写版基础上的九次修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
 
-契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.9、v1.10。
+契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.10、v1.11。
 
 ### 版本记录
 
 | 版本 | 改动 | 原因 |
 | --- | --- | --- |
+| v1.9 | 【发现】页接入，【网盘】加置顶和更新提示：<br>1. 重复保存照常处理：文件夹移到“最近保存”的第一位，不提示“已保存”。`POST /saves` 改为返回 204，去掉 `already_saved`；`user_saves.created_at` 改名 `saved_at`；验收标准第 7、24 条改写<br>2. 新接口 `GET /folders/{id}`：保存之前看文件夹里有什么。【获得资源】不再直接保存，而是打开外壳的浮窗，用户在浮窗里点【立即保存】才保存<br>3. 关注：`GET /feed?following=1` 和新接口 `GET /follows`；`discover_token` 因此多了“读自己的关注”<br>4. `Post` 加 `media_sizes` 和 `video_poster_url`；`posts` 加 `media_sizes`；视频帖多存一张封面图。图片帖“传齐”改为数 `media_sizes`，不再列举 COS<br>5. 置顶文件夹：`PUT` / `DELETE /saves/{id}/pin`；`user_saves` 加 `pinned`<br>6. 更新提示：`SavedFolder` 加 `has_update`、`seen_at`，`Video` 加 `ready_at`；`user_saves` 加 `seen_at`，`videos` 加 `ready_at`<br>7. postMessage 加三条：`cover`、`resume`、`home`<br>8. 新目录 `web/discover`，新增“发现网页”一节<br>9. “已知让步”改 1 条、加 3 条；验收标准加 10 条（48–57），规则测试加 6 条、改 1 条 | 1. 你的决定（12-22）。没有提示之后，`already_saved` 再没有人用，不留。列名改掉，是因为它不再是“创建时间”<br>2. 你的要求：浮窗要显示“xxx 给你分享了 n 个视频”和视频列表。浮窗放在外壳里：发现页所在的域名碰不到登录凭证，被攻破也不能替用户保存<br>3. 你的要求：【关注】只看已关注的 KOL，顶部横排显示已关注的 KOL。不按每条帖子返回“是否已关注”：同一个 KOL 的按钮在很多条帖子上，要一起变<br>4. 图片要“高度固定、保持原始比例”，在图片下载之前就得知道比例，否则列表会一边加载一边跳。视频在轮到它播放之前不下载，要有一张图占位。尺寸只有转码机知道，和“这一张处理完了”在同一个事务里写进数据库，所以它同时就是传齐的依据：再去数 COS，就有了两个可能不一致的事实，而且线上帖子的行锁要等一次网络请求<br>5. 你的要求（12-23）<br>6. 你的要求（12-23、12-24）：文件夹有新视频时提示“有更新”，点进去后消失；新视频的标题前也有红点。两个时间都由服务器记<br>7. 发现页在 iframe 里，盖不住也看不到外壳：打开大图时要请外壳收起底部的 tab；外壳的浮窗关掉后要告诉它视频可以接着播，或者用户已经去了网盘<br>8. 发现页和它的约定要有唯一出处<br>9. 见各条 |
 | v1.8 | 1. 帖子编辑：新接口 `PUT /kol/posts/{id}`，可改正文和媒体，文件夹不能改；“已发布”“已隐藏”的帖子可以编辑，重新发布后一律是“已发布”，`published_at` 变为重新发布的时间<br>2. 媒体不变的编辑原地更新；媒体有变的编辑新建一条帖子记录（编辑行），传齐、处理完后在一个事务里替换旧帖子，帖子 id 随之改变。`posts` 加 `edit_of`，`folder_id` 允许为 NULL；`KolPost` 加 `edit_status`<br>3. 置顶：一个 KOL 可以置顶多条帖子，不限条数。`posts` 加 `pinned_at`，KOL 主页用的索引改为 `(kol_id, status, pinned_at, published_at, id)`；新接口 `PUT /kol/posts/{id}/pinned`；`Post` 加 `pinned`；`GET /feed?kol_id=` 先排置顶帖（后置顶的在上），再排其余帖子，游标多一项 `pinned_at`<br>4. 转码机的数据库账号加 posts 表的 DELETE；并发规则加第 4 条（加锁顺序）；README 的授权语句同步修改，上线这一版之前先执行；API 服务在编辑时复制保留的图片（`media.Bucket` 加 `Copy`）<br>5. 删除帖子改为一个事务：同时删它的编辑行<br>6. `GET /kol/posts` 改为按发布时间排序<br>7. “已知让步”加 5 条；验收标准加 6 条（42–47），规则测试加 10 条 | 1. 你的决定：KOL 主要在文件夹有新内容时编辑帖子，想让它重新出现在最前面<br>2. 公开文件的地址由帖子 id 推导，并且有 CDN 缓存：同名覆盖会让读者长时间看到旧图。新记录有新目录，不覆盖任何文件；新版本上传和处理期间旧帖子原样可见、可保存。编辑行走的就是新帖子的上传、处理、过期、清理流程，转码机只多一步“替换”<br>3. 你的决定（12-24）：可以置顶多条。置顶记在帖子自己这一行上：排序用的三项都在一个索引里，置顶帖和普通帖是同一个顺序，一条查询、一个游标翻到底，不需要“第一页多一条”这类特例；删除帖子时置顶随这一行消失，不用再改别的表；替换时把旧行的 `pinned_at` 抄到新行，帖子换了 id 仍在原位<br>4. 替换必须和“新版本发布”在同一个事务里删掉旧记录，而最后一个文件是转码机存的。转码机本来就能改任何帖子的状态、删任何公开文件，DELETE 不增加它能造成的破坏。保留的图片要出现在新目录里，只能复制<br>5. 编辑行依附于帖子，不能留下无主的记录<br>6. 原来按 id 排。换了媒体的帖子会换 id 而排到最前，只改正文的不换 id 而留在原位：同一个“重新发布”，两种结果。改为按发布时间排，两种编辑都排到最前<br>7. 见各条 |
 | v1.7 | 只有文字，后端不变：<br>1. 外壳网页（代码在 `web/shell/`）写进入口表和目录结构；新增“外壳网页”一节：本地存储、启动、列表、播放、安全、兼容下限<br>2. 验收标准映射加 12 条（28–37、40、41），第 2 条写明测试在哪里<br>3. 网页的行为用 Playwright 端到端测试，测试名 `AC编号_行为` 或 `Rule_名称`<br>4. 【文件】tab 改名【网盘】 | 1. 外壳开始写代码，它和服务器之间的约定要有唯一出处<br>2. 你在 12-22 验收 demo 后签字<br>3. 这些标准是纯前端行为，后端测试覆盖不到。之后发现、我的、会员都要改外壳，没有测试就没人知道网盘被改坏。代价是多一个开发依赖和一条 CI 任务<br>4. 你的决定（12-21） |
 | v1.6 | 1. 取消试看：非会员调 `/play` 返回新错误码 `403 MEMBER_REQUIRED`，服务器不再给非会员签发任何播放链接。会员判定排在“视频存在并可播放”“用户已保存”之后<br>2. 去掉 `mode`：`/play` 的响应只剩 `{url, expires_at}`；m3u8 地址和 `m3u8` 签名不再带 `mode`；m3u8 一律列出全部分片<br>3. “已知让步”删掉两条：非会员也能拿到视频密钥；不足 10 秒的视频非会员能看到全片<br>4. 验收标准映射第 13、14、18 条的实现位置随之改写；网盘页的契约顺延为 v1.7 | 1. 你的决定（12-22）：非会员点击视频，直接弹窗引导购买会员，不给试看。单独设一个错误码，是因为前端只按 `code` 判断，要分清“弹购买窗”和“视频已被作者删除”。排在后面，是为了让非会员点一个已被删除的视频时看到的是“已被作者删除”，而不是被引导去为一个不存在的视频买会员；也让非会员探测不到自己没保存的视频是否存在<br>2. 只剩一种播放，`mode` 只有一个取值，不留（“简洁”第 1 条）。`m3u8` 和 `key` 两种签名的字段从此相同，但子密钥不同，仍然不能互换<br>3. 这两条说的情况不再存在：非会员拿不到 m3u8，也就拿不到密钥地址<br>4. 同上；v1.6 这个版本号被这次变更用掉了 |
@@ -38,7 +39,7 @@ Dec 24, 2026 · @Niubility
 
 | # | 决策 | 状态 |
 | --- | --- | --- |
-| A | 发现页 iframe 只拿“只能关注/取关”的 `discover_token`，不拿恢复码或登录凭证 | 已定 |
+| A | 发现页 iframe 只拿 `discover_token`，它只能关注、取关和读自己的关注；不拿恢复码或登录凭证 | 已定 |
 | B | 封禁立即生效：所有接口包括 m3u8 和密钥接口都检查封禁 | 已定 |
 | C | 恢复码与登录凭证分离，一次只允许一台设备在线 | 已定 |
 | D | `/me` 返回 `id`，页面在 T7 上线前不显示 | 已定 |
@@ -58,6 +59,7 @@ Dec 24, 2026 · @Niubility
 | KOL 后台 | kol.域名2（阿里云，和域名2 同一台服务器） | `/api/v1/kol/` | KOL 后台网页 | KOL 凭证 |
 | KOL 后台网页 | kol.域名2 | `/`（Nginx 静态文件） | 浏览器 | 无 |
 | 发现 | 域名1（阿里云） | `/api/v1/` | iframe 里的发现页 | 公开，或 `discover_token` |
+| 发现网页 | 域名1 | `/`（Nginx 静态文件） | 外壳里的 iframe | 无 |
 | 上传 | upload.域名2（转码机） | `/files/`（tus 协议） | KOL 后台网页 | 上传凭证 |
 | 付费视频分片 | 域名3（腾讯 CDN，私有桶） | `videos/` | 播放器 | CDN A 型签名 |
 | 公开媒体 | static.域名1（腾讯 CDN，公开桶） | `posts/`、`kols/`、`covers/` | 发现页、外壳、KOL 后台 | 无 |
@@ -85,7 +87,7 @@ Dec 24, 2026 · @Niubility
 | --- | --- | --- | --- |
 | 恢复码 | 10 字节随机数，编成 16 位 Crockford Base32，展示时每 4 位一组，例如 `7K3Q-M9XD-2HTW-B4NP` | `users.recovery_hash = SHA-256(规范化后的恢复码)` | 只用于 `POST /sessions` 登录。永久不变，只有管理员能重置 |
 | 登录凭证 | 32 字节随机数，base64url 编码 | `users.session_hash = SHA-256(凭证)` | 网盘接口的 `Authorization: Bearer`。每次登录都会覆盖，所以同一时刻只有一台设备在线 |
-| discover\_token | `uid.签名`，签名用途为 `discover`，见“签名” | 不存 | 只用于发现域名上的关注和取关，放在 `Authorization: Bearer` 里 |
+| discover\_token | `uid.签名`，签名用途为 `discover`，见“签名” | 不存 | 只用于发现域名上的关注、取关和读自己的关注（`GET /follows`、`GET /feed?following=1`），放在 `Authorization: Bearer` 里 |
 | KOL 凭证 | 32 字节随机数，base64url 编码 | `kols.token_hash` | KOL 后台。重新登录或重置密码后失效，没有过期时间 |
 
 - 恢复码的规范化：转成大写，去掉空格和 `-`，把 I、L 当成 1，把 O 当成 0。
@@ -145,12 +147,14 @@ Dec 24, 2026 · @Niubility
 
 ### 分页
 
-所有列表接口用同一种游标分页：`?cursor=<上一页的 next_cursor>&limit=20`。`limit` 不传时为 20，超过 100 按 100 处理，小于 1 或者不是数字时返回 `INVALID_ARGUMENT`。响应为 `{"items": [...], "next_cursor": "..." | null}`。游标是不透明字符串，前端不能解析。不用页码，是因为新帖子不断插到最前面，翻页时会重复或漏掉。
+除 `GET /follows` 外，所有列表接口用同一种游标分页：`?cursor=<上一页的 next_cursor>&limit=20`。`limit` 不传时为 20，超过 100 按 100 处理，小于 1 或者不是数字时返回 `INVALID_ARGUMENT`。响应为 `{"items": [...], "next_cursor": "..." | null}`。游标是不透明字符串，前端不能解析。不用页码，是因为新帖子不断插到最前面，翻页时会重复或漏掉。
+
+`GET /follows` 一次返回全部：每条帖子上的关注按钮都要知道答案，前端必须拿到完整的名单；KOL 由管理员手工创建，一个人能关注的人数以全站 KOL 数为上限。
 
 | 列表 | 排序 | 游标内容 |
 | --- | --- | --- |
-| `GET /feed` | 不带 `kol_id`：published\_at 倒序，id 倒序。带 `kol_id`：pinned\_at 倒序，published\_at 倒序，id 倒序，所以置顶帖排在最前，见 M5 | 不带 `kol_id`：(published\_at, id)；带 `kol_id`：(pinned\_at, published\_at, id) |
-| `GET /saves` | 保存时间倒序 | (created\_at, folder\_id) |
+| `GET /feed` | 不带 `kol_id`（包括 `following=1`）：published\_at 倒序，id 倒序。带 `kol_id`：pinned\_at 倒序，published\_at 倒序，id 倒序，所以置顶帖排在最前，见 M5 | 不带 `kol_id`：(published\_at, id)；带 `kol_id`：(pinned\_at, published\_at, id) |
+| `GET /saves` | 最近一次保存的时间倒序，folder\_id 倒序。置顶不影响这里的顺序 | (saved\_at, folder\_id) |
 | `GET /saves/{id}/videos`、`GET /kol/folders/{id}/videos` | position 升序，id 升序 | (position, id) |
 | `GET /kol/folders` | id 倒序 | id |
 | `GET /kol/posts` | COALESCE(published\_at, created\_at) 倒序，id 倒序：没有发布过的帖子按创建时间排。置顶不影响这里的顺序 | (排序用的时间, id) |
@@ -179,6 +183,7 @@ Dec 24, 2026 · @Niubility
 | 付费视频分片 | 私有桶 `videos/{id}/{n}.ts`（AES-128 密文） | 域名3，逐个分片签名 |
 | 帖子图片 | 公开桶 `posts/{id}-{post-dir}/img/{n}.webp` | static.域名1 |
 | 帖子视频 | 公开桶 `posts/{id}-{post-dir}/video.mp4`（faststart） | static.域名1 |
+| 帖子视频的封面图 | 公开桶 `posts/{id}-{post-dir}/poster.webp` | static.域名1 |
 | KOL 头像 | 公开桶 `kols/{id}/{avatar_key}.webp` | static.域名1 |
 | 视频封面 | 公开桶 `covers/{video_id}/{cover_key}.webp` | static.域名1 |
 
@@ -256,6 +261,7 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | playlist | MEDIUMTEXT | NULL | ffmpeg 输出的分片列表，发放 m3u8 时在它的基础上改写。列表查询一律不读这个字段 |
 | position | INT UNSIGNED | NOT NULL，默认 0 | 文件夹内的顺序，由 KOL 调整。新建视频取文件夹内最大值加 1，所以排在最后。v1.5 之前的视频都是 0，按 id 排，等于原来的顺序 |
 | cover\_key | VARCHAR(32) | NULL | 封面文件名，NULL 表示没有封面。每次换封面都换一个新名字，避免 CDN 缓存旧封面 |
+| ready\_at | DATETIME | NULL | 变为“可播放”的时间，和状态在同一条 UPDATE 里写入。用来判断“用户上次打开文件夹之后有没有新视频”。不能用 created\_at：那是开始上传的时间，转码完成可能在几小时之后。v1.9 之前就可播放的视频，取 created\_at |
 | created\_at | DATETIME | NOT NULL |  |
 
 用户端只能看到 `status = 3` 的视频。文件夹内的视频按 position 升序排列，position 相同的按 id 升序。
@@ -276,9 +282,10 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | published\_at | DATETIME | NULL | 最近一次进入“已发布”的时间：新建，或编辑后重新发布。隐藏再取消隐藏不改它 |
 | edit\_of | BIGINT UNSIGNED | 普通索引，NULL | 不是 NULL 时，这一行是帖子 `edit_of` 还没发布的新版本（编辑行）。一条帖子最多有一个：新建编辑行之前，先在同一个事务里锁住帖子、删掉旧的编辑行（并发规则 4）。不用 UNIQUE：删掉再插入同一个值时，唯一索引会加间隙锁，相邻的帖子同时在编辑和替换就会死锁 |
 | pinned\_at | BIGINT UNSIGNED | NOT NULL，默认 0 | 置顶的时刻，Unix 微秒；0 表示没有置顶。后置顶的数更大，排在更上面。不用 DATETIME：它只精确到秒，同一秒置顶的两条分不出先后，NULL 还会让游标的比较条件多一个分支。记在帖子自己这一行上：隐藏不动它，取消隐藏后仍是置顶；删除帖子时随行消失；替换时由旧行抄到新行 |
+| media\_sizes | JSON | NOT NULL，默认 `[]` | 每个媒体文件一项 `{"width", "height"}`（像素），下标就是 slot；还没处理完的是 `null`，纯文字是 `[]`。由转码机写入；编辑时保留的图片由 API 服务抄进新行。发出去就不再是 `null`：图片帖靠它判断传齐（见“图片帖什么时候算传齐”） |
 | created\_at | DATETIME | NOT NULL |  |
 
-索引：`(status, published_at, id)` 供发现页使用；`(kol_id, status, pinned_at, published_at, id)` 供 KOL 主页和 KOL 后台使用。KOL 主页的顺序（pinned\_at、published\_at、id 都倒序）就是这个索引倒过来读，不需要另外排序。
+索引：`(status, published_at, id)` 供发现页使用；`(kol_id, status, pinned_at, published_at, id)` 供 KOL 主页和 KOL 后台使用。KOL 主页的顺序（pinned\_at、published\_at、id 都倒序）就是这个索引倒过来读，不需要另外排序。【关注】也用第二个索引：先在索引里取出已关注的 KOL 的帖子排出一页的 id，再读这一页的内容。
 
 | 状态 | 发现页可见 | 可被保存 |
 | --- | --- | --- |
@@ -298,7 +305,11 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | --- | --- | --- |
 | user\_id | BIGINT UNSIGNED | PK(user\_id, folder\_id) |
 | folder\_id | BIGINT UNSIGNED | INDEX(folder\_id) |
-| created\_at | DATETIME | NOT NULL，INDEX(user\_id, created\_at, folder\_id) |
+| saved\_at | DATETIME | NOT NULL，INDEX(user\_id, saved\_at, folder\_id)。最近一次保存的时间，重复保存会更新它 |
+| pinned | BOOLEAN | NOT NULL，默认 FALSE。用户把这个文件夹置顶了；不限个数 |
+| seen\_at | DATETIME | NOT NULL。用户最近一次打开这个文件夹的时间；第一次保存时等于保存时间，重复保存不改它 |
+
+重复保存只改 `saved_at`：置顶和“有更新”都保持原样。删除之后再保存是一条新记录。
 
 ### 数据规则
 
@@ -340,20 +351,22 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 对象 | 状态流转 | 处理方式 |
 | --- | --- | --- |
 | 文件夹视频 | 1 →（上传完成）2 →（转码成功）3，或 →（失败）4 | 上传完成后进队列，由 ffmpeg 转成加密 HLS |
-| 视频帖 | 1 →（上传完成）2 →（转码成功）5，或 →（失败）3 | 上传完成后进队列，由 ffmpeg 转成 faststart 的 mp4（公开，不加密） |
+| 视频帖 | 1 →（上传完成）2 →（转码成功）5，或 →（失败）3 | 上传完成后进队列，由 ffmpeg 转成 faststart 的 mp4（公开，不加密），同时取第一帧存成封面图 |
 | 图片帖 | 1 → 5，或 1 → 3 | 每张图片上传完成后立即同步转成 webp。任何一张失败，帖子直接变为 3 |
 | 纯文字帖 | 创建时就是 5 | 无 |
-| 编辑行（图片） | 1 →（传齐）替换旧帖子，自己变为 5；或 1 → 3 | 和图片帖相同。保留的图片在发放凭证前已复制进目录，按已完成计数 |
+| 编辑行（图片） | 1 →（传齐）替换旧帖子，自己变为 5；或 1 → 3 | 和图片帖相同。保留的图片在发放凭证前已复制进目录，它们的尺寸在新建编辑行时就抄好，按已完成计数 |
 | 编辑行（视频） | 1 → 2 →（转码成功）替换旧帖子，自己变为 5；或 → 3 | 和视频帖相同 |
 | 编辑行（不需要上传：只删了图片，或改成纯文字） | 1 →（API 服务复制完保留的图片后）替换旧帖子，自己变为 5 | 不经过转码机 |
 | 头像 | 无状态 | 上传完成后同步转成 webp。成功就更新 `avatar_key`；失败就由 tus 返回 415 或 422，头像不变 |
 | 视频封面 | 无状态 | 上传完成后同步转成 webp，存成新文件名，再更新 `cover_key`，然后删除旧文件。失败就由 tus 返回 415 或 422，封面不变。更新时视频已被删除，就删掉刚存的文件，返回 `NOT_FOUND` |
 
-图片一律转正方向、去掉全部元数据（EXIF 里可能有拍摄地点），头像缩到最长边 512 像素，帖子图片缩到最长边 2048 像素，只缩不放。封面先缩放到能盖满 960×540，再居中裁成正好 960×540，小图会被放大。放大是对整张图做的，所以放大后超过 5000 万像素的图不收（422），也就是长边和短边之比超过约 54 的细长图（20000×2 的图放大要好几 GB 内存、几十秒）。按图片转正前、转正后两种方向中放大更多的一种算，因为方向记在 EXIF 里，宽高读出来的是转正前的。视频帖转成 H.264 + AAC 的 faststart mp4，清晰度规则和文件夹视频相同，同样去掉元数据。视频帖的上传完成后先用 ffprobe 检查，不合格直接 1 → 3。
+图片一律转正方向、去掉全部元数据（EXIF 里可能有拍摄地点），头像缩到最长边 512 像素，帖子图片缩到最长边 2048 像素，只缩不放。封面先缩放到能盖满 960×540，再居中裁成正好 960×540，小图会被放大。放大是对整张图做的，所以放大后超过 5000 万像素的图不收（422），也就是长边和短边之比超过约 54 的细长图（20000×2 的图放大要好几 GB 内存、几十秒）。按图片转正前、转正后两种方向中放大更多的一种算，因为方向记在 EXIF 里，宽高读出来的是转正前的。视频帖转成 H.264 + AAC 的 faststart mp4，清晰度规则和文件夹视频相同，同样去掉元数据。封面图是视频的第一帧，所以从封面到开始播放看不出跳动；像素不是正方形的视频，封面图先折算成实际显示的比例，再缩到最长边 2048 像素以内，只缩不放。视频帖的上传完成后先用 ffprobe 检查，不合格直接 1 → 3。
 
-**图片帖什么时候算“传齐”：** 每处理完一张图片，转码机先把它存进 COS，再在一个事务里执行 `SELECT ... FROM posts WHERE id=? FOR UPDATE`，然后列出 COS 里该帖子 `img/` 目录下 `0` 到 `media_count-1` 号文件的个数。个数等于 `media_count` 就执行条件更新 `UPDATE posts SET status=5, published_at=? WHERE id=? AND status=1`。用 COS 计数，而不是在数据库里存计数，是因为 COS 里的文件本身就是事实。加行锁，是为了避免多张图片同时完成时互相抢。持锁期间的 COS 列举限时 10 秒，超时就保持“上传中”，按 tus 规则由转码机之后重新处理这一张。
+**媒体尺寸：** 图片取转换后的 webp 的宽高（已经转正方向），视频取封面图的宽高。写进 `media_sizes` 的总是刚存进 COS 的那个文件的尺寸。
 
-锁内看到的状态不是 1 时：帖子已删除或已失败，就删掉刚存的这张图；帖子已发布或已隐藏（同一 slot 的重传和最后一张图赛跑），就保留新文件，因为它覆盖的是同一个文件名，删掉会让这个位置没有图，隐藏也就无法原样恢复。任何一张图片被判定为格式不对或处理失败，帖子 1 → 3，并删除已存的图片。
+**图片帖什么时候算“传齐”：** 每处理完一张图片，转码机先把它存进 COS，再在一个事务里执行 `SELECT status, media_sizes, ... FROM posts WHERE id=? FOR UPDATE`，把这张图的尺寸写进它的位置；如果 `media_sizes` 从此没有 `null`，就在同一条 UPDATE 里把状态改为 5、写入 `published_at`。加行锁，是为了避免多张图片同时完成时互相覆盖对方的尺寸，也保证只发布一次。锁内没有网络请求。存进了 COS 但没写成数据库的图片，按 tus 规则由转码机之后重新处理。
+
+锁内看到的状态不是 1 时：帖子已删除或已失败，就删掉刚存的这张图；帖子已发布或已隐藏（同一 slot 的重传和最后一张图赛跑），就保留新文件并更新它的尺寸，因为它覆盖的是同一个文件名，删掉会让这个位置没有图，隐藏也就无法原样恢复。任何一张图片被判定为格式不对或处理失败，帖子 1 → 3，并删除已存的图片。
 
 **替换。** 编辑行本该变为 5 的那一步（图片传齐、视频转码成功、不需要上传时由 API 服务执行），执行的是一个事务，设编辑行为 D，旧帖子为 O（D 的 `edit_of`），O 的文件夹为 F：
 
@@ -365,7 +378,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - 第 1、2 步有一步不符，就什么都不改：按并发规则 1 处理 D（D 已不存在或已失败，才删掉自己存的对象）。
 - F 是不加锁读出来的：帖子的 `folder_id` 不会变。读不到 O，说明 O 已被删除，D 也随它删了。
 - 确认提交成功之后删除 O 的目录（数据规则 4）。提交的应答丢失时不删，留给每日清理。
-- 编辑行的图片计数（列举 COS）在加锁之前做，不在锁内：编辑行处于“上传中”期间，它目录里的文件只增不减，而每张图片都是先存自己、再列举，所以最后存完的那一张一定看到全部。这样线上帖子的行锁不会被一次网络请求占住。新帖子的传齐规则不变。
+- 编辑行的图片用同一条“传齐”规则：写尺寸的事务只锁编辑行，先提交；传齐了，再单独执行替换。两件事不能放在一个事务里：替换必须先锁线上帖子、再锁编辑行（并发规则 4）。替换之前崩溃，由转码机重新处理最后一张图时补上。视频的尺寸同样在替换之前写进编辑行。
 - O 的状态是 5 还是 6 都一样：新版本一律是 5。
 - `pinned_at` 是锁住 O 之后读的，和删除 O 在同一个事务里写进 D：置顶帖换了 id 仍是置顶，在置顶帖里的位置不变；编辑期间置顶或取消置顶，也以替换那一刻为准。
 
@@ -400,7 +413,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 ## 接口契约 v1
 
-一共 34 个 HTTP 接口，外加一个转码机上传入口（tus）、三条 postMessage 消息和一组管理员命令。每个接口只列特有的错误码。
+一共 38 个 HTTP 接口，外加一个转码机上传入口（tus）、六条 postMessage 消息和一组管理员命令。每个接口只列特有的错误码。
 
 ### 公共对象
 
@@ -408,15 +421,18 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | --- | --- |
 | `Me` | `id`, `is_member`, `member_expires_at`（可为 null）, `member_days_left`（非会员为 0，会员为剩余时间向上取整的天数）, `discover_token` |
 | `KolBrief` | `id`, `name`, `avatar_url` |
-| `Post` | `id`, `kol: KolBrief`, `text`, `media_type`, `image_urls[]`, `video_url`（可为 null）, `folder: {id, name}`, `published_at`, `pinned` |
-| `SavedFolder` | `folder_id`, `name`, `kol: KolBrief`, `saved_at`, `video_count`（可播放的视频数） |
-| `Video` | `id`, `title`, `duration_sec`, `cover_url`（可为 null） |
-| `KolVideo` | `Video` 的全部字段，加上 `status`, `size_bytes`, `created_at` |
+| `Post` | `id`, `kol: KolBrief`, `text`, `media_type`, `image_urls[]`, `video_url`（可为 null）, `video_poster_url`（可为 null）, `media_sizes[]`, `folder: {id, name}`, `published_at`, `pinned` |
+| `SavedFolder` | `folder_id`, `name`, `kol: KolBrief`, `saved_at`, `video_count`（可播放的视频数）, `pinned`, `has_update`, `seen_at` |
+| `Video` | `id`, `title`, `duration_sec`, `cover_url`（可为 null）, `ready_at` |
+| `KolVideo` | `Video` 除 `ready_at` 外的全部字段，加上 `status`, `size_bytes`, `created_at` |
 | `KolPost` | `Post` 的全部字段，加上 `status`, `edit_status`（可为 null） |
 | `Upload` | `url`, `token`, `max_bytes`, `expires_at` |
 
 - `Post.id` 在媒体编辑完成后会改变，旧 id 从此返回 `NOT_FOUND`。`published_at` 是最近一次发布的时间。
 - `Post.pinned` 是布尔值：这条帖子是不是被它的 KOL 置顶了（`pinned_at` 大于 0）。所有 feed 里都如实返回，只有 KOL 主页按置顶排序，前端也只在 KOL 主页显示“置顶”标记。
+- `Post.media_sizes` 每项是 `{width, height}`，和 `image_urls` 一一对应；视频帖只有一项，是视频的；纯文字帖是 `[]`。发布了的帖子每一项都有值；只有 `KolPost` 在媒体处理完之前会有 `null`。v1.9 之前发布的帖子没有尺寸和封面图，这一版不回填：还没有上线，没有这样的数据。
+- `SavedFolder.has_update`：用户上次打开这个文件夹（`seen_at`）之后，有没有视频变为可播放。只看新的可播放视频：改名、换封面、调顺序、删除都不算。
+- `Video.ready_at` 是它变为可播放的时间。前端用它和进入文件夹时的 `seen_at` 比，标出新视频。
 - `KolPost.edit_status` 是这条帖子的编辑行的状态：`null` 没有进行中的编辑；1 新文件上传中；2 新视频处理中；3 上一次编辑失败或超过 24 小时没传完，帖子仍是原来的版本。3 会保留到下一次编辑或删除帖子为止。
 
 ### M1 用户（域名2）
@@ -435,14 +451,20 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 | 接口 | 鉴权 | 请求 | 响应 | 特有错误 |
 | --- | --- | --- | --- | --- |
-| `POST /api/v1/saves` | 登录凭证 | `{folder_id}` | `200 {folder_id, already_saved}`，新保存和已保存都是 200 | `NOT_FOUND`, `NOT_SAVABLE` |
+| `GET /api/v1/folders/{folder_id}` | 登录凭证 | 无 | `{kol: KolBrief, video_count, videos: Video[]}`，`videos` 是前 20 个可播放的视频，按 KOL 定的顺序 | `NOT_FOUND` |
+| `POST /api/v1/saves` | 登录凭证 | `{folder_id}` | `204`，新保存和重复保存都一样 | `NOT_FOUND`, `NOT_SAVABLE` |
 | `GET /api/v1/saves` | 登录凭证 | 分页 | `SavedFolder[]` |  |
 | `DELETE /api/v1/saves/{folder_id}` | 登录凭证 | 无 | `204`；记录不存在也返回 204 |  |
 | `GET /api/v1/saves/{folder_id}/videos` | 登录凭证 | 分页 | `Video[]`，只含可播放的，按 KOL 定的顺序 | `NOT_FOUND`（没保存过） |
+| `PUT /api/v1/saves/{folder_id}/pin` | 登录凭证 | 无 | `204`，已经置顶的也返回 204 | `NOT_FOUND`（没保存过） |
+| `DELETE /api/v1/saves/{folder_id}/pin` | 登录凭证 | 无 | `204`，没有置顶的也返回 204 | `NOT_FOUND`（没保存过） |
 
-- 先判断是否已保存：已保存就直接返回 `already_saved: true`，外壳据此显示“已保存”（第 7 条）。这一步在帖子状态检查之前，所以帖子隐藏后，已保存的用户再点保存，仍然得到“已保存”。
+- 能保存的文件夹才能预览：`GET /folders/{id}` 要求它的帖子是“已发布”，或者这个用户已经保存过它；否则返回 `NOT_FOUND`，不区分“不存在”和“没有发布”。它只用来画浮窗，所以不分页：超过 20 个时浮窗只写“还有 n 个”。
+- 保存时先判断是否已保存：已保存就只更新 `saved_at`，这个文件夹回到“最近保存”的第一位（第 7 条）。这一步在帖子状态检查之前，所以帖子隐藏后，已保存的用户再保存仍然成功。
 - 没保存过时，文件夹的帖子必须是“已发布”，否则返回 `NOT_SAVABLE`（第 9 条）。
-- `video_count` 只数可播放的视频，和 `GET /saves/{folder_id}/videos` 能取到的条数一致。实时统计，不建计数字段；在列文件夹的同一条 SQL 里完成，不逐个查询。
+- `video_count` 只数可播放的视频，和 `GET /saves/{folder_id}/videos` 能取到的条数一致。它和 `has_update` 都是实时算的，不建字段；在列文件夹的同一条 SQL 里一次扫描完成，不逐个查询。
+- `GET /saves/{folder_id}/videos` 的第一页就是“用户打开了文件夹”：服务器先把 `seen_at` 改为当前时间，再读视频。先改后读，读的途中变为可播放的视频，下次仍会提示，不会漏掉。
+- 置顶不改 `GET /saves` 的顺序：排序本来就在前端做（外壳一次取完所有页），由外壳把置顶的排到最前，用户选的排序在置顶的和没置顶的里面分别生效。
 
 ### M3 播放（域名2）
 
@@ -473,7 +495,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 ### 外壳网页（域名2）
 
-外壳是用户端的网页，Android 壳和 iOS Web Clip 打开的都是它。这里只写它和服务器之间的约定，以及不能改动的规则；页面上有什么，以验收标准 28–37、40、41 为准。
+外壳是用户端的网页，Android 壳和 iOS Web Clip 打开的都是它。这里只写它和服务器之间的约定，以及不能改动的规则；页面上有什么，以验收标准 28–37、40、41、51–56 为准。
 
 - **本地存储：** localStorage 里只有四项：`recovery_code`、`session_token`，以及两个列表各自的排序选择 `sort_folders`、`sort_videos`。启动时向浏览器申请持久化存储：恢复码一旦被系统清掉，用户就会在不知情的情况下变成新账号。
 - **启动：** 本地没有恢复码才调 `POST /users`，否则调 `GET /me`，成功之后才显示页面。
@@ -482,6 +504,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
   - 其他失败：显示原因和【重试】。**任何失败都不清除本地凭证。**
   - 使用中任何接口返回 401 或 `USER_BANNED`，同样处理。
 - **列表：** 文件夹和文件列表都用 `limit=100` 一次取完所有页，在前端排序。每次回到列表都重新取，刷新期间显示旧内容，这样 KOL 的改名、增删下一次看就生效（第 6、10、11 条）。
+- **保存浮窗：** 发现页发来 `save` 后打开，占一条浏览器历史（`/save/{folder_id}`）。先调 `GET /folders/{id}` 显示内容，用户点【立即保存】才调 `POST /saves`；完成后按钮变为【立即查看】，点了切到【网盘】、排序改为“最近保存”、高亮这个文件夹，不自动打开它。`NOT_FOUND` 和 `NOT_SAVABLE` 都显示“内容已下架，无法保存”。
+- **更新提示：** 文件夹里的红点按进入时列表给的 `seen_at` 判断，存在这一条历史记录里：打开文件夹的请求已经把服务器上的 `seen_at` 改掉了，这一次停留期间（包括看完一个视频回来）红点要保持不变。
 - **播放：** 点视频、换视频、重试，都先调 `/play`，前端不记会员身份（第 15 条）。返回 `MEMBER_REQUIRED` 时弹窗引导开通会员，不进入播放页。播放出错时显示【重试】，重新调 `/play` 拿新链接，从出错的位置继续；链接过期、断网、被踢下线都走这一条路。
 - **安全：** 恢复码明文存在本地，页面上任何一次脚本注入都等于账号被盗。所以模板里禁止 `v-html`；Nginx 必须给网页下发 CSP，脚本只允许本域名（内容见 README）。
 - **缓存：** `index.html` 不缓存，文件名带哈希的静态资源长期缓存。Web Clip 和 Android 壳没有刷新按钮，否则发版后用户会一直停在旧版。
@@ -492,7 +516,8 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 | 接口 | 鉴权 | 请求 | 响应 | 特有错误 |
 | --- | --- | --- | --- | --- |
-| `GET /api/v1/feed` | 无 | 分页，可选 `kol_id` | `Post[]`，只含“已发布” |  |
+| `GET /api/v1/feed` | 无；带 `following=1` 时要 `discover_token` | 分页，可选 `kol_id` 或 `following=1` | `Post[]`，只含“已发布” | `USER_BANNED`（`following=1`） |
+| `GET /api/v1/follows` | `discover_token` | 无 | `{items: KolBrief[]}`，后关注的在前 | `USER_BANNED` |
 | `GET /api/v1/kols/{id}` | 可选 `discover_token` | 无 | `{id, name, avatar_url, bio, fans, followed}` | `NOT_FOUND` |
 | `PUT /api/v1/kols/{id}/follow` | `discover_token` | 无 | `204`，重复关注也返回 204 | `NOT_FOUND`, `USER_BANNED` |
 | `DELETE /api/v1/kols/{id}/follow` | `discover_token` | 无 | `204` | `USER_BANNED` |
@@ -501,17 +526,35 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - `discover_token` 放在 `Authorization: Bearer` 里。校验签名后，还要按 uid 查一次封禁状态（第 5 条）；令牌无效或 uid 不存在返回 `UNAUTHENTICATED`，计入 401 限流。可选鉴权的接口，遇到无效或已封禁的令牌时按匿名处理，`followed` 返回 false。
 - 发现域名的接口不做 Origin 校验，也不返回 CORS 头。
 - KOL 主页的帖子列表复用 `GET /feed?kol_id=`。
+- **关注：** `GET /feed?following=1` 只含这个用户已关注的 KOL 的帖子，严格按发布时间倒序，不受 KOL 置顶的影响。`following` 只能是 `1`，不能和 `kol_id` 一起用，否则返回 `INVALID_ARGUMENT`（`field` 为 `following`）。【推荐】就是不带参数的 `GET /feed`，推荐策略以后再定（T11）。
 - **置顶：** 带 `kol_id` 时按 pinned\_at 倒序、published\_at 倒序、id 倒序排：这个 KOL 所有“已发布”的置顶帖在最前，后置顶的在上；其余帖子跟在后面，按发布时间排。置顶帖和普通帖在同一个顺序里，用同一个游标翻页：每页最多 `limit` 条，一条帖子只出现一次，置顶帖超过一页就接着排到下一页。置顶帖被隐藏时不返回，取消隐藏后回到原来的位置。不带 `kol_id` 的 feed 顺序不变。置顶在两次翻页之间变了，读者可能重复看到或漏掉一条。
+
+### 发现网页（域名1）
+
+外壳【发现】tab 里的 iframe。页面上有什么，以验收标准 48–50、56、57 为准；这里只写约定。
+
+- **凭证：** 只有外壳用 `auth` 发来的 `discover_token`，只放在内存里。localStorage 里什么都不存。收到 `auth` 之前也能看【推荐】，只是没有关注按钮。
+- **关注状态：** 只有一个来源，就是 `GET /follows` 的名单，每条帖子和 KOL 主页的关注按钮都从它算。名单没拿到时不显示按钮：显示错的“关注”会被点。点了先改名单、再发请求，失败就改回去并提示。
+- **保存：** 页面不能保存，只能用 `save` 请外壳打开浮窗。
+- **浏览器历史：** KOL 主页、大图、全屏视频各占一条，手机的返回键能逐个关掉。
+- **安全：** 几乎所有文字都是 KOL 写的，模板里禁止 `v-html`。Nginx 必须下发 CSP（内容见 README），其中 `frame-ancestors` 只允许 `https://域名2`：别的网站不能把它嵌进去骗用户点关注。
+- **缓存、兼容下限：** 和外壳相同。
 
 ### postMessage 协议（外壳 ↔ 发现页 iframe）
 
-| 方向 | 消息 | 接收方必须做的校验 |
+| 方向 | 消息 | 什么时候发，收到后做什么 |
 | --- | --- | --- |
-| iframe → 外壳 | `{type: "ready"}` | `event.origin` 等于 `https://域名1`，并且 `event.source` 是这个 iframe 的 window |
-| 外壳 → iframe | `{type: "auth", discover_token}` | 发送时 `targetOrigin` 指定为 `https://域名1`，绝不能用 `*`；iframe 只接受来自 `https://域名2` 的消息 |
-| iframe → 外壳 | `{type: "save", folder_id}` | 与 ready 相同；校验不通过就直接忽略（第 25 条） |
+| iframe → 外壳 | `{type: "ready"}` | 页面加载完。外壳回 `auth`。10 秒内没收到就显示“加载失败”和【重试】 |
+| 外壳 → iframe | `{type: "auth", discover_token}` | 收到 `ready` 之后 |
+| iframe → 外壳 | `{type: "save", folder_id}` | 点了【获得资源】。外壳打开保存浮窗，**不直接保存** |
+| iframe → 外壳 | `{type: "cover", on: true \| false}` | 打开或关掉 KOL 主页、大图、全屏视频。外壳收起或放回底部的 tab |
+| 外壳 → iframe | `{type: "resume"}` | 浮窗关掉了，用户还在【发现】。因为浮窗而暂停的视频接着播 |
+| 外壳 → iframe | `{type: "home"}` | 用户点了【立即查看】，已经去了【网盘】。iframe 退回列表：里面打开的页面占着浏览器历史，不退回的话，用户在【网盘】按返回键会没有反应 |
 
-收到 save 消息后，外壳调用 `POST /saves`，自己负责“保存中、成功、已保存、失败”的浮层，结果不回传给 iframe。iframe 只隐藏、不销毁，所以切回【发现】时页面位置不变（第 24 条）。
+- 外壳只处理 `event.origin` 等于 `https://域名1`、并且 `event.source` 是这个 iframe 的 window 的消息；`folder_id` 必须是数字；`save` 只在用户正看着【发现】、没有别的页面打开时才处理。不符合的直接忽略（第 25 条）。
+- 外壳发消息时 `targetOrigin` 指定为 `https://域名1`，绝不能用 `*`。iframe 只接受来自 `https://域名2` 的消息，发给外壳时 `targetOrigin` 同样指定为 `https://域名2`。
+- 保存的结果不回传给 iframe。iframe 只隐藏、不销毁，所以切回【发现】时页面位置不变（第 24 条）。
+- iframe 带 `sandbox="allow-scripts allow-same-origin"`，不给 `allow-top-navigation`：发现页被注入脚本时，不能把外壳带到仿冒的网页去。
 
 ### M4 KOL 后台（kol.域名2，除登录外都需要 KOL 凭证）
 
@@ -581,7 +624,10 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 恢复码可以被多人轮流使用，只是同一时刻只有一台设备在线 | 彻底防共享需要绑定设备，已被否决 |
 | 被踢下线的设备，正在播放的这一次会播完，之后无法开始新的播放 | AES-128 只在开始播放时取一次密钥，播放途中的设备无法拦截 |
 | 帖子隐藏后公开文件不删除，已经拿到链接的人仍可访问 | 隐藏可以撤销，删文件就撤销不了了 |
-| `discover_token` 不过期、不能吊销 | 权限只有关注，并且每次都检查封禁 |
+| `discover_token` 不过期、不能吊销 | 权限只有关注、取关和读自己关注了谁，并且每次都检查封禁 |
+| 发现页如果被注入脚本，可以收起外壳底部的 tab、替用户关注或取关、打开保存浮窗 | 它不能保存、读不到网盘和登录凭证：保存只能由用户在外壳的浮窗里点，浮窗里显示的 KOL 名和视频由外壳自己向服务器要。发现页的文字禁止 `v-html`，并且有 CSP |
+| `seen_at` 由 API 服务的时钟写，`ready_at` 由转码机的时钟写，都只精确到秒 | 打开文件夹的那一两秒里恰好有视频变为可播放，可能少提示一次。视频仍在列表里，只是没有红点。两台机器都要开时间同步 |
+| 【有更新】不告诉用户新视频在哪：红点标在新视频上，但它按 KOL 的顺序排，通常在最后 | 你的决定（12-24）：红点够用。自动滚动或把新视频排到前面，都会改掉 KOL 定的顺序 |
 | KOL 凭证没有过期时间 | 重新登录或重置密码就会失效 |
 | 孤儿清理单次超过 1000 个对象就整体中止，一个不删 | 宁可停下等人处理，也不冒险删光付费内容。代价：一个超过约 33 分钟的视频删除失败，就足以让每天的清理一直中止，直到人工处理 |
 | 转码沙箱在 alpha 阶段共用一个系统用户 | 被攻破的工具如果用 setsid 脱离进程组，超时后不会被杀，并且能读到同时在跑的另一个任务的原片。alpha 阶段内容都来自手工创建的 KOL，风险可控；公开上线前改成每个任务槽一个用户 |
@@ -613,7 +659,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 ## 验收标准映射
 
-每条验收标准至少对应一个集成测试，测试名为 `TestAC编号_行为`。本契约里的安全和并发规则，也要有对应的 `TestRule_*` 测试。**两类测试都是合并代码的前提。** 第 2、28–37、40、41 条是外壳网页的行为，测试是 `web/shell/e2e` 里的端到端测试，名为 `AC编号_行为`，规则测试名为 `Rule_名称`。第 3、4、24、25 条的前端部分，等【我的】和【发现】接入外壳时，在同一处补测试。
+每条验收标准至少对应一个集成测试，测试名为 `TestAC编号_行为`。本契约里的安全和并发规则，也要有对应的 `TestRule_*` 测试。**两类测试都是合并代码的前提。** 第 2、28–37、40、41 条是外壳网页的行为，测试是 `web/shell/e2e` 里的端到端测试，名为 `AC编号_行为`，规则测试名为 `Rule_名称`。第 48–57 条的接口部分在后端测试，页面部分在 `web/shell/e2e`（51–56）和 `web/discover/e2e`（48–50、56、57）。第 24、25 条的前端部分在 `web/shell/e2e`。第 3、4 条的前端部分，等【我的】接入外壳时，在同一处补测试。
 
 | # | 实现位置 |
 | --- | --- |
@@ -623,7 +669,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 4 | `POST /sessions`，失败时本地不变 |
 | 5 | 中间件封禁检查；HLS 和关注接口按 uid 查封禁 |
 | 6 | `user_saves` 只存引用，实时联查文件夹名 |
-| 7 | 主键 (user\_id, folder\_id) + `already_saved` |
+| 7 | 主键 (user\_id, folder\_id)：重复保存不产生重复记录，只更新 `saved_at`，文件夹回到“最近保存”的第一位，不提示“已保存” |
 | 8 | `DELETE /saves/{folder_id}` |
 | 9 | 保存时检查帖子状态；已保存的用户访问时不检查 |
 | 10 | `GET /saves/{id}/videos` 实时查询 |
@@ -640,7 +686,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 21 | 媒体参数校验 + 上传凭证里的 `max_bytes` |
 | 22 | 帖子状态机：处理完成前不可见 |
 | 23 | 处理完成即变为 5；`GET /feed` 只返回 5 |
-| 24 | postMessage 协议 + 外壳浮层；iframe 不销毁 |
+| 24 | postMessage 协议 + 外壳浮窗：保存中 → 保存成功 → 【立即查看】，点击后到【网盘】；iframe 不销毁 |
 | 25 | 外壳校验 `event.origin` 和 `event.source` |
 | 26 | 域名路由白名单 + Origin 校验 |
 | 27 | `PUT` / `DELETE /kols/{id}/follow` |
@@ -664,12 +710,22 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 45 | 编辑失败（文件不合格、转码失败）或超过 24 小时没传完：帖子原样，`KolPost.edit_status` 为 3 |
 | 46 | `PUT /kol/posts/{id}/pinned` 置顶多条：`GET /feed?kol_id=` 先是全部置顶帖，后置顶的在上，再是其余帖子按发布时间排；已置顶的再置顶，顺序不变；不带 `kol_id` 的 feed 和 `GET /kol/posts` 的顺序不受置顶影响 |
 | 47 | 隐藏置顶帖后不显示，取消隐藏后回到原位；编辑后仍是置顶、位置不变，换了 id 的媒体编辑也一样；删除帖子后，同一个文件夹重新发的帖子不是置顶 |
+| 48 | 【推荐】是全部帖子，【关注】只有已关注的 KOL 的帖子，两个都严格按发布时间倒序：`GET /feed`、`GET /feed?following=1` |
+| 49 | 发现页顶部横排显示已关注的 KOL，后关注的在前，点击进入主页；关注、取关后立即变：`GET /follows` |
+| 50 | 图片横排，高度固定、保持原始比例，点击全屏浏览；视频滑到后静音循环播放，点击全屏：`Post.media_sizes`、`video_poster_url` |
+| 51 | 【获得资源】打开浮窗：“xxx 给你分享了 n 个视频”、“保存后，即可观看”、横排的视频、【立即保存】：`GET /folders/{id}`、`POST /saves` |
+| 52 | 【立即查看】：切到【网盘】，排序变为“最近保存”，刚保存的文件夹高亮；没有置顶的文件夹时它在第一位。重复保存也一样 |
+| 53 | 置顶文件夹：排在最前，有底色和【置顶】标识，列表不断开；不限个数，四种排序在置顶的里面同样生效：`PUT` / `DELETE /saves/{id}/pin` |
+| 54 | 保存的文件夹有新的可播放视频时，“n 个视频”后面显示红点和“有更新”，打开之后消失：`SavedFolder.has_update` |
+| 55 | 打开有更新的文件夹，新视频的标题前有红点，播放页的列表里也有；看完视频回来还在，下次再打开就没有了：`Video.ready_at`、`SavedFolder.seen_at` |
+| 56 | 大图和全屏视频里也有【获得资源】，打开同一个浮窗；浮窗打开时视频暂停，关掉后接着播；点【立即查看】后，回到【发现】时大图、视频和主页都已关掉 |
+| 57 | KOL 主页：头像右边是名字和粉丝数，简介下面是关注按钮，然后是帖子，置顶的在前并有【置顶】标识：`GET /kols/{id}`、`GET /feed?kol_id=` |
 
 | 规则测试 | 内容 |
 | --- | --- |
 | `TestRule_SingleSession` | 新登录让旧凭证返回 401，旧 sid 签发的 m3u8 和密钥返回 `SIGNATURE_INVALID` |
 | `TestRule_BanOnHLS` | 封禁后，已签发的 m3u8 和密钥立即返回 `USER_BANNED` |
-| `TestRule_DiscoverTokenScope` | `discover_token` 在域名2 上返回 401；在域名1 上只能用于关注 |
+| `TestRule_DiscoverTokenScope` | `discover_token` 在域名2 上返回 401；在域名1 上只能用于关注和读自己的关注 |
 | `TestRule_HostWhitelist` | 域名1 上访问网盘路径返回 404；域名2 上访问 KOL 路径、kol.域名2 上访问网盘路径同样 404 |
 | `TestRule_ConditionalUpdate` | 转码中删除视频，转码机收尾时清理已上传的对象 |
 | `TestRule_UploadToken` | 凭证篡改、过期、超长、状态不是“上传中”时都被拒 |
@@ -691,6 +747,12 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `TestRule_SweepKeepsEditMedia` | 每日清理不删线上帖子和进行中编辑的媒体；删失败的编辑行和被替换的旧帖子的媒体 |
 | `TestRule_EditRowInvisible` | 编辑行不出现在 `GET /kol/posts`、`GET /feed`、`GET /kol/folders`；用它的 id 调隐藏、删除、置顶、编辑都返回 `NOT_FOUND` |
 | `TestRule_PinnedFeedPaging` | 置顶帖少于一页、正好一页、多于一页，`limit=1`，以及有置顶帖被隐藏时，翻完所有页每条帖子恰好出现一次，顺序和一次取完相同 |
+| `TestRule_FollowingFeed` | 【关注】翻完所有页，每条帖子恰好出现一次，严格按时间，不受置顶影响；没有关注任何人时是空的；`following` 的错误取值被拒 |
+| `TestRule_FolderPreview` | 没有发布、已隐藏、已删除帖子的文件夹返回 `NOT_FOUND`，已保存的用户仍能看；最多 20 个，`video_count` 是全部；预览不算打开过 |
+| `TestRule_RepeatSaveKeepsPinAndUpdate` | 重复保存只改保存时间，置顶和“有更新”不变；删除后再保存是全新的记录 |
+| `TestRule_UpdateMark` | 只有新的可播放视频触发 `has_update`；改名、换封面、调顺序、删除不触发；别的用户打开不影响自己 |
+| `TestRule_MediaSizesMatchFiles` | `media_sizes` 等于实际存下的文件的宽高：带方向的照片、缩小过的大图、竖拍的视频、像素不是正方形的视频；重传、编辑时保留和删除图片之后也一样 |
+| `TestRule_PublishedPostHasAllSizes` | 多张图片同时完成，发布时每一项都有值；存进 COS 但没写成数据库的图片重新处理后才发布 |
 
 ## 开发规范
 
@@ -717,11 +779,13 @@ internal/user/      M1 用户、会话、用户鉴权中间件、会员判定和
 internal/drive/     M2 保存、M3 播放（/play、m3u8、密钥）
 internal/kol/       M4 KOL 后台
 internal/discover/  M5 发现页、关注
+internal/posts/     把编辑好的帖子换到线上帖子的位置（KOL 后台和转码机都用）
 internal/sign/      子密钥派生和各类签名
 internal/media/     路径推导、内容密钥的加解密
 internal/transcode/ ffmpeg 和 vips 调用、队列、COS 上传
 web/shell/          外壳网页（Vue 3 + TypeScript + Vite），部署到 https://域名2/
 web/kol/            KOL 后台网页（Vue 3 + TypeScript + Vite），部署到 https://kol.域名2/
+web/discover/       发现网页（Vue 3 + TypeScript + Vite），部署到 https://域名1/，显示在外壳的 iframe 里
 migrations/         0001_users.up.sql ...（golang-migrate 命名；只写 up，回滚靠新迁移）
 docs/contract.md    本契约的定稿副本，和代码一起提交
 ```
@@ -737,6 +801,8 @@ docs/contract.md    本契约的定稿副本，和代码一起提交
 | API 服务 | `MYSQL_DSN`, `DRIVE_HOST`, `DISCOVER_HOST`, `STATIC_HOST`, `CDN_HOST`, `CDN_AUTH_KEY`, `SIGN_MASTER_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY` |
 | 转码机 | `MYSQL_DSN`, `DRIVE_HOST`, `UPLOAD_SIGN_KEY`, `POST_DIR_SIGN_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY`, `ORPHAN_DELETE` |
 
+外壳和发现网页在构建时要知道对方的地址：`web/shell` 用 `VITE_DISCOVER_URL`（`https://域名1/`），`web/discover` 用 `VITE_SHELL_ORIGIN`（`https://域名2`）。
+
 API 服务只用 COS 凭证删除已删视频的分片和封面、已删或被替换的帖子的媒体，以及在编辑帖子时把保留的图片复制到新目录。转码机只拿 `upload` 和 `post-dir` 两把子密钥，由运维在 API 服务器上派生后填入。
 
 ### 命名
@@ -747,7 +813,7 @@ API 服务只用 COS 凭证删除已删视频的分片和封面、已删或被�
 | 字段和 JSON | snake\_case；时间字段以 `_at` 结尾 | `member_expires_at` |
 | URL | 小写复数名词，动作用 HTTP 方法表达 | `DELETE /saves/{folder_id}` |
 | 错误码 | 大写 snake\_case | `NOT_SAVABLE` |
-| 测试 | `TestAC编号_行为` 或 `TestRule_名称`；外壳网页的端到端测试是 `AC编号_行为` 或 `Rule_名称` | `TestAC07_SaveTwiceIsIdempotent` |
+| 测试 | `TestAC编号_行为` 或 `TestRule_名称`；外壳网页和发现网页的端到端测试是 `AC编号_行为` 或 `Rule_名称` | `TestAC07_SaveTwiceIsIdempotent` |
 
 ### 错误处理与日志
 
@@ -759,7 +825,7 @@ API 服务只用 COS 凭证删除已删视频的分片和封面、已删或被�
 
 - 集成测试用真实的 MySQL（Docker 里运行），不 mock 数据库。
 - 单元测试只覆盖纯函数：会员天数、续费规则、恢复码规范化、游标、签名、状态流转。
-- 外壳网页用 Playwright 做端到端测试：在无头 Chromium 里打开正式构建的网页，接口用内存里的替身，视频用真的加密 HLS。iPhone 的系统播放器测不了，留给 T9 真机。
+- 外壳网页和发现网页用 Playwright 做端到端测试：在无头 Chromium 里打开正式构建的网页，接口用内存里的替身，视频用真的加密 HLS。iPhone 的系统播放器测不了，留给 T9 真机。
 - 时间通过一个可注入的时钟获取。这是“只有一个实现就不写接口”这条规则的唯一例外，因为“6 小时后失效”必须能被测试。
 - 测试不通过就不能合并。禁止通过跳过或删除测试让流水线变绿。
 
