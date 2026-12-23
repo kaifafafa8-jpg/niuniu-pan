@@ -26,8 +26,7 @@ async function load() {
   }
 }
 
-// Also while files are uploading: the reload at the end of an upload can fail, and nothing else would follow.
-poll(load, () => posts.value.some(p => [p.status, p.edit_status].some(s => s === 1 || s === 2)))
+poll(load, () => posts.value.some(p => p.status === 2 || p.edit_status === 2 || unseen(p)))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(load)
 
@@ -50,14 +49,21 @@ const sending = (p: KolPost) => [...uploads.entries()].filter(([k]) => k.startsW
 // arrives, because after an upload ends its post still looks unfinished until the list is read again.
 const lost = ref(new Set<string>())
 watch(posts, all => (lost.value = new Set(all.filter(p => !sending(p).length).map(p => p.id))))
+// The files are all sent, but the reload that should show it has failed.
+const unseen = (p: KolPost) => (p.status === 1 || p.edit_status === 1) && !sending(p).length && !lost.value.has(p.id)
+// Why the upload of a post failed. Once one file is refused, the others only get 上传已失效.
+function failure(p: KolPost) {
+  const errors = sending(p).flatMap(v => v.error ?? [])
+  return errors.find(e => e !== '上传已失效') ?? errors[0]
+}
 
 // state is the status column. While an edit is on its way the post itself is still the old version, so
 // its own status stays and the edit gets a second line.
 type State = { text: string; bad: boolean }
 function progress(p: KolPost, what: string, advice: string): State {
   const mine = sending(p)
-  const failed = mine.find(v => v.error)
-  if (failed) return { text: `${what}${failed.error}，${advice}`, bad: true }
+  const failed = failure(p)
+  if (failed) return { text: `${what}${failed}，${advice}`, bad: true }
   if (lost.value.has(p.id)) return { text: `${what}上传未完成，${advice}`, bad: true }
   const percent = mine.length ? mine.reduce((s, v) => s + v.percent, 0) / mine.length : 100
   return { text: `${what}上传中 ${Math.floor(percent)}%`, bad: false }
@@ -66,7 +72,7 @@ const state = (p: KolPost): State =>
   p.status === 1 ? progress(p, '', '请删除帖子后重新发布') : { text: postStatus[p.status], bad: p.status === 3 }
 function editState(p: KolPost): State | null {
   if (p.edit_status === null) return null
-  if (p.edit_status === 3) return { text: `新版${sending(p).find(v => v.error)?.error ?? '处理失败'}，线上还是旧版，请重新编辑`, bad: true }
+  if (p.edit_status === 3) return { text: `新版${failure(p) ?? '处理失败'}，线上还是旧版，请重新编辑`, bad: true }
   const s = p.edit_status === 2 ? { text: '新版处理中', bad: false } : progress(p, '新版', '线上还是旧版，请重新编辑')
   return s.bad || p.status === 5 ? s : { ...s, text: `${s.text}，完成后恢复显示` } // hidden: publishing shows it again
 }
@@ -126,10 +132,12 @@ function remove(p: KolPost) {
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 
-  <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="$event.isComposing || close()" @close="editing = undefined">
+  <!-- closedby: Chrome lets a page prevent cancel only once. cancel: the back button of Android, where closedby is unknown.
+       Reload on close: the post may have been replaced under a new id meanwhile, by an edit on another device. -->
+  <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="$event.isComposing || close()" @cancel.self.prevent="close" @close="editing = undefined, load()">
     <h3 id="edit-title">编辑帖子</h3>
     <p v-if="editing.edit_status" class="muted">上一次修改没有成功，这里是线上的版本。</p>
-    <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close(), load()">
+    <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close()">
       <button type="button" @click="close">取消</button>
       <span class="muted">重新发布后，{{ editing.status === 6 ? '帖子恢复显示，' : '' }}发布时间变成现在。</span>
     </PostForm>
