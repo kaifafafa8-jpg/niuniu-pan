@@ -1,50 +1,67 @@
 // Preview only, never in the production build: an in-memory stand-in for the KOL API and the tus entry,
 // so the real app runs from one HTML file (node preview/build.mjs <out.html>). It models the rules a demo
 // can show: the v1.5 cover rules (formats, thin images, 960x540 crop), the video order (stale order 409,
-// new videos last), paging, upload size limits and the main validation. It is not a test double: other
+// new videos last), editing and pinning posts, paging, upload size limits and the main validation. It is not a test double: other
 // checks are simplified, and its records carry a few bookkeeping fields the real API does not send.
 (function () {
   const now = Date.now()
   const iso = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')
   const svg = (w, h, a, b) => 'data:image/svg+xml,' + encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="${a}"/><circle cx="${w * 0.66}" cy="${h * 0.4}" r="${h * 0.28}" fill="${b}"/></svg>`)
-  const palette = [['#2d3a4a', '#c9a96e'], ['#5a2d2d', '#e0b48a'], ['#24423a', '#9fcfb8'], ['#3b2d4f', '#c3a6e0'], ['#4a3a22', '#f0d28a']]
-  const cover = i => svg(16, 9, ...palette[i % palette.length])
+  // A picture of the demo, by its file name in the photo folder; build.mjs inlines every name used here.
+  const photo = name => window.__DEMO_PHOTOS__[name]
+  const covers = [photo('temple9'), photo('lantern18'), photo('temple18'), photo('shrine0'), photo('temple1'), photo('skyline15')]
   let id = 200
-  const ep = n => ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'][n - 1] ?? String(n)
-  const tang = Array.from({ length: 24 }, (_, i) => ({
-    id: String(101 + i), position: i + 1,
-    title: i === 0 ? '唐朝诡事录 第1集 长安红茶（上）导演剪辑版 4K HDR 杜比视界.mp4' : `唐朝诡事录 第${i + 1}集.mp4`,
-    duration_sec: 2600 + ((i * 97) % 300), status: 3, size_bytes: 1.1e9 + i * 3.7e7,
-    cover_url: i < 10 ? cover(i) : null, created_at: iso(now - (30 - i) * 3600e3),
-  }))
-  tang[22] = { ...tang[22], status: 2, duration_sec: null } // transcoding
-  tang[23] = { ...tang[23], status: 1, duration_sec: null } // upload not finished
+  const hour = 3600e3, day = 24 * hour
+  const vid = (vid, position, title, duration_sec, cover_url, more) => ({ id: String(vid), position, title, duration_sec, status: 3, size_bytes: 4e8 + (vid * 7919 % 97) * 1.6e7, cover_url, created_at: iso(now - 9 * day), ...more })
+  const tang = Array.from({ length: 24 }, (_, i) => vid(101 + i, i + 1,
+    i === 0 ? '唐朝诡事录 第1集 长安红茶（上）导演剪辑版 4K HDR 杜比视界.mp4' : `唐朝诡事录 第${i + 1}集.mp4`, 2600 + ((i * 97) % 300), i < 10 ? covers[i % 6] : null))
+  Object.assign(tang[22], { status: 2, duration_sec: null }) // transcoding
+  Object.assign(tang[23], { status: 1, duration_sec: null }) // upload not finished
+  const folder = (fid, name, days) => ({ id: String(fid), name, post_id: null, created_at: iso(now - days * day) })
+  const post = (pid, fid, ago, text, media, more) => ({
+    id: String(pid), text, media_type: media.length ? 1 : 0, image_urls: media, video_url: null, folder: { id: String(fid), name: '' },
+    published_at: iso(now - ago), created_at: iso(now - ago), pinned: false, pinned_at: 0, status: 5, edit_status: null, ...more,
+  })
   const db = {
-    me: { id: '7', account: 'chenxi', name: '晨曦的放映室', bio: '每周更新两部纪录片解说，偏爱自然与城市题材。', avatar_url: svg(4, 4, '#d8cfc0', '#8a7a64'), fans_base: 1200, fans: 1386 },
+    me: { id: '5', account: 'chenxi', name: '晨曦的放映室', bio: '纪录片爱好者。每周更新两部，偏爱海洋、高原和老城。', avatar_url: window.__DEMO_AVATAR__, fans_base: 40000, fans: 45210 },
     folders: [
-      { id: '14', name: '唐朝诡事录', post_id: '32', created_at: iso(now - 864e5) },
-      { id: '13', name: '城市夜景合集', post_id: null, created_at: iso(now - 2 * 864e5) },
-      { id: '12', name: '深海纪录片解说', post_id: '31', created_at: iso(now - 9 * 864e5) },
-      { id: '11', name: '高原徒步全记录', post_id: '30', created_at: iso(now - 20 * 864e5) },
+      folder(22, '火车旅行合集', 0.2), folder(21, '富士山四季延时', 0.5), folder(20, '深海纪录片解说', 1.5), folder(19, '鲸：一生', 4),
+      folder(18, '亚洲老城建筑', 6), folder(17, '高原徒步全记录', 10), folder(16, '沙漠公路两千公里', 15), folder(15, '城市夜航', 17),
+      folder(14, '唐朝诡事录', 21), folder(13, '城市夜景合集', 24), folder(11, '从这里开始：片单和观看顺序', 42),
     ],
     videos: {
-      '14': tang,
-      '13': [],
-      '12': [
-        { id: '51', position: 0, title: '第一集 光照不到的地方.mp4', duration_sec: 1834, status: 3, size_bytes: 1.21e9, cover_url: cover(2), created_at: iso(now - 9 * 864e5) },
-        { id: '52', position: 0, title: '第二集 发光的鱼.mp4', duration_sec: 1712, status: 3, size_bytes: 1.08e9, cover_url: null, created_at: iso(now - 8 * 864e5) },
-        { id: '53', position: 0, title: '第三集 鲸落.mov', duration_sec: null, status: 2, size_bytes: 2.4e9, cover_url: null, created_at: iso(now - 3600e3) },
-        { id: '54', position: 0, title: '花絮.mkv', duration_sec: null, status: 4, size_bytes: 3.1e8, cover_url: null, created_at: iso(now - 7200e3) },
+      22: [], 13: [], 15: [], 14: tang,
+      21: [vid(61, 1, '第一集 春.mp4', 1440, photo('sakura4')), vid(62, 2, '第二集 夏.mp4', 1512, photo('mountain5'))],
+      20: [
+        vid(51, 1, '第一集 光照不到的地方.mp4', 1834, photo('jelly13')), vid(52, 2, '第二集 发光的水母.mp4', 1712, photo('jelly5')),
+        vid(53, 3, '第三集 鲸落.mov', null, null, { status: 2, size_bytes: 2.4e9 }), vid(54, 4, '花絮.mkv', null, null, { status: 4 }),
       ],
-      '11': [{ id: '41', position: 0, title: '徒步 Day1.mp4', duration_sec: 2410, status: 3, size_bytes: 1.9e9, cover_url: cover(4), created_at: iso(now - 20 * 864e5) }],
+      19: [vid(71, 1, '鲸：一生.mp4', 3120, photo('turtle7'))],
+      18: [vid(81, 1, '第一集 飞檐.mp4', 1980, photo('temple1')), vid(82, 2, '第二集 斗拱.mp4', 2040, photo('temple9'))],
+      17: [vid(41, 1, '徒步 Day1.mp4', 2410, photo('back13')), vid(42, 2, '徒步 Day2.mp4', 2233, photo('snow9'))],
+      16: [vid(91, 1, '沙漠公路.mp4', 5400, photo('desert17'))],
+      11: [vid(31, 1, '三分钟片单.mp4', 184, photo('theatre12'))],
     },
     posts: [
-      { id: '32', text: '唐朝诡事录全 24 集整理好了，按播出顺序排列。', media_type: 0, image_urls: [], video_url: null, folder: { id: '14', name: '唐朝诡事录' }, published_at: iso(now - 864e5), status: 5 },
-      { id: '31', text: '深海系列更新到第三集了，这一集讲鲸落，一头鲸的死亡能养活一个生态系统几十年。', media_type: 1, image_urls: [svg(4, 4, '#2d4a5a', '#9fc3cf')], video_url: null, folder: { id: '12', name: '深海纪录片解说' }, published_at: iso(now - 9 * 864e5), status: 5 },
-      { id: '30', text: '海拔 4700 米的垭口，风大到站不住。全程 6 天的记录都放在文件夹里了。', media_type: 1, image_urls: [svg(4, 4, '#c9b99a', '#6f7f5a')], video_url: null, folder: { id: '11', name: '高原徒步全记录' }, published_at: iso(now - 20 * 864e5), status: 6 },
+      post(40, 21, 2 * hour, '攒了一整年的富士山，按四季剪成四集。\n前两集今天放上来，后两集这周补齐。', [photo('mountain5'), photo('snow10'), photo('sunrise17')]),
+      post(39, 20, 26 * hour, '光照不到的地方，也有四季。\n更新到第二集，这一集讲会发光的水母。', [photo('jelly5'), photo('jelly16'), photo('reef13'), photo('turtle11')]),
+      post(38, 19, 3.2 * day, '一头鲸的一生，剪成了五十二分钟。先看一小段。', [], { media_type: 2, video_url: URL.createObjectURL(new Blob([Uint8Array.from(atob(window.__DEMO_CLIP__), c => c.charCodeAt(0))], { type: 'video/mp4' })) }),
+      post(37, 18, 5.1 * day, '两年里走过的老房子，按屋檐分的集。', [photo('temple1'), photo('temple14'), photo('temple18'), photo('temple3'), photo('temple9'), photo('shrine0'), photo('shrine13'), photo('shrine3'), photo('lantern0')]),
+      post(36, 17, 9 * day, '海拔 4700 米的垭口，风大到站不住。全程六天的记录都在文件夹里。', [photo('back13'), photo('back16'), photo('snow9')], { status: 6 }),
+      post(35, 16, 14 * day, '两千公里，没有一个红绿灯。', [photo('desert17'), photo('desert14')]),
+      post(34, 15, 16 * day, '夜航城市，第一支试水。', [], { media_type: 2, published_at: null, status: 3 }),
+      post(33, 14, 20 * day, '唐朝诡事录全 24 集整理好了，按播出顺序排列。', []),
+      post(30, 11, 41 * day, '第一次来的朋友先看这条：\n想安静就看海，想出门就看高原，睡前看老城。\n每个系列都按集数排好了，保存之后直接从第一集看。', [photo('theatre12')], { pinned: true, pinned_at: 1 }),
     ],
   }
+  for (const p of db.posts) {
+    const f = db.folders.find(f => f.id === p.folder.id)
+    f.post_id = p.id
+    p.folder.name = f.name
+  }
+  window.__DEMO_DB__ = db // for homepage.js
+
   // The folder's videos in the KOL's order: position, then id (videos from before v1.5 are all 0).
   const ordered = fid => [...db.videos[fid]].sort((a, b) => a.position - b.position || a.id - b.id)
   const findVideo = vid => {
@@ -149,17 +166,41 @@
       found.list.splice(found.i, 1)
       return json(204)
     }
-    if (path === '/posts' && m === 'GET') return json(200, page(db.posts, query))
+    if (path === '/posts' && m === 'GET') {
+      const at = p => p.published_at ?? p.created_at
+      return json(200, page([...db.posts].sort((a, b) => at(b).localeCompare(at(a)) || b.id - a.id), query))
+    }
     if (path === '/posts' && m === 'POST') {
       const f = db.folders.find(f => f.id === body.folder_id)
       if (!f) return err(404, 'NOT_FOUND')
       if (f.post_id) return err(409, 'FOLDER_HAS_POST')
-      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, status: body.media_count ? 1 : 5, slots: body.media_count, got: 0 }
+      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, created_at: iso(Date.now()), pinned: false, pinned_at: 0, status: body.media_count ? 1 : 5, edit_status: null }
       if (!body.media_count) p.published_at = iso(Date.now())
       f.post_id = p.id
       db.posts.unshift(p)
-      const max = body.media_type === 2 ? 50 * MB : 20 * MB
-      return json(201, { post: p, uploads: Array.from({ length: body.media_count }, (_, n) => upload('post', { p, n }, max)) })
+      p.next = { text: p.text, media_type: p.media_type, urls: Array(body.media_count).fill(null) }
+      return json(201, { post: p, uploads: p.next.urls.map((_, n) => upload('post', { p, version: p.next, n }, body.media_type === 2 ? 50 * MB : 20 * MB)) })
+    }
+    if ((x = path.match(/^\/posts\/(\d+)$/)) && m === 'PUT') {
+      const p = db.posts.find(p => p.id === x[1])
+      if (!p) return err(404, 'NOT_FOUND')
+      if (p.status < 5) return err(409, 'INVALID_STATE')
+      const live = p.media_type === 2 ? [p.video_url] : p.image_urls
+      const { media_type: type, media_count: count, keep } = body
+      if (!type && !trim(body.text)) return err(400, 'INVALID_ARGUMENT', 'text')
+      if (count < [0, 1, 1][type] || count > [0, 9, 1][type]) return err(400, 'INVALID_ARGUMENT', 'media_count')
+      if (keep.length > count || (keep.length && type !== p.media_type) || keep.some((k, i) => !live[k] || k <= (keep[i - 1] ?? -1))) return err(400, 'INVALID_ARGUMENT', 'keep')
+      // The new version waits beside the live one; a second edit takes the place of the first.
+      p.next = { text: trim(body.text), media_type: type, urls: [...keep.map(k => live[k]), ...Array(count - keep.length).fill(null)] }
+      p.edit_status = count > keep.length ? 1 : null
+      if (count === keep.length) publish(p)
+      return json(200, { post: p, uploads: p.next ? p.next.urls.flatMap((u, n) => u ? [] : upload('post', { p, version: p.next, n }, type === 2 ? 50 * MB : 20 * MB)) : [] })
+    }
+    if ((x = path.match(/^\/posts\/(\d+)\/pinned$/))) {
+      const p = db.posts.find(p => p.id === x[1])
+      if (!p) return err(404, 'NOT_FOUND')
+      if (body.pinned !== p.pinned) Object.assign(p, { pinned: body.pinned, pinned_at: body.pinned ? Date.now() : 0 })
+      return json(200, p)
     }
     if ((x = path.match(/^\/posts\/(\d+)\/hidden$/))) {
       const p = db.posts.find(p => p.id === x[1])
@@ -180,15 +221,19 @@
 
   const dataURL = blob => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob) })
 
+  const head = async blob => String.fromCharCode(...new Uint8Array(await blob.slice(0, 12).arrayBuffer()))
+  async function isImage(blob) {
+    const s = await head(blob)
+    return s.startsWith('\xff\xd8\xff') || s.startsWith('\x89PNG') || (s.startsWith('RIFF') && s.slice(8, 12) === 'WEBP') ||
+      (s.slice(4, 8) === 'ftyp' && ['heic', 'heix', 'mif1'].includes(s.slice(8, 12)))
+  }
+
   // The cover rules of the worker: whitelisted formats only (415), decodable (422), not so thin that the
   // fill would hold more than 50 million pixels (422), then turned upright, scaled to fill 960x540 and
   // centre-cropped. The real worker writes webp; a browser that cannot encode webp gives png here.
   async function makeCover(blob) {
-    const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
-    const s = String.fromCharCode(...head)
-    const ok = (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) || s.startsWith('\x89PNG') ||
-      (s.startsWith('RIFF') && s.slice(8, 12) === 'WEBP') || (s.slice(4, 8) === 'ftyp' && ['heic', 'heix', 'mif1'].includes(s.slice(8, 12)))
-    if (!ok) return { status: 415 }
+    const s = await head(blob)
+    if (!(await isImage(blob))) return { status: 415 }
     let img
     try {
       img = await createImageBitmap(blob, { imageOrientation: 'from-image' })
@@ -224,15 +269,33 @@
       setTimeout(() => { target.status = 3; target.duration_sec = 600 + Math.floor(Math.random() * 1800) }, 6000)
       return
     }
-    const { p, n } = target
-    if (p.media_type === 2) {
-      p.status = 2
-      p.video_url = URL.createObjectURL(blob)
-      setTimeout(() => { p.status = 5; p.published_at = iso(Date.now()) }, 5000)
-      return
+    const { p, version, n } = target
+    if (p.next !== version || !db.posts.includes(p)) return 404 // a newer edit, or the post was deleted
+    const progress = s => (p.status < 5 ? (p.status = s) : (p.edit_status = s))
+    if (version.media_type === 1 && !(await isImage(blob))) {
+      progress(3)
+      p.next = null
+      return 415
     }
-    p.image_urls[n] = await dataURL(blob)
-    if (++p.got === p.slots) { p.status = 5; p.published_at = iso(Date.now()) }
+    version.urls[n] = version.media_type === 1 ? await dataURL(blob) : URL.createObjectURL(blob)
+    if (version.urls.includes(null) || p.next !== version) return
+    if (version.media_type === 1) return publish(p)
+    progress(2)
+    setTimeout(() => p.next === version && db.posts.includes(p) && publish(p), 5000)
+  }
+
+  // The new version replaces what readers see, in one step. Other files than before mean a new id.
+  function publish(p) {
+    const { text, media_type, urls } = p.next
+    const live = p.media_type === 2 ? [p.video_url] : p.image_urls
+    if (p.status >= 5 && (urls.length !== live.length || urls.some((u, i) => u !== live[i]))) {
+      p.id = String(++id)
+      db.folders.find(f => f.id === p.folder.id).post_id = p.id
+    }
+    Object.assign(p, {
+      text, media_type, image_urls: media_type === 1 ? urls : [], video_url: media_type === 2 ? urls[0] : null,
+      status: 5, published_at: iso(Date.now()), edit_status: null, next: null,
+    })
   }
 
   // A minimal tus server behind XMLHttpRequest, throttled so the progress bar is visible.
@@ -296,7 +359,7 @@
   window.addEventListener('DOMContentLoaded', () => {
     const b = document.createElement('button')
     b.textContent = '演示：别处往当前文件夹加一个视频'
-    b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9;font-size:12px;padding:4px 10px;opacity:.85'
+    b.style.cssText = 'position:fixed;right:16px;bottom:56px;z-index:9;font-size:12px;padding:4px 10px;opacity:.85'
     b.onclick = () => {
       const fid = (location.hash.match(/#\/folders\/(\d+)/) || [])[1]
       const list = db.videos[fid]
@@ -309,6 +372,9 @@
       b.textContent = '已加：现在拖动一次试试'
       setTimeout(() => (b.textContent = '演示：别处往当前文件夹加一个视频'), 3000)
     }
+    const show = () => (b.style.display = location.hash.startsWith('#/folders/') ? '' : 'none')
+    addEventListener('hashchange', show)
+    show()
     document.body.appendChild(b)
   })
 })()

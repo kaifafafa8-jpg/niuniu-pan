@@ -422,7 +422,7 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 		case p.mediaType == media.PostVideo:
 			err = w.finishVideo(ctx, job{post: true, id: id}, path, "")
 		default:
-			err = w.finishPostImage(ctx, id, c.Slot, path)
+			err = w.finishPostImage(ctx, id, p, c.Slot, path)
 		}
 	}
 	if retryable(err) {
@@ -517,7 +517,7 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 // publishes the post if this was the last missing image. A rejected image (415/422) fails the post at
 // once (1 -> 3) and removes its stored images. If the post was deleted or failed meanwhile, the image
 // just stored is removed again (concurrency rule 1).
-func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, path string) error {
+func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo, slot int, path string) error {
 	dir, err := w.convertImage(ctx, path, postImageThumb)
 	if dir != "" {
 		defer w.box.removeTree(dir)
@@ -541,12 +541,17 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, p
 	if err := w.putImage(ctx, dir, key); err != nil {
 		return err
 	}
-	status, _, err := w.st.completeImage(ctx, postID, func(count int) (int, error) {
-		// The post's row lock is held meanwhile, blocking hide, delete and saves of it: keep it short.
-		lctx, cancel := context.WithTimeout(ctx, listTimeout)
-		defer cancel()
-		return w.storedImages(lctx, prefix, count)
-	}, w.Now().UTC().Truncate(time.Second))
+	var status int
+	if p.edit {
+		status, err = w.completeEdit(ctx, postID, prefix, p.mediaCount)
+	} else {
+		status, _, err = w.st.completeImage(ctx, postID, func(count int) (int, error) {
+			// The post's row lock is held meanwhile, blocking hide, delete and saves of it: keep it short.
+			lctx, cancel := context.WithTimeout(ctx, listTimeout)
+			defer cancel()
+			return w.storedImages(lctx, prefix, count)
+		}, w.Now().UTC().Truncate(time.Second))
+	}
 	if err != nil {
 		return err // the post stays uploading; this image is finished again later (see finish)
 	}
@@ -564,6 +569,24 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, slot int, p
 		slog.Error("remove image of a gone post (the daily sweep retries)", "post_id", postID, "err", derr.Error())
 	}
 	return err
+}
+
+// completeEdit puts the edit row in its post's place if the image just stored was its last one, and returns
+// the row's status then (0 when it is gone). The images are counted before Replace locks the published post,
+// so readers' saves never wait for COS. Images finishing together all store first and count second, so the
+// last one sees them all; if several do, Replace lets one through.
+func (w *Worker) completeEdit(ctx context.Context, editID uint64, prefix string, count int) (int, error) {
+	n, err := w.storedImages(ctx, prefix, count)
+	if err != nil {
+		return 0, err
+	}
+	if n == count {
+		if _, err := w.replacePost(ctx, editID, postUploading); err != nil {
+			return 0, err
+		}
+	}
+	p, err := w.st.post(ctx, editID)
+	return p.status, err
 }
 
 // listTimeout bounds the COS listing done under a post's row lock.

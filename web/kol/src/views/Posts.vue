@@ -1,20 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { api, errorText, fetchAll, pager, poll, remove as del, run, type Folder, type KolPost, type Upload } from '../api'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { api, errorText, fetchAll, pager, poll, run, type Folder, type KolPost } from '../api'
 import { postStatus, time } from '../format'
-import { active, cancel, send, uploads } from '../upload'
+import { active, cancel, uploads } from '../upload'
+import PostForm from './PostForm.vue'
 
 const posts = ref<KolPost[]>([])
 const folders = ref<Folder[]>([])
 const error = ref('')
-
 const free = computed(() => folders.value.filter(f => !f.post_id))
-const folderId = ref('')
-const text = ref('')
-const mediaType = ref(0)
-const files = ref<File[]>([])
-const formError = ref('')
-const busy = ref(false)
 
 const list = pager('/posts', posts, error)
 const { more, next } = list
@@ -32,71 +26,65 @@ async function load() {
   }
 }
 
-poll(load, () => posts.value.some(p => p.status === 2))
+// Also in status 1: a post can stay there after its last file was sent (the worker retries a failed finish),
+// and the reload at the end of an upload can fail.
+poll(load, () => posts.value.some(p => [p.status, p.edit_status].some(s => s === 1 || s === 2)))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(load)
 
-function pickFiles(ev: Event) {
-  files.value = [...((ev.target as HTMLInputElement).files ?? [])]
+const created = ref(0) // a new form after each post
+const editing = ref<KolPost>()
+const dialog = ref<HTMLDialogElement>()
+const form = ref<InstanceType<typeof PostForm>>()
+
+async function edit(p: KolPost) {
+  editing.value = p
+  await nextTick()
+  dialog.value!.showModal()
+}
+function close() {
+  if (!form.value?.dirty() || confirm('放弃这次修改？')) dialog.value!.close()
 }
 
-// Checked here so that a doomed post is never created: the worker would reject the file only after
-// the post exists, leaving a failed post to delete.
-function checkFiles(): string {
-  const MB = 1024 * 1024
-  if (mediaType.value === 1) {
-    if (files.value.length < 1 || files.value.length > 9) return '请选择 1–9 张图片'
-    if (files.value.some(f => f.size > 20 * MB)) return '每张图片不超过 20MB'
-  }
-  if (mediaType.value === 2) {
-    if (files.value.length !== 1) return '请选择 1 个视频'
-    if (files.value[0].size > 50 * MB) return '视频不超过 50MB'
-  }
-  if (mediaType.value === 0 && !text.value.trim()) return '纯文字帖必须有正文'
-  return ''
+const sending = (p: KolPost) => [...uploads.entries()].filter(([k]) => k.startsWith(`post:${p.id}:`)).map(([, v]) => v)
+// Posts that wait for files this page is not sending: it was closed mid-upload. Judged as each list
+// arrives, because after an upload ends its post still looks unfinished until the list is read again.
+const lost = ref(new Set<string>())
+watch(posts, all => (lost.value = new Set(all.filter(p => !sending(p).length).map(p => p.id))))
+// Why the upload of a post failed. Once one file is refused, the others only get 上传已失效.
+function failure(p: KolPost) {
+  const errors = sending(p).flatMap(v => v.error ?? [])
+  return errors.find(e => e !== '上传已失效') ?? errors[0]
 }
 
-async function create() {
-  formError.value = checkFiles()
-  if (formError.value) return
-  const chosen = mediaType.value === 0 ? [] : files.value
-  let r: { post: KolPost; uploads: Upload[] }
-  busy.value = true
-  try {
-    r = await api('POST', '/posts', {
-      folder_id: folderId.value, text: text.value, media_type: mediaType.value, media_count: chosen.length,
-    })
-  } catch (e) {
-    formError.value = errorText(e)
-    return
-  } finally {
-    busy.value = false
-  }
-  folderId.value = ''
-  text.value = ''
-  files.value = []
-  mediaType.value = 0 // also drops the file input, which would still show the old selection
-  // Slot n is file n; the worker publishes the post once every slot has arrived.
-  chosen.forEach((f, n) => send(`post:${r.post.id}:${n}`, f, r.uploads[n]))
-  load()
+// state is the status column. While an edit is on its way the post itself is still the old version, so
+// its own status stays and the edit gets a second line.
+type State = { text: string; bad: boolean }
+function progress(p: KolPost, what: string, advice: string): State {
+  const mine = sending(p)
+  const failed = failure(p)
+  if (failed) return { text: `${what}${failed}，${advice}`, bad: true }
+  if (lost.value.has(p.id)) return { text: `${what}上传未完成，${advice}`, bad: true }
+  const percent = mine.length ? mine.reduce((s, v) => s + v.percent, 0) / mine.length : 100
+  return { text: `${what}上传中 ${Math.floor(percent)}%`, bad: false }
 }
-
-// state is the status column: upload progress or failure while the post is still uploading, else its status.
-function state(p: KolPost): { text: string; bad: boolean } {
-  if (p.status !== 1) return { text: postStatus[p.status], bad: p.status === 3 }
-  const mine = [...uploads.entries()].filter(([k]) => k.startsWith(`post:${p.id}:`)).map(([, v]) => v)
-  const failed = mine.find(v => v.error)
-  if (failed) return { text: `${failed.error}，请删除帖子后重新发布`, bad: true }
-  if (!mine.length) return { text: '上传未完成，请删除帖子后重新发布', bad: true } // the page was closed mid-upload
-  return { text: `上传中 ${Math.floor(mine.reduce((s, v) => s + v.percent, 0) / mine.length)}%`, bad: false }
+const state = (p: KolPost): State =>
+  p.status === 1 ? progress(p, '', '请删除帖子后重新发布') : { text: postStatus[p.status], bad: p.status === 3 }
+function editState(p: KolPost): State | null {
+  if (p.edit_status === null) return null
+  if (p.edit_status === 3) return { text: `新版${failure(p) ?? '处理失败'}，线上还是旧版，请重新编辑`, bad: true }
+  const s = p.edit_status === 2 ? { text: '新版处理中', bad: false } : progress(p, '新版', '线上还是旧版，请重新编辑')
+  return s.bad || p.status === 5 ? s : { ...s, text: `${s.text}，完成后恢复显示` } // hidden: publishing shows it again
 }
 
 const setHidden = (p: KolPost, hidden: boolean) => run(error, load, () => api('PUT', `/posts/${p.id}/hidden`, { hidden }))
+const setPinned = (p: KolPost, pinned: boolean) => run(error, load, () => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
 
 function remove(p: KolPost) {
   if (!confirm('删除这条帖子？文件夹和已保存它的用户不受影响。')) return
   run(error, load, async () => {
-    await del(`/posts/${p.id}`)
+    // Not api.remove: NOT_FOUND may also mean that an edit has just replaced the post under a new id.
+    await api('DELETE', `/posts/${p.id}`)
     cancel(`post:${p.id}:`)
   })
 }
@@ -105,29 +93,12 @@ function remove(p: KolPost) {
 <template>
   <section>
     <h2>发帖</h2>
-    <form @submit.prevent="create">
-      <label>挂载的文件夹（每个文件夹只能挂一条帖子）</label>
-      <select v-model="folderId" required>
-        <option value="" disabled>{{ free.length ? '选择文件夹' : '没有可用的文件夹，先去【文件】新建' }}</option>
-        <option v-for="f in free" :key="f.id" :value="f.id">{{ f.name }}</option>
-      </select>
-      <label>正文</label>
-      <textarea v-model="text" maxlength="2000" />
-      <label>媒体</label>
-      <div>
-        <label class="choice"><input v-model="mediaType" type="radio" :value="0" @change="files = []" />纯文字</label>
-        <label class="choice"><input v-model="mediaType" type="radio" :value="1" @change="files = []" />图片（1–9 张，每张不超过 20MB）</label>
-        <label class="choice"><input v-model="mediaType" type="radio" :value="2" @change="files = []" />视频（1 个，不超过 50MB）</label>
-      </div>
-      <input v-if="mediaType === 1" :key="1" type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" multiple @change="pickFiles" />
-      <input v-if="mediaType === 2" :key="2" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" @change="pickFiles" />
-      <p v-if="formError" class="err">{{ formError }}</p>
-      <p style="margin-top: 20px"><button class="primary" :disabled="busy">发布</button></p>
-    </form>
+    <PostForm :key="created" :folders="free" @done="created++, load()" />
   </section>
 
   <section>
     <h3>我的帖子</h3>
+    <p class="muted">置顶的帖子排在你主页的最前面，可以置顶多条，后置顶的在上面。</p>
     <p v-if="error" class="err">{{ error }}</p>
     <div v-if="posts.length" class="scroll"><table>
       <tr><th></th><th>正文</th><th>文件夹</th><th>状态</th><th>发布时间</th><th></th></tr>
@@ -138,11 +109,19 @@ function remove(p: KolPost) {
             <video v-if="p.media_type === 2 && p.video_url" :src="p.video_url" class="thumb" preload="metadata" />
           </template>
         </td>
-        <td class="wrap" style="white-space: pre-wrap">{{ p.text.length > 80 ? p.text.slice(0, 80) + '…' : p.text }}</td>
-        <td>{{ p.folder.name }}</td>
-        <td :class="{ err: state(p).bad }">{{ state(p).text }}</td>
-        <td class="muted">{{ time(p.published_at) }}</td>
-        <td class="actions">
+        <td class="wrap" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span>{{ p.text.length > 80 ? p.text.slice(0, 80) + '…' : p.text }}</td>
+        <td class="narrow">{{ p.folder.name }}</td>
+        <td>
+          <span :class="{ err: state(p).bad }">{{ state(p).text }}</span>
+          <div v-if="editState(p)" class="note muted" :class="{ err: editState(p)!.bad }">{{ editState(p)!.text }}</div>
+        </td>
+        <td class="muted narrow">{{ time(p.published_at) }}</td>
+        <td class="actions many">
+          <template v-if="p.status >= 5">
+            <button :disabled="editState(p)?.bad === false" @click="edit(p)">编辑</button>
+            <button v-if="p.pinned" @click="setPinned(p, false)">取消置顶</button>
+            <button v-else-if="p.status === 5" @click="setPinned(p, true)">置顶</button>
+          </template>
           <button v-if="p.status === 5" @click="setHidden(p, true)">隐藏</button>
           <button v-if="p.status === 6" @click="setHidden(p, false)">取消隐藏</button>
           <button @click="remove(p)">删除</button>
@@ -152,4 +131,15 @@ function remove(p: KolPost) {
     <p v-else class="empty">还没有帖子。</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
+
+  <!-- closedby: Chrome lets a page prevent cancel only once. cancel: the back button of Android, where closedby is unknown.
+       Reload on close: the post may have been replaced under a new id meanwhile, by an edit on another device. -->
+  <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="$event.isComposing || close()" @cancel.self.prevent="close" @close="editing = undefined, load()">
+    <h3 id="edit-title">编辑帖子</h3>
+    <p v-if="editing.edit_status" class="muted">上一次修改没有成功，这里是线上的版本。</p>
+    <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close()">
+      <button type="button" @click="close">取消</button>
+      <span class="muted">重新发布后，{{ editing.status === 6 ? '帖子恢复显示，' : '' }}发布时间变成现在。</span>
+    </PostForm>
+  </dialog>
 </template>

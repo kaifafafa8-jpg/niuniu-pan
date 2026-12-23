@@ -27,7 +27,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `CDN_AUTH_KEY` | 域名3 的 A 型鉴权密钥。CDN 控制台的鉴权有效时间必须设为 6 小时（签名时间戳 = `/play` 签发时间）；公式待 T9 实测确认 |
 | `CONTENT_MASTER_KEY` | 内容主密钥（版本 1），十六进制，恰好 32 字节，用于解开 `videos.enc_key`；转码机用同一把加密 |
 | `COS_VIDEO_BUCKET` | 私有桶（付费 HLS 分片）的访问地址，例如 `https://name-1250000000.cos.ap-shanghai.myqcloud.com`。API 只用它删除已删视频的分片 |
-| `COS_PUBLIC_BUCKET` | 公开桶（头像、视频封面、帖子媒体）的访问地址。API 只用它删除已删帖子的媒体和已删视频的封面 |
+| `COS_PUBLIC_BUCKET` | 公开桶（头像、视频封面、帖子媒体）的访问地址。API 用它删除已删或被替换的帖子的媒体、已删视频的封面，以及编辑帖子时复制保留的图片，所以密钥在这个桶上要有读、写、删权限 |
 | `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥 |
 
 服务监听 `127.0.0.1:8080`，由同机 Nginx 终止 TLS 并设置 `X-Real-IP`。启动时自动执行数据库迁移。
@@ -42,7 +42,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 | 变量 | 说明 |
 | --- | --- |
-| `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE |
+| `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE，外加 `posts` 的 DELETE（帖子编辑完成时删除被取代的旧记录）。从 v1.7 升级时依次：执行 `GRANT DELETE ON <库名>.posts TO <转码机账号>`，停转码机，部署 API（它启动时加新字段），再启动新的转码机。旧转码机不认识编辑，会把新版本当成新帖子发布，却不替换旧帖子 |
 | `DRIVE_HOST` | 域名2。tus 入口在 `upload.域名2`，只允许 `https://kol.域名2`（KOL 后台）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子公开目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |

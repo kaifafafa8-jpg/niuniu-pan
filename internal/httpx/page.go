@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Page is a parsed cursor-pagination request. Cursor is nil on the first page.
@@ -43,6 +44,21 @@ func ParsePage(r *http.Request, want int) (Page, error) {
 // a bad argument: no server-issued cursor holds one, and past this end the driver fails, which would
 // surface as 500.
 const MaxDatetimeUnix = 253402300799
+
+// ParseTimeCursor reads the two cursor fields of a list sorted by (time, id); times are Unix seconds.
+func ParseTimeCursor(sec, id string) (time.Time, uint64, error) {
+	t, err1 := strconv.ParseInt(sec, 10, 64)
+	n, err2 := strconv.ParseUint(id, 10, 64)
+	if err1 != nil || err2 != nil || t < 0 || t > MaxDatetimeUnix {
+		return time.Time{}, 0, InvalidArgument("cursor")
+	}
+	return time.Unix(t, 0).UTC(), n, nil
+}
+
+// TimeCursor is the cursor fields that ParseTimeCursor reads.
+func TimeCursor(t time.Time, id uint64) []string {
+	return []string{strconv.FormatInt(t.Unix(), 10), strconv.FormatUint(id, 10)}
+}
 
 // Cursor encodes the sort key of the last item; clients must treat it as opaque.
 func Cursor(fields ...string) string {

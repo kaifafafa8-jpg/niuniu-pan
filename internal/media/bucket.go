@@ -21,6 +21,7 @@ type Object struct {
 // Tencent COS; COS is the single production implementation (mediatest.Bucket is the fake).
 type Bucket interface {
 	Put(ctx context.Context, key string, f *os.File, contentType string) error
+	Copy(ctx context.Context, from, to string) error
 	Delete(ctx context.Context, keys []string) error
 	List(ctx context.Context, prefix string, fn func(Object) error) error
 }
@@ -47,7 +48,10 @@ func DeleteKeys(ctx context.Context, b Bucket, keys []string) error {
 }
 
 // COS is a Tencent COS bucket. UNVERIFIED against a live bucket until spike T9.
-type COS struct{ c *cos.Client }
+type COS struct {
+	c    *cos.Client
+	host string
+}
 
 // NewCOS takes the bucket URL as shown in the COS console, e.g. https://name-1250000000.cos.ap-shanghai.myqcloud.com
 func NewCOS(bucketURL, secretID, secretKey string) (*COS, error) {
@@ -55,7 +59,7 @@ func NewCOS(bucketURL, secretID, secretKey string) (*COS, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &COS{c: cos.NewClient(&cos.BaseURL{BucketURL: u}, &http.Client{
+	return &COS{host: u.Host, c: cos.NewClient(&cos.BaseURL{BucketURL: u}, &http.Client{
 		Timeout:   10 * time.Minute,
 		Transport: &cos.AuthorizationTransport{SecretID: secretID, SecretKey: secretKey},
 	})}, nil
@@ -70,6 +74,12 @@ func (b *COS) Put(ctx context.Context, key string, f *os.File, contentType strin
 	_, err = b.c.Object.Put(ctx, key, f, &cos.ObjectPutOptions{
 		ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: contentType, ContentLength: fi.Size()},
 	})
+	return err
+}
+
+// Copy duplicates an object inside the bucket; its content type is copied with it.
+func (b *COS) Copy(ctx context.Context, from, to string) error {
+	_, _, err := b.c.Object.Copy(ctx, to, b.host+"/"+from, nil)
 	return err
 }
 

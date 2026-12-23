@@ -3,6 +3,7 @@ package mediatest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"sort"
@@ -20,7 +21,7 @@ type Bucket struct {
 	Now func() time.Time
 	// OnPut, if set before use, runs after each Put stored its object (from the uploader's goroutine).
 	OnPut func(key string)
-	// PutErr, if set before use, runs before each Put; an error fails the Put and nothing is stored.
+	// PutErr, if set before use, runs before each Put and Copy; an error fails it and nothing is stored.
 	PutErr func(key string) error
 }
 
@@ -47,6 +48,22 @@ func (b *Bucket) Put(ctx context.Context, key string, f *os.File, contentType st
 	if b.OnPut != nil {
 		b.OnPut(key)
 	}
+	return nil
+}
+
+func (b *Bucket) Copy(ctx context.Context, from, to string) error {
+	if b.PutErr != nil {
+		if err := b.PutErr(to); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, ok := b.objects[from]
+	if !ok {
+		return errors.New("copy: no object " + from)
+	}
+	b.objects[to] = entry{data: e.data, modified: b.Now()}
 	return nil
 }
 
