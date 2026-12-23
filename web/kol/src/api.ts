@@ -161,5 +161,8 @@ export type KolVideo = {
 
 export type KolPost = {
   id: string; text: string; media_type: number; image_urls: string[]; video_url: string | null
-  folder: { id: string; name: string }; published_at: string | null; status: number
+  folder: { id: string; name: string }; published_at: string | null; pinned: boolean; status: number
+  // The last edit, while its new files are uploaded (1) or processed (2), or after they failed (3). Until it
+  // is done, everything above is the version readers still see; then the post is replaced under a new id.
+  edit_status: number | null
 }

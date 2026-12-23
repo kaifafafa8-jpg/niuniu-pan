@@ -89,7 +89,15 @@ td.actions { white-space: nowrap; text-align: right; padding-right: 0; }
 td.actions button { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
 .empty { margin-top: 20px; padding: 32px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center; }
 .tag { display: inline-block; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; line-height: 20px; color: var(--muted); }
-input[type=file] { margin-top: 12px; font: inherit; color: var(--muted); }
+.pin { margin-right: 8px; border-color: var(--clay); color: var(--clay); }
+.media { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.media figure { position: relative; margin: 0; }
+.media img, .media video, .media .add { width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 6px; }
+.media img, .media video { display: block; object-fit: cover; background: #f0eee6; font-size: 12px; overflow-wrap: anywhere; }
+.media figure button { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: none; border-radius: 50%; background: rgba(31, 30, 29, .7); color: #fff; font-size: 12px; line-height: 24px; }
+.media .add { display: grid; place-items: center; border-style: dashed; color: var(--muted); }
+dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 28px 32px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); }
+dialog::backdrop { background: rgba(31, 30, 29, .4); }
 .thumb { width: 56px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; display: block; }
 .cover { width: 96px; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: #f0eee6; color: var(--muted); }
 .cover.small { width: 64px; flex: none; }
@@ -119,5 +127,6 @@ progress::-moz-progress-bar { background: var(--ink); }
   nav button.quiet { margin: 0 0 0 auto; white-space: nowrap; }
   .shell main { padding: 24px 16px 64px; }
   table { display: block; overflow-x: auto; }
+  dialog { padding: 20px; }
 }
 </style>
