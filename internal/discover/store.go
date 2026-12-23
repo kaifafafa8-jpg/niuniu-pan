@@ -87,9 +87,10 @@ func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit
 	return s.page(ctx, from, order, args, limit)
 }
 
-// FollowingFeed lists published posts of the KOLs the user follows, newest first.
+// FollowingFeed lists published posts of the KOLs the user follows, newest first. STRAIGHT_JOIN: for a user who
+// follows many, MySQL would rather read the posts of everyone, newest first, down to where the page starts.
 func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCursor, limit int) ([]PostRow, error) {
-	from := `follows fo JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND p.status = ?`
+	from := `follows fo STRAIGHT_JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND p.status = ?`
 	args := []any{userID, StatusPublished}
 	if after != nil {
 		from += ` AND ` + olderPost
