@@ -1,0 +1,238 @@
+import type { Locator } from '@playwright/test'
+import { back, clip, expect, gate, heard, images, kol, open, posts, tell, test, texts, words } from './page'
+
+const film = (v: Locator) => v.evaluate((v: HTMLVideoElement) => ({ paused: v.paused, muted: v.muted, loop: v.loop, at: v.currentTime }))
+async function playing(v: Locator) {
+  const { at } = await film(v)
+  await expect.poll(async () => (await film(v)).at).toBeGreaterThan(at + 0.2)
+}
+const box = (l: Locator) => l.evaluate(e => {
+  const { left, top, right, bottom, width, height } = e.getBoundingClientRect()
+  return { left, top, right, bottom, width, height }
+})
+
+test('AC48_推荐是全部帖子_关注只有已关注的_都按时间_翻到底不重复', async ({ page, app, api }) => {
+  const a = kol('山野厨房'), b = kol('猫片研究所')
+  api.posts = Array.from({ length: 45 }, (_, i) => words(i % 2 ? b : a, `第 ${45 - i} 条`))
+  api.followed = [b]
+  const toTheEnd = () => expect(async () => {
+    await app.locator('.posts:not(.off)').evaluate(e => e.scrollTo(0, e.scrollHeight))
+    await expect(app.locator('.posts:not(.off)')).toContainText('没有更多了', { timeout: 200 })
+  }).toPass()
+  await open(page)
+  await toTheEnd()
+  await expect(texts(app)).toHaveText(api.posts.map(p => p.text))
+
+  await app.getByRole('tab', { name: '关注' }).click()
+  await toTheEnd()
+  await expect(texts(app)).toHaveText(api.posts.filter(p => p.kol === b).map(p => p.text))
+})
+
+test('AC48_刚关注的人_切到关注就能看到_取关后就没有', async ({ page, app, api }) => {
+  const a = kol('山野厨房'), b = kol('猫片研究所')
+  api.posts = [words(a, '饺子'), words(b, '橘猫')]
+  await open(page)
+  await app.getByRole('tab', { name: '关注' }).click()
+  await expect(app.locator('.blank')).toContainText('这里还没有帖子')
+  await app.getByRole('button', { name: '去推荐' }).click()
+  await posts(app).nth(1).getByRole('button', { name: '关注' }).click()
+  await app.getByRole('tab', { name: '关注' }).click()
+  await expect(texts(app)).toHaveText(['橘猫'])
+
+  await posts(app).getByRole('button', { name: '已关注' }).click()
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await app.getByRole('tab', { name: '关注' }).click()
+  await expect(app.locator('.blank')).toBeVisible()
+})
+
+test('AC49_顶部横排已关注的人_后关注的在前_点击进主页', async ({ page, app, api }) => {
+  const [a, b, c] = ['山野厨房', '猫片研究所', '老周纪录片'].map(name => kol(name))
+  api.posts = [a, b, c].map(k => words(k, `${k.name}的帖子`))
+  await open(page)
+  const row = app.locator('.posts:not(.off) .following')
+  const button = (n: number) => posts(app).nth(n).locator('.follow')
+  await expect(button(0)).toHaveText('关注')
+  await expect(row).toHaveCount(0)
+  await button(0).click()
+  await expect(button(0)).toHaveText('已关注')
+  await button(2).click()
+  await button(1).click()
+  await expect(row.getByRole('button')).toHaveText(['猫片研究所', '老周纪录片', '山野厨房'].map(name => new RegExp(name)))
+  const [first, second] = [await box(row.getByRole('button').nth(0)), await box(row.getByRole('button').nth(1))]
+  expect(second.top).toBe(first.top)
+  expect(second.left).toBeGreaterThanOrEqual(first.right)
+  await button(2).click()
+  await expect(row.getByRole('button')).toHaveText([/猫片研究所/, /山野厨房/])
+
+  await row.getByRole('button', { name: '山野厨房' }).click()
+  await expect(app.locator('.profile h1')).toHaveText('山野厨房')
+})
+
+test('AC50_图片横排等高_保持比例_加载之前就占好位置', async ({ page, app, api }) => {
+  const [loaded, load] = gate()
+  api.hold = call => (call === 'static' ? loaded : undefined)
+  const sizes: [number, number][] = [[1600, 900], [900, 1600], [1000, 1000]]
+  api.posts = [images(kol('山野厨房'), '三张图', ...sizes), images(kol('猫片研究所'), '一张宽图', [2048, 600])]
+  await open(page)
+  const strip = posts(app).first().locator('.strip img')
+  await expect(strip).toHaveCount(3)
+  const boxes = async () => [await box(strip.nth(0)), await box(strip.nth(1)), await box(strip.nth(2)), await box(posts(app).nth(1))]
+  const before = await boxes()
+  sizes.forEach(([w, h], i) => {
+    expect(before[i].height).toBe(before[0].height)
+    expect(before[i].top).toBe(before[0].top)
+    expect(before[i].width / before[i].height).toBeCloseTo(w / h, 1)
+  })
+  load()
+  await expect.poll(() => strip.first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1600)
+  expect(await boxes()).toEqual(before)
+
+  // Alone, it is made lower until all of it shows.
+  const wide = await box(posts(app).nth(1).locator('.strip img'))
+  expect(wide.right).toBeLessThanOrEqual(390)
+  expect(wide.width / wide.height).toBeCloseTo(2048 / 600, 1)
+})
+
+test('AC50_点图片全屏浏览_左右滑_返回键关闭', async ({ page, app, api }) => {
+  api.posts = [images(kol('山野厨房'), '三张图', [1600, 900], [900, 1600], [1000, 1000])]
+  await open(page)
+  await posts(app).locator('.strip img').nth(1).click()
+  await expect(app.locator('.pswp__counter')).toHaveText('2 / 3')
+  const viewer = await box(app.locator('.pswp'))
+  expect([viewer.width, viewer.height]).toEqual([390, 844])
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: true })
+  // Again and again: while it is still opening it takes no swipe.
+  await expect(async () => {
+    await page.mouse.move(300, 400)
+    await page.mouse.down()
+    await page.mouse.move(60, 400, { steps: 5 })
+    await page.mouse.up()
+    await expect(app.locator('.pswp__counter')).toHaveText('3 / 3', { timeout: 500 })
+  }).toPass()
+  await back(page)
+  await expect(app.locator('.pswp')).toHaveCount(0)
+  expect((await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
+})
+
+test('AC50_视频滑到后静音循环播放_一次只播一个_之前不下载', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [words(a, '文字\n'.repeat(5)), images(a, '图', [900, 1600]), images(a, '图', [900, 1600]), clip(a, '视频一'), clip(a, '视频二')]
+  await open(page)
+  const [one, two] = [posts(app).nth(3).locator('video'), posts(app).nth(4).locator('video')]
+  await expect(posts(app)).toHaveCount(5)
+  const b = await box(one)
+  expect(b.width / b.height).toBeCloseTo(360 / 640, 1)
+  await expect.poll(() => one.getAttribute('poster')).toBe(api.posts[3].video_poster_url)
+  await page.waitForTimeout(500)
+  expect(api.files.filter(f => f.endsWith('.mp4'))).toEqual([])
+
+  await one.evaluate(v => v.scrollIntoView({ block: 'center' }))
+  await playing(one)
+  expect(await film(one)).toMatchObject({ paused: false, muted: true, loop: true })
+  expect((await film(two)).paused).toBe(true)
+  await two.evaluate(v => v.scrollIntoView({ block: 'center' }))
+  await playing(two)
+  expect((await film(one)).paused).toBe(true)
+})
+
+test('AC50_点视频全屏播放_有声音_从刚才的位置继续', async ({ page, app, api }) => {
+  api.posts = [clip(kol('山野厨房'), '视频')]
+  await open(page)
+  const inFeed = posts(app).locator('video'), full = app.locator('.viewer video')
+  await playing(inFeed)
+  await inFeed.evaluate((v: HTMLVideoElement) => (v.currentTime = 12))
+  await posts(app).getByRole('button', { name: '播放视频' }).click()
+  await playing(full)
+  expect(await film(full)).toMatchObject({ muted: false, loop: true })
+  expect((await film(full)).at).toBeGreaterThanOrEqual(12)
+  expect((await film(inFeed)).paused).toBe(true)
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: true })
+
+  // The picture pauses it and starts it again.
+  await app.locator('.viewer').click()
+  await expect.poll(async () => (await film(full)).paused).toBe(true)
+  await app.locator('.viewer').click()
+  await playing(full)
+  await back(page)
+  await expect(app.locator('.viewer')).toHaveCount(0)
+  await playing(inFeed)
+})
+
+test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播', async ({ page, app, api }) => {
+  api.posts = [clip(kol('山野厨房'), '视频')]
+  await open(page)
+  await posts(app).getByRole('button', { name: '播放视频' }).click()
+  const full = app.locator('.viewer video')
+  await playing(full)
+  await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
+  await expect.poll(async () => (await film(full)).paused).toBe(true)
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
+  await tell(page, { type: 'resume' })
+  await playing(full)
+
+  // The user had stopped it before the sheet: then it stays so.
+  await app.locator('.viewer').click()
+  await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
+  await tell(page, { type: 'resume' })
+  await page.waitForTimeout(500)
+  expect((await film(full)).paused).toBe(true)
+})
+
+test('AC56_主页的大图里获得资源_立即查看之后全都关掉', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [images(a, '两张图', [1600, 900], [900, 1600]), words(kol('猫片研究所'), '橘猫')]
+  await open(page)
+  await posts(app).getByRole('button', { name: a.name }).first().click()
+  await app.locator('.sub .strip img').first().click()
+  await app.locator('.pswp').getByRole('button', { name: '获得资源' }).click()
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
+  await expect(app.locator('.pswp')).toBeVisible()
+
+  await tell(page, { type: 'home' })
+  await expect(app.locator('.pswp')).toHaveCount(0)
+  await expect(app.locator('.sub')).toHaveCount(0)
+  await expect(texts(app)).toHaveText(['两张图', '橘猫'])
+  expect((await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
+})
+
+test('AC57_主页_名字和粉丝数在头像右边_关注按钮在简介下面_置顶的在前', async ({ page, app, api }) => {
+  const a = kol('山野厨房', { bio: '每周更新一道家常菜', fans: 12345 }), b = kol('猫片研究所')
+  api.posts = [words(b, '橘猫'), words(a, '新帖'), words(a, '旧帖'), words(a, '置顶的旧帖', { pinned: true })]
+  await open(page)
+  // In the feed a pinned post is one of all, in its place in time.
+  await expect(texts(app)).toHaveText(['橘猫', '新帖', '旧帖', '置顶的旧帖'])
+  await expect(posts(app).locator('.pinned')).toHaveCount(0)
+
+  await posts(app).nth(1).getByRole('button', { name: a.name }).first().click()
+  const page2 = app.locator('.sub')
+  await expect(page2.locator('.words').first()).toHaveText('每周更新一道家常菜')
+  await expect(page2.locator('.post .words')).toHaveText(['置顶的旧帖', '新帖', '旧帖'])
+  await expect(page2.locator('.post .pinned')).toHaveText(['置顶'])
+  await expect(page2.locator('.post').first().locator('.pinned')).toBeVisible()
+  const [face, name, fans, bio, follow] = await Promise.all(['.avatar', 'h1', '.fans', '.words', '.follow'].map(s => box(page2.locator(`.profile ${s}`))))
+  expect(name.left).toBeGreaterThan(face.right)
+  expect(fans.left).toBe(name.left)
+  expect(fans.top).toBeGreaterThanOrEqual(name.bottom)
+  expect(fans.bottom).toBeLessThanOrEqual(face.bottom + 1)
+  expect(bio.top).toBeGreaterThanOrEqual(face.bottom)
+  expect(follow.top).toBeGreaterThanOrEqual(bio.bottom)
+  await expect(page2.locator('.post .follow')).toHaveCount(0)
+
+  await expect(page2.locator('.fans')).toHaveText('1.2万 粉丝')
+  await page2.getByRole('button', { name: '返回' }).click()
+  await expect(app.locator('.sub')).toHaveCount(0)
+})
+
+test('AC57_关注后粉丝数加一_取关减一', async ({ page, app, api }) => {
+  const a = kol('山野厨房', { fans: 7 })
+  api.posts = [words(a, '新帖')]
+  await open(page)
+  await posts(app).getByRole('button', { name: a.name }).first().click()
+  const fans = app.locator('.sub .fans'), follow = app.locator('.profile .follow')
+  await expect(fans).toHaveText('7 粉丝')
+  await follow.click()
+  await expect(fans).toHaveText('8 粉丝')
+  await expect(follow).toHaveText('已关注')
+  await follow.click()
+  await expect(fans).toHaveText('7 粉丝')
+})

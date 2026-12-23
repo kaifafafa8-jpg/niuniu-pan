@@ -75,7 +75,10 @@ jobs:
           cache-dependency-path: web/discover/package-lock.json
       # Nearly all text on this page is KOL-written; it must never become HTML.
       - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
+      - run: npx playwright install --with-deps chromium
       - run: npm run build
         env:
           VITE_SHELL_ORIGIN: https://shell.test
+      - run: npm test
