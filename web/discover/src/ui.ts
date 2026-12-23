@@ -8,8 +8,13 @@ export function notify(text: string) {
   timer = window.setTimeout(() => (notice.value = ''), 3000)
 }
 
+// This page stays open for days in the background: what was 今天 is 昨天 when the user is back.
+const today = ref('')
+document.addEventListener('visibilitychange', () => (today.value = new Date().toDateString()))
+
 // 今天 14:30, 昨天 14:30, 2025/09/10 14:30, by the clock of this phone.
 export function when(iso: string): string {
+  void today.value // drawn anew when it changes
   const t = new Date(iso)
   const now = new Date()
   const two = (n: number) => String(n).padStart(2, '0')

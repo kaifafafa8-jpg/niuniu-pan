@@ -53,7 +53,7 @@
       const { covers = ['cow12'] } = kols.find(k => k.name === f.kol.name) || {}
       return {
         folder_id: String(500 + i), name: f.name, kol: f.kol, saved_at: iso(now - f.days * 864e5), gone: f.gone,
-        pinned_at: f.pinned ? iso(now - 864e5) : null, has_update: !!f.updated,
+        pinned: !!f.pinned, has_update: !!f.updated,
         videos: illustrate(f.videos, covers.map(key => media.photos[key].url)),
       }
     }),
@@ -72,7 +72,7 @@
     if (kept) kept.kol = json.kol
     const { n, sec, covered } = raw.folder
     return [json.folder.id, kept || {
-      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned_at: null, has_update: false,
+      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned: false, has_update: false,
       videos: illustrate(range(n, i => video(`第${i}${raw.unit}.mp4`, sec + ((i * 97) % 400), covered)), raw.covers),
     }]
   }))
@@ -80,7 +80,7 @@
   const me = () => ({ id: '10086', is_member: flags.member, member_expires_at: flags.member ? iso(now + 23 * 864e5) : null, member_days_left: flags.member ? 23 : 0, discover_token: 'mock' })
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const err = (status, code) => json(status, { error: { code, message: code } })
-  const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length, pinned_at: f.pinned_at, has_update: f.has_update })
+  const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length, pinned: f.pinned, has_update: f.has_update })
 
   // Plays the same 12 min clip for every video. hls.js gets a playlist of blob segments; the iPhone player
   // (no MediaSource) gets an mp4 instead.
@@ -137,7 +137,7 @@
     if ((x = path.match(/^\/saves\/(\d+)\/pin$/))) {
       const f = db.saves.find(f => f.folder_id === x[1])
       if (!f) return err(404, 'NOT_FOUND')
-      f.pinned_at = m === 'PUT' ? new Date().toISOString() : null
+      f.pinned = m === 'PUT'
       return json(204)
     }
     if ((x = path.match(/^\/saves\/(\d+)\/videos$/))) {

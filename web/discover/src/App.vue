@@ -77,8 +77,8 @@ button.plain:active { background: none; }
 /* The ✕ of both viewers. On its own dark ground, or it is lost on a white picture. */
 .viewer .shut svg, .pswp__button--close svg { width: 32px; height: 32px; padding: 5px; border-radius: 50%; background: rgba(0, 0, 0, .4); fill: none; stroke: #fff; stroke-width: 1.9; stroke-linecap: round; }
 /* 获得资源 in both viewers: under the picture, over the bar of the video. Its shadow is for a white picture. */
-.get-over, .pswp .pswp__button--get { width: auto; height: 44px; padding: 0 28px; border: none; border-radius: 22px; background: var(--paper); color: var(--ink); font-size: 15px; font-weight: 600; line-height: 44px; opacity: 1; box-shadow: 0 2px 16px rgba(0, 0, 0, .35); }
-.pswp .pswp__button--get { position: absolute; left: 50%; bottom: calc(var(--bottom) + 24px); transform: translateX(-50%); }
+.get-over, .pswp .pswp__button--get { width: auto; height: 44px; padding: 0 28px; border: none; border-radius: 22px; background: var(--paper); color: var(--ink); font-size: 15px; font-weight: 600; line-height: 44px; box-shadow: 0 2px 16px rgba(0, 0, 0, .35); }
+.pswp .pswp__button--get { position: absolute; left: 50%; bottom: max(24px, var(--bottom)); transform: translateX(-50%); }
 /* PhotoSwipe, with its ✕ where the video viewer has it. */
 .pswp__top-bar { top: var(--top); align-items: center; height: 56px; }
 .pswp .pswp__counter { height: 24px; margin: 0 0 0 16px; padding: 0 10px; border-radius: 12px; background: rgba(0, 0, 0, .4); line-height: 24px; text-shadow: none; }

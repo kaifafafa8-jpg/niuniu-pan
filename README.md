@@ -99,7 +99,7 @@ VITE_DISCOVER_URL=https://discover.test/ npm run build && npm test
 ```
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定）。开发依赖 `@playwright/test`（端到端测试）。
-- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体。
+- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体；照片和短片不在仓库里，第一次构建时联网下载（来源见 `preview/media.mjs`）。
 
 ## 发现网页（`web/discover`）
 

@@ -1,5 +1,5 @@
 // The pictures and films of the preview. None is in the repository: photos.json names them, and they are fetched
-// from where they are published for reuse, once, into node_modules/.cache.
+// from where they are published for reuse, once, into node_modules/.cache (empty it after changing how one is made).
 //   photos.json: Open Images (photos from Flickr, CC BY 2.0): [set, id, author, page on Flickr]
 //   films below: Tears of Steel and Sintel, (CC) Blender Foundation, CC BY 3.0
 // Nobody can be recognised on the faces: a real person must not stand for a KOL who does not exist.
@@ -15,7 +15,7 @@ export const photos = JSON.parse(readFileSync(new URL('photos.json', import.meta
 
 // Avatar of a KOL: a photo, the centre of the square and its side, all three as parts of the photo.
 export const faces = {
-  show: ['theatre8', 0.5, 0.55, 0.9], fit: ['gym0', 0.49, 0.46, 0.4], excel: ['coffee4', 0.52, 0.55, 0.85], film: ['cine11', 0.5, 0.45, 1],
+  show: ['theatre8', 0.5, 0.55, 0.9], fit: ['gym12', 0.5, 0.5, 1], excel: ['coffee4', 0.52, 0.55, 0.85], film: ['cine11', 0.5, 0.45, 1],
   sea: ['jelly8', 0.55, 0.45, 0.85], anime: ['shiba2', 0.55, 0.5, 0.9], demo: ['cow14', 0.68, 0.3, 0.65], travel: ['back19', 0.45, 0.5, 0.9],
   cook: ['noodle1', 0.55, 0.55, 0.9], cat: ['cat11', 0.5, 0.5, 1], photo: ['camera5', 0.5, 0.5, 1], vinyl: ['vinyl10', 0.5, 0.5, 1],
 }
@@ -53,7 +53,7 @@ const face = async name => {
   const [key, x, y, side] = faces[name]
   const from = await original(key)
   const s = `min(iw,ih)*${side}`
-  return once(`face-${name}.webp`, to => ff(['-i', from, '-vf', `crop='${s}':'${s}':iw*${x}-ow/2:ih*${y}-oh/2,scale=216:216`, '-quality', '80', to]))
+  return once(`face-${key}-${x}-${y}-${side}.webp`, to => ff(['-i', from, '-vf', `crop='${s}':'${s}':iw*${x}-ow/2:ih*${y}-oh/2,scale=216:216`, '-quality', '80', to]))
 }
 
 const encode = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '30', '-c:a', 'aac', '-ac', '1', '-b:a', '48k', '-movflags', '+faststart']

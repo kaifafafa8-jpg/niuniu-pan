@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { followsSent, loadFollowed, request, type Page, type Post } from './api'
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { followed, followsSent, loadFollowed, request, type Page, type Post } from './api'
 import PostCard from './PostCard.vue'
 import { notify } from './ui'
 
@@ -68,6 +68,16 @@ onBeforeUnmount(() => {
   seq++
   observer!.disconnect()
 })
+// The first 关注 and the last 取消 make the row of KOLs at the top come and go. The post being looked at stays where it
+// is: Chrome sees to that itself, an iPhone does not.
+watch(() => !!followed.value?.length, async () => {
+  const post = scroller.value?.querySelector('.post')
+  if (!post || !scroller.value!.scrollTop) return
+  const was = post.getBoundingClientRect().top
+  await nextTick()
+  scroller.value!.scrollTop += post.getBoundingClientRect().top - was
+})
+
 // Called at every render, so it is watched anew after each page: a page shorter than the margin would
 // never report again.
 const watchEnd = (el: unknown) => {

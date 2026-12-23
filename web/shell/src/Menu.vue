@@ -26,17 +26,16 @@ function pick(key: string) {
 <template>
   <button class="plain" v-bind="$attrs" :aria-label="label" @click.stop="open"><slot /></button>
   <Teleport to="body">
-    <template v-if="style">
-      <div class="menu-away" @click="style = null" />
-      <ul class="menu" :style="style">
-        <li v-for="(text, key) in items" :key="key">
-          <button class="plain" :class="{ danger: key === danger, on: key === current }" @click="pick(String(key))">
-            {{ text }}
-            <svg v-if="key === current" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>
-          </button>
-        </li>
-      </ul>
-    </template>
+    <!-- Goes a moment later than the list: the second half of a double tap must not hit the row below. -->
+    <Transition :duration="300"><div v-if="style" class="menu-away" @click="style = null" /></Transition>
+    <ul v-if="style" class="menu" :style="style">
+      <li v-for="(text, key) in items" :key="key">
+        <button class="plain" :class="{ danger: key === danger, on: key === current }" @click="pick(String(key))">
+          {{ text }}
+          <svg v-if="key === current" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>
+        </button>
+      </li>
+    </ul>
   </Teleport>
 </template>
 

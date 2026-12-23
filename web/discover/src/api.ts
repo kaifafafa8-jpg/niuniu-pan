@@ -43,8 +43,8 @@ export const follows = (id: string) => !!followed.value?.some(k => k.id === id)
 // or face arrives with the posts.
 export async function loadFollowed() {
   if (!token.value) return
-  await followsSent()
   const before = followChanges.value
+  await followsSent()
   const list = await request<{ items: Kol[] }>('GET', '/follows').catch(() => null)
   // Not over a change made meanwhile: the answer may be from before it.
   if (list && before === followChanges.value) followed.value = list.items

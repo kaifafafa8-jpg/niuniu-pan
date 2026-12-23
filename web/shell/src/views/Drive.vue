@@ -7,7 +7,7 @@ import SortMenu from '../SortMenu.vue'
 import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
 
 // has_update: a video became playable since this user last opened the folder.
-type SavedFolder = { folder_id: string; name: string; video_count: number; pinned_at: string | null; has_update: boolean }
+type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean }
 
 const router = useRouter()
 const route = useRoute()
@@ -39,11 +39,10 @@ watch(() => tab.value === 'drive' && route.path === '/', async on => {
   pane.value!.querySelector('.marked')?.scrollIntoView({ block: 'center' })
 }, { immediate: true })
 
-// Pinned folders are on top whatever the sort, the last one pinned first.
+// Pinned folders are on top; the sort holds for them as for the others.
 const shown = computed(() => {
   const all = sorted(folders.value ?? [], sort.value, f => f.name)
-  const pinned = all.filter(f => f.pinned_at).sort((a, b) => Date.parse(b.pinned_at!) - Date.parse(a.pinned_at!))
-  return [...pinned, ...all.filter(f => !f.pinned_at)]
+  return [...all.filter(f => f.pinned), ...all.filter(f => !f.pinned)]
 })
 
 function open(f: SavedFolder) {
@@ -54,8 +53,8 @@ function open(f: SavedFolder) {
 // The row jumps to another place, often out of sight, so a line says what happened.
 async function pin(f: SavedFolder) {
   try {
-    await call(f.pinned_at ? 'DELETE' : 'PUT', `/saves/${f.folder_id}/pin`)
-    notify(f.pinned_at ? '已取消置顶' : '已置顶')
+    await call(f.pinned ? 'DELETE' : 'PUT', `/saves/${f.folder_id}/pin`)
+    notify(f.pinned ? '已取消置顶' : '已置顶')
   } catch (e) {
     notify(errorText(e, '操作失败，请重试'))
   }
@@ -105,15 +104,15 @@ async function remove() {
         <SortMenu v-model="sort" :items="sorts" />
       </div>
       <ul class="rows">
-        <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked, pinned: f.pinned_at }" @click="open(f)">
+        <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked, pinned: f.pinned }" @click="open(f)">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
           <div class="text">
             <p class="name">{{ f.name }}</p>
             <p class="muted">
-              <span v-if="f.pinned_at" class="pin">置顶</span>{{ f.video_count }} 个视频<span v-if="f.has_update" class="fresh">有更新</span>
+              <span v-if="f.pinned" class="pin">置顶</span>{{ f.video_count }} 个视频<span v-if="f.has_update" class="fresh">有更新</span>
             </p>
           </div>
-          <Menu class="more" label="更多" :items="{ pin: f.pinned_at ? '取消置顶' : '置顶', remove: '删除' }" danger="remove" @pick="$event === 'pin' ? pin(f) : askDelete(f)">
+          <Menu class="more" label="更多" :items="{ pin: f.pinned ? '取消置顶' : '置顶', remove: '删除' }" danger="remove" @pick="$event === 'pin' ? pin(f) : askDelete(f)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
           </Menu>
         </li>

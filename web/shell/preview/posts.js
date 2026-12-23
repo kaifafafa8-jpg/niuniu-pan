@@ -28,7 +28,7 @@ window.__DEMO_POSTS__ = (function () {
     film: { name: '深夜影院', fans: 2310000, unit: '段', bio: '一个人讲电影讲了九年。这里放完整的解说合集，也放一些剪不进视频的边角料。喜欢的片子会反复看，所以更新很慢，但每一条都是认真写的稿子。不接推广，不做速看，不剧透结局（除非那部电影的结局本身就是重点）。每年会把旧稿重新录一遍，声音比以前沉，语速也慢了，有人说不习惯，有人说更耐听。', covers: ['theatre3', 'piano19', 'liner10', 'cine12', 'theatre12', 'piano1'] },
     sea: { name: '晨曦的放映室', fans: 45210, unit: '集', bio: '纪录片爱好者。', covers: ['jelly13', 'turtle17', 'reef13', 'turtle11', 'jelly5', 'turtle7'] },
     photo: { name: '胶片阿远', fans: 27600, unit: '课', bio: '胶片相机和街头摄影。照片都是自己拍、自己冲的。', covers: ['camera15', 'camera8', 'skyline7', 'camera1', 'train14'] },
-    vinyl: { name: '黑胶唱片铺', fans: 6420, unit: '期', bio: '每周介绍一张老唱片。', covers: ['vinyl4', 'vinyl15', 'vinyl6', 'piano11'] },
+    vinyl: { name: '黑胶唱片铺', fans: 6420, unit: '期', bio: '每周介绍一张老唱片。', covers: ['vinyl15', 'vinyl6', 'vinyl18', 'piano11'] },
     anime: { name: '番剧君', fans: 15600, unit: '集', bio: '新番导视、旧番补完。', covers: ['shrine0', 'sakura4', 'snow10', 'temple3', 'temple14'] },
     demo: { name: '牛牛网盘', fans: 0, unit: '集', bio: '这个账号只在演示里有，用来放几种特殊情况。', covers: ['cow12'] },
     // No face of its own, to see what stands in for one.
@@ -44,7 +44,7 @@ window.__DEMO_POSTS__ = (function () {
   const min = 60e3, hour = 60 * min, day = 24 * hour
   const list = [
     { kol: 'show', ago: 6 * min, folder: files('唐朝诡事录 第一季', 14, 2610, true), saved: 0,
-      text: '第一季全部整理好了，12 集正片加预告、花絮，按顺序排的。\n放几张长安夜色，左右滑着看。', images: ['lantern0', 'temple18', 'lantern18', 'shrine13', 'temple1', 'temple9'] },
+      text: '第一季全部整理好了，12 集正片加预告、花絮，按顺序排的。\n放几张灯笼和楼阁，左右滑着看。', images: ['lantern0', 'temple18', 'lantern18', 'shrine13', 'temple1', 'temple9'] },
     { kol: 'film', ago: 52 * min, folder: files('海上钢琴师 完整解说', 6, 1985, true),
       text: '他这一生没有下过船。\n六段解说连起来看，是一部两小时的长片。', clip: 'piano' },
     { kol: 'cat', ago: 1.6 * hour, folder: files('馆长的猫 第一年', 12, 410, true),
@@ -66,7 +66,7 @@ window.__DEMO_POSTS__ = (function () {
     { kol: 'long', ago: 2.2 * day, folder: files('一整季纪录片', 24, 3010, true),
       text: '九张图发满是这个样子。', images: ['desert5', 'milky8', 'mountain5', 'desert16', 'sunrise15', 'milky7', 'snow4', 'skyline15', 'desert14'] },
     { kol: 'vinyl', ago: 2.4 * day, folder: files('一百张必听的唱片', 40, 1500, true),
-      text: '下雨天适合听这一张。', images: ['vinyl4', 'vinyl18', 'vinyl15', 'vinyl6'] },
+      text: '下雨天适合听这一张。', images: ['vinyl6', 'vinyl18', 'vinyl15'] },
     { kol: 'demo', ago: 2.6 * day, folder: files('（演示）刚下架的内容', 3, 300, false), hidden: true,
       text: '（演示）这条刚被作者下架，但你的列表还没刷新。点【获得资源】，会看到“内容已下架”。', images: ['cow5'] },
     { kol: 'demo', ago: 3.1 * day, folder: files('（演示）保存失败一次', 3, 300, false), flaky: true,
@@ -75,9 +75,9 @@ window.__DEMO_POSTS__ = (function () {
       text: '（演示）只有一张很长的截图：点开后和屏幕一样宽，往下滑着看。', long: true },
     { kol: 'film', ago: 4 * day, folder: files('科幻短片放映室', 11, 760, true), pinned: true,
       text: '开源科幻短片《钢铁之泪》，全片十二分钟，特效全部是志愿者做的。', clip: 'steel' },
-    { kol: 'travel', ago: 4.4 * day, folder: files('日本铁道慢行', 15, 1450, true), text: '坐最慢的车，看最好的海。', images: ['train2', 'shrine3', 'shrine0', 'snow10', 'temple3'] },
+    { kol: 'travel', ago: 4.4 * day, folder: files('日本铁道慢行', 15, 1450, true), text: '坐最慢的车，看最好的海。', images: ['shrine3', 'train7', 'shrine0', 'snow10', 'temple3'] },
     { kol: 'film', ago: 5 * day, folder: files('深夜影院 2025 年合集', 60, 2400, true), images: ['theatre3', 'cine11', 'theatre12'], text: '' },
-    { kol: 'sea', ago: 5.5 * day, folder: files('海龟的一生', 6, 1620, true), text: '一千只小海龟，只有一只能长大。', images: ['turtle11', 'reef10', 'turtle17', 'turtle7'] },
+    { kol: 'sea', ago: 5.5 * day, folder: files('海龟的一生', 6, 1620, true), text: '一千只小海龟，只有一只能长大。', images: ['turtle11', 'reef10', 'reef13'] },
   ]
   // Older ones, so that there is a second page to load. They take a KOL's photos in turn.
   const lines = {

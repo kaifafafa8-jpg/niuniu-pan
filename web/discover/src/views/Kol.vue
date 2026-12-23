@@ -37,7 +37,8 @@ const fans = computed(() => kol.value && kol.value.fans + Number(follows(props.i
           </div>
         </div>
         <Clamp v-if="kol?.bio" :text="kol.bio" />
-        <FollowButton :kol="face" />
+        <!-- Not before the bio above it is known, or it would jump from under the finger. -->
+        <FollowButton v-if="kol" :kol="face" />
       </div>
     </PostList>
   </section>
