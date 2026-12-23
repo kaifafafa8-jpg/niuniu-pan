@@ -85,6 +85,36 @@ test('Rule_连点关注_等上一个请求回来才发下一个_最后一次点�
   await expect(app.locator('.notice')).toHaveCount(0)
 })
 
+test('Rule_关注的请求回来之后才加载关注列表', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [words(a, '饺子')]
+  const [answered, answer] = gate()
+  await open(page)
+  api.hold = call => (call.endsWith('/follow') ? answered : undefined)
+  await posts(app).locator('.follow').click()
+  await app.getByRole('tab', { name: '关注' }).click()
+  await page.waitForTimeout(200)
+  expect(api.calls).not.toContain('GET /feed?following=1')
+  answer()
+  await expect(texts(app)).toHaveText(['饺子'])
+})
+
+test('Rule_名单回来得晚_不会盖掉刚点的关注', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [words(a, '饺子')]
+  const [answered, answer] = gate()
+  await open(page)
+  const button = posts(app).locator('.follow')
+  await expect(button).toHaveText('关注')
+  api.hold = call => (call === 'GET /follows' ? answered : undefined)
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await expect.poll(() => api.calls.filter(c => c === 'GET /follows')).toHaveLength(2)
+  await button.click()
+  answer()
+  await page.waitForTimeout(200)
+  await expect(button).toHaveText('已关注')
+})
+
 test('Rule_名单没拿到时不显示关注按钮', async ({ page, app, api }) => {
   api.posts = [words(kol('山野厨房'), '饺子')]
   api.fail = call => (call === 'GET /follows' ? 500 : undefined)
@@ -118,6 +148,38 @@ test('Rule_返回键逐个关掉大图和主页_列表停在原处', async ({ pa
   await expect(app.locator('.sub')).toHaveCount(0)
   expect(await place()).toBe(before)
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
+})
+
+test('Rule_连点两下返回_第二下不会落到下面的推荐上', async ({ page, app, api }) => {
+  api.posts = [words(kol('山野厨房'), '饺子')]
+  await open(page)
+  await posts(app).locator('.name').click()
+  await settled(page)
+  const loads = () => api.calls.filter(c => c === 'GET /feed').length
+  const before = loads()
+  await app.locator('.back').evaluate(async (b: HTMLElement) => {
+    const at = b.getBoundingClientRect()
+    b.click()
+    while (document.querySelector('.sub')) await new Promise(requestAnimationFrame)
+    ;(document.elementFromPoint(at.left + 30, at.top + 30) as HTMLElement).click()
+  })
+  await settled(page)
+  expect(loads()).toBe(before)
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await expect.poll(loads).toBe(before + 1)
+})
+
+test('Rule_10秒没有回应算失败_可以重试', async ({ page, app, api }) => {
+  api.posts = [words(kol('山野厨房'), '饺子')]
+  api.hold = call => (call === 'GET /feed' ? new Promise(() => {}) : undefined)
+  await page.clock.install()
+  await open(page)
+  await expect.poll(() => api.calls).toContain('GET /feed')
+  await page.clock.fastForward(10000)
+  await expect(app.locator('.load-error')).toContainText('加载失败')
+  api.hold = () => undefined
+  await app.getByRole('button', { name: '重试' }).click()
+  await expect(texts(app)).toHaveText(['饺子'])
 })
 
 test('Rule_加载失败可以重试_刷新失败保留旧列表', async ({ page, app, api }) => {
@@ -176,6 +238,13 @@ test('Rule_滑出屏幕的视频和关掉的全屏视频_不再下载', async ({
   await back(page)
   await expect(app.locator('.viewer')).toHaveCount(0)
   expect(await full!.evaluate((v: HTMLVideoElement) => [v.networkState, v.paused])).toEqual([0, true])
+
+  // The KOL's page covers the list too.
+  await expect.poll(async () => (await state()).paused).toBe(false)
+  await settled(page)
+  await posts(app).first().locator('.name').click()
+  await expect(app.locator('.sub')).toBeVisible()
+  await expect.poll(() => app.locator('.feed video').evaluate(v => v.getAttribute('src'))).toBe(null)
 })
 
 test('Rule_两个视频都完整露出时播上面那个_刷新后也是', async ({ page, app, api }) => {
@@ -206,19 +275,30 @@ test('Rule_顶部下拉刷新_横着滑图片不算', async ({ page, app, api })
   expect(api.calls.filter(c => c === 'GET /feed')).toHaveLength(1)
   await drag([200, 100], [200, 120], [200, 400])
   await expect(texts(app)).toHaveText(['包子', '饺子'])
+
+  // Further down the same movement only scrolls back up.
+  api.posts = Array.from({ length: 15 }, (_, i) => words(a, `第 ${i} 条`))
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await expect(posts(app)).toHaveCount(15)
+  await app.locator('.posts').evaluate(e => e.scrollTo(0, 500))
+  await drag([200, 100], [200, 120], [200, 400])
+  await page.waitForTimeout(200)
+  expect(api.calls.filter(c => c === 'GET /feed')).toHaveLength(3)
 })
 
-test('Rule_长文字先折叠_点展开看全部', async ({ page, app, api }) => {
+test('Rule_超过6行的文字先折叠_点展开看全部', async ({ page, app, api }) => {
   const a = kol('山野厨房')
-  api.posts = [words(a, Array.from({ length: 30 }, (_, i) => `第 ${i} 行`).join('\n')), words(a, '短的')]
+  const lines = (length: number) => words(a, Array.from({ length }, (_, i) => `第 ${i} 行`).join('\n'))
+  api.posts = [lines(30), lines(6), lines(1)]
   await open(page)
   const long = texts(app).first()
   await expect(posts(app).getByRole('button', { name: '展开' })).toHaveCount(1)
-  const height = () => long.evaluate(e => e.clientHeight)
-  const folded = await height()
+  const height = () => long.evaluate(e => e.getBoundingClientRect().height)
+  const line = await texts(app).last().evaluate(e => e.getBoundingClientRect().height)
+  expect(await height()).toBeCloseTo(line * 6, 0)
   await posts(app).getByRole('button', { name: '展开' }).click()
   await expect(posts(app).getByRole('button', { name: '展开' })).toHaveCount(0)
-  expect(await height()).toBeGreaterThan(folded * 4)
+  expect(await height()).toBeCloseTo(line * 30, 0)
 })
 
 test('Rule_列表里点获得资源_告诉外壳是哪个文件夹', async ({ page, app, api }) => {

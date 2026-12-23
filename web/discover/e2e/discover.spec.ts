@@ -42,6 +42,22 @@ test('AC48_发布时间在名字下面_今天昨天和更早', async ({ page, ap
   expect(time.top).toBeGreaterThanOrEqual(name.bottom)
 })
 
+test('AC48_AC49_AC57_头像是圆的_没有头像的显示名字第一个字', async ({ page, app, api }) => {
+  const a = kol('山野厨房', { avatar_url: 'https://static.test/64x64.svg' }), b = kol('猫片研究所')
+  api.posts = [words(a, '饺子'), words(b, '橘猫')]
+  api.followed = [a]
+  await open(page)
+  await expect(posts(app).nth(1).locator('.avatar')).toHaveText('猫')
+  const face = async (l: Locator, size: number) => {
+    await expect.poll(() => l.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(64)
+    expect(await l.evaluate(e => [e.clientWidth, e.clientHeight, getComputedStyle(e).borderRadius])).toEqual([size, size, '50%'])
+  }
+  await face(posts(app).first().locator('.avatar'), 40)
+  await face(app.locator('.following .avatar').first(), 56)
+  await posts(app).first().locator('.face').click()
+  await face(app.locator('.profile .avatar'), 72)
+})
+
 test('AC48_刚关注的人_切到关注就能看到_取关后就没有', async ({ page, app, api }) => {
   const a = kol('山野厨房'), b = kol('猫片研究所')
   api.posts = [words(a, '饺子'), words(b, '橘猫')]
@@ -108,6 +124,7 @@ test('AC50_图片横排等高_保持比例_加载之前就占好位置', async (
   // Wide enough for a finger, and still as high as the others.
   const long = await box(posts(app).nth(2).locator('.strip img').first())
   expect([long.width, long.height]).toEqual([44, before[0].height])
+  await expect(posts(app).nth(2).locator('.strip img').first()).toHaveCSS('object-position', '50% 0%') // cut at its lower end
 })
 
 test('AC50_点图片全屏浏览_左右滑_返回键关闭', async ({ page, app, api }) => {
@@ -224,6 +241,7 @@ test('AC57_主页_名字和粉丝数在头像右边_关注按钮在简介下面_
   await expect(texts(app)).toHaveText(['橘猫', '新帖', '旧帖', '置顶的旧帖'])
   await expect(posts(app).locator('.pinned')).toHaveCount(0)
 
+  const small = await box(posts(app).nth(1).locator('.follow'))
   await posts(app).nth(1).getByRole('button', { name: a.name }).first().click()
   const page2 = app.locator('.sub')
   await expect(page2.locator('.words').first()).toHaveText('每周更新一道家常菜')
@@ -237,12 +255,26 @@ test('AC57_主页_名字和粉丝数在头像右边_关注按钮在简介下面_
   expect(fans.bottom).toBeLessThanOrEqual(face.bottom + 1)
   expect(bio.top).toBeGreaterThanOrEqual(face.bottom)
   expect(follow.top).toBeGreaterThanOrEqual(bio.bottom)
+  expect(follow.height).toBeGreaterThan(small.height)
+  expect(follow.width).toBeGreaterThan(small.width)
   await expect(page2.locator('.post .follow')).toHaveCount(0)
 
-  await expect(page2.locator('.fans')).toHaveText('1.2万 粉丝')
   await settled(page)
   await page2.getByRole('button', { name: '返回' }).click()
   await expect(app.locator('.sub')).toHaveCount(0)
+})
+
+test('AC57_粉丝数满一万写成万_只舍不入', async ({ page, app, api }) => {
+  const shown: [number, string][] = [[0, '0'], [9999, '9999'], [10000, '1万'], [19999, '1.9万'], [239999, '23万']]
+  api.posts = shown.map(([fans, text]) => words(kol('山野厨房', { fans }), text))
+  await open(page)
+  for (const [i, [, text]] of shown.entries()) {
+    await posts(app).nth(i).locator('.name').click()
+    await expect(app.locator('.sub .fans')).toHaveText(`${text} 粉丝`)
+    await back(page)
+    await expect(app.locator('.sub')).toHaveCount(0)
+    await settled(page)
+  }
 })
 
 test('AC57_关注后粉丝数加一_取关减一', async ({ page, app, api }) => {
