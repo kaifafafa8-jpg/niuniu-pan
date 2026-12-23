@@ -208,6 +208,19 @@ test('AC55_新视频有红点_播放页也有_回来还在_下次打开就没有
   await expect(page.locator('.cards .new')).toHaveCount(0)
 })
 
+test('AC55_列表还没刷新就再点进去_也没有红点', async ({ page, api }) => {
+  api.folders = [folder('健身入门', newVideo('第1天.mp4'))]
+  await openDrive(page)
+  await names(page).click()
+  await expect(page.locator('.cards .new')).toHaveCount(1)
+  api.fail = call => (call === 'GET /saves' ? 'offline' : undefined)
+  await page.goBack()
+  await expect(page.locator('.rows .fresh')).toHaveCount(0)
+  await names(page).click()
+  await expect(page.locator('.cards li')).toHaveCount(1)
+  await expect(page.locator('.cards .new')).toHaveCount(0)
+})
+
 test('AC56_关掉浮窗_告诉发现页接着播_返回键也能关', async ({ page, api }) => {
   const f = folder('家常菜合集', video('红烧肉.mp4'))
   api.published = [f]

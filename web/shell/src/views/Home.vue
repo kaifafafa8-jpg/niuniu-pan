@@ -31,7 +31,7 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
   </nav>
 
   <RouterView v-slot="{ Component, route }">
-    <Transition name="sheet"><component :is="Component" v-if="route.name === 'save'" /></Transition>
+    <Transition name="sheet"><component :is="Component" v-if="route.name === 'save'" :key="String(route.params.id)" /></Transition>
     <component :is="Component" v-if="Component && route.name !== 'save'" :key="String(route.params.fid)" />
   </RouterView>
 </template>

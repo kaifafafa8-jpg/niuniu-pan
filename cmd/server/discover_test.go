@@ -328,20 +328,17 @@ func TestAC49_FollowedKols(t *testing.T) {
 		t.Fatalf("nobody followed yet: %s", got)
 	}
 	a, b, c := e.newKol(), e.newKol(), e.newKol()
-	for _, id := range []string{c.id, a.id} {
+	for _, id := range []string{c.id, a.id, b.id, c.id} { // the second time c is followed already: it stays where it is
+		e.now = e.now.Add(time.Second)
 		e.follow("PUT", id, tok)
 	}
-	e.now = e.now.Add(time.Second)
-	e.follow("PUT", b.id, tok)
-	e.now = e.now.Add(time.Second)
-	e.follow("PUT", c.id, tok) // already followed: stays where it is
-	if want := b.id + "," + c.id + "," + a.id; follows() != want {
+	if want := b.id + "," + a.id + "," + c.id; follows() != want {
 		t.Fatalf("follows = %s, want %s", follows(), want)
 	}
 	e.follow("DELETE", b.id, tok)
 	e.exec(`UPDATE kols SET avatar_key = 'a1', name = '新名字' WHERE id = ?`, c.id)
 	_, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/follows", token: tok})
-	if k := out["items"].([]any)[0].(map[string]any); len(k) != 3 || k["id"] != c.id || k["name"] != "新名字" ||
+	if k := out["items"].([]any)[1].(map[string]any); len(k) != 3 || k["id"] != c.id || k["name"] != "新名字" ||
 		k["avatar_url"] != "https://"+staticHost+"/kols/"+c.id+"/a1.webp" {
 		t.Fatalf("kol = %v", k)
 	}

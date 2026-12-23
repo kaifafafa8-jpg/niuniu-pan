@@ -71,5 +71,5 @@ onBeforeUnmount(() => {
 .discover iframe { position: absolute; width: 100%; height: 100%; border: 0; }
 /* The sheet lets taps through while it slides in; they must not close the picture below it. */
 .discover iframe.under { pointer-events: none; }
-.discover p { position: relative; margin-top: calc(var(--top) + 30vh); }
+.discover p { position: relative; max-width: min(440px, 100% - 40px); margin: calc(var(--top) + 30vh) auto 0; }
 </style>
