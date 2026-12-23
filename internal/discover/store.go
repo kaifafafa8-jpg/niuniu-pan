@@ -57,20 +57,23 @@ type feedCursor struct {
 	ID          uint64
 }
 
-// olderPost is the condition for posts after a (published_at, id) cursor. The OR form (not a row comparison)
-// lets MySQL range-scan idx_feed / idx_kol_feed.
-const olderPost = `(p.published_at < ? OR (p.published_at = ? AND p.id < ?))`
+// newest is the order of every feed, olderPost the condition for posts after a (published_at, id) cursor. The
+// OR form (not a row comparison) lets MySQL range-scan idx_feed / idx_kol_feed.
+const (
+	newest    = `p.published_at DESC, p.id DESC`
+	olderPost = `(p.published_at < ? OR (p.published_at = ? AND p.id < ?))`
+)
 
 // Feed lists published posts, newest first. One KOL's feed starts with that KOL's pinned posts, the last
 // pinned on top; pinned or not, they are in one order, which is idx_kol_feed read backwards.
 func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit int) ([]PostRow, error) {
-	q := `SELECT ` + PostColumns + PostFrom + `WHERE p.status = ?`
+	from := `posts p WHERE p.status = ?`
 	args := []any{StatusPublished}
-	order := `p.published_at DESC, p.id DESC`
+	order := newest
 	if kolID != 0 {
-		q += ` AND p.kol_id = ?`
+		from += ` AND p.kol_id = ?`
 		args = append(args, kolID)
-		order = `p.pinned_at DESC, ` + order
+		order = `p.pinned_at DESC, ` + newest
 	}
 	if after != nil {
 		older := olderPost
@@ -78,30 +81,28 @@ func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit
 			older = `(p.pinned_at < ? OR (p.pinned_at = ? AND ` + older + `))`
 			args = append(args, after.PinnedAt, after.PinnedAt)
 		}
-		q += ` AND ` + older
+		from += ` AND ` + older
 		args = append(args, after.PublishedAt, after.PublishedAt, after.ID)
 	}
-	q += ` ORDER BY ` + order + ` LIMIT ?`
-	return s.posts(ctx, q, append(args, limit)...)
+	return s.page(ctx, from, order, args, limit)
 }
 
-// FollowingFeed lists published posts of the KOLs the user follows, newest first. The page is picked by id
-// first, in idx_kol_feed alone; joining and reading every post of those KOLs before sorting took 30 times
-// as long for a user who follows 50.
+// FollowingFeed lists published posts of the KOLs the user follows, newest first.
 func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCursor, limit int) ([]PostRow, error) {
-	page := `SELECT p.id FROM follows fo JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND p.status = ?`
+	from := `follows fo JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND p.status = ?`
 	args := []any{userID, StatusPublished}
 	if after != nil {
-		page += ` AND ` + olderPost
+		from += ` AND ` + olderPost
 		args = append(args, after.PublishedAt, after.PublishedAt, after.ID)
 	}
-	const newest = ` ORDER BY p.published_at DESC, p.id DESC`
-	return s.posts(ctx, `SELECT `+PostColumns+PostFrom+`JOIN (`+page+newest+` LIMIT ?) page ON page.id = p.id`+newest,
-		append(args, limit)...)
+	return s.page(ctx, from, newest, args, limit)
 }
 
-func (s *Store) posts(ctx context.Context, q string, args ...any) ([]PostRow, error) {
-	rows, err := s.DB.QueryContext(ctx, q, args...)
+// page reads one page of a feed. Its ids are picked first, in an index alone. Joined in the same step, MySQL
+// reads and sorts every published post when there are few KOLs, or for a user who follows many.
+func (s *Store) page(ctx context.Context, from, order string, args []any, limit int) ([]PostRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+PostColumns+PostFrom+
+		`JOIN (SELECT p.id FROM `+from+` ORDER BY `+order+` LIMIT ?) page ON page.id = p.id ORDER BY `+order, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

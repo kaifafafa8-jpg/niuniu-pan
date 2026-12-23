@@ -222,6 +222,7 @@ func TestRule_FeedCursorOutOfRange(t *testing.T) {
 // AC48: 【推荐】 holds every KOL's posts, 【关注】 only those of the KOLs the user follows, both newest first.
 func TestAC48_FollowingFeed(t *testing.T) {
 	e := newEnv(t)
+	e.now = e.now.Add(365 * 24 * time.Hour) // after the posts of all other tests, which share the database
 	u := e.createUser()
 	tok := e.discoverToken(u)
 	a, b, c := e.newKol(), e.newKol(), e.newKol()
