@@ -323,6 +323,8 @@ func TestAC44_EveryMediaChange(t *testing.T) {
 	} {
 		f := we.kolFolder(k, c.name)
 		id := we.livePost(k, f, c.typ, c.count)
+		we.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+		we.now = we.now.Add(time.Hour)
 		p, tokens := we.edit(k, id, c.name, c.newTyp, c.n, c.keep...)
 		for _, tok := range tokens {
 			data := png
@@ -341,6 +343,10 @@ func TestAC44_EveryMediaChange(t *testing.T) {
 		}
 		if p["id"] == id || p["status"] != 5.0 || p["media_type"] != float64(c.newTyp) || p["text"] != c.name || p["folder"].(map[string]any)["id"] != f {
 			t.Fatalf("%s: %v", c.name, p)
+		}
+		// Hidden before, it is published again, now, and is the first of the feed.
+		if p["published_at"] != rfc(we.now) || !strings.HasPrefix(we.feedIDs("?kol_id="+k.id)+",", p["id"].(string)+",") {
+			t.Fatalf("%s: published at %v, not first at %v", c.name, p["published_at"], rfc(we.now))
 		}
 		got := strings.Split(we.media(p), " ")
 		want := strings.Split(c.want, " ")
@@ -440,6 +446,13 @@ func TestRule_EditFailsInRequest(t *testing.T) {
 		return strings.HasPrefix(q, "DELETE FROM posts WHERE id = ?")
 	}, false))
 	fails(2, []int{0, 2})
+	// The read of the post for the answer, whose upload tokens the KOL then never gets.
+	inserted := false
+	db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool {
+		inserted = inserted || strings.HasPrefix(q, "INSERT INTO posts")
+		return inserted && strings.HasPrefix(q, "SELECT p.id")
+	}, false))
+	fails(3, []int{0, 2})
 }
 
 func TestAC46_SeveralPins(t *testing.T) {
@@ -568,10 +581,19 @@ func TestAC47_PinSurvivesHideAndEdit(t *testing.T) {
 	feed(3, 1, 0, 2)
 
 	we.kolDo(k, "DELETE", "/posts/"+id(3), nil, http.StatusNoContent)
-	if p, _ := we.kolPost(k, folders[3], "again", 0, 0); p["pinned"] != false {
+	p, tokens := we.kolPost(k, folders[3], "again", 1, 1)
+	if p["pinned"] != false {
 		t.Fatalf("a new post of the folder is pinned: %v", p)
 	}
-	feed(1, 0, 3, 2)
+	// A post can be pinned in any status, and is on top once it is published.
+	if p = we.pin(k, p["id"].(string), true); p["pinned"] != true || p["status"] != 1.0 {
+		t.Fatalf("pinned while uploading: %v", p)
+	}
+	feed(1, 0, 2)
+	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	feed(3, 1, 0, 2)
 }
 
 // Several images of an edit finishing together replace the post once, and the folder has exactly one
@@ -736,7 +758,7 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 		users = append(users, e.createUser())
 	}
 	start := time.Now()
-	onlyEdits, stop := start.Add(3*time.Second), start.Add(5*time.Second)
+	onlyEdits, stop := start.Add(3*time.Second), start.Add(7*time.Second)
 	var wg sync.WaitGroup
 	for w := range 16 {
 		wg.Go(func() {
@@ -748,8 +770,13 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 					return call{method: "PUT", path: "/api/v1/kol/posts/" + id + path, token: k.token, body: body}
 				}
 				if time.Now().After(onlyEdits) {
-					// Every edit throws the last one's row away and inserts one with the same edit_of.
-					run("edit", put("", map[string]any{"text": "e", "media_type": 1, "media_count": 1, "keep": []int{}}), 200, 404, 409)
+					// Every new version throws the last one's row away and inserts one with the same edit_of,
+					// next to edits in place: with a UNIQUE index on edit_of this often deadlocks.
+					if r.IntN(2) == 0 {
+						run("edit", put("", map[string]any{"text": "e", "media_type": 1, "media_count": 1, "keep": []int{}}), 200, 404, 409)
+					} else {
+						run("text", put("", map[string]any{"text": "t", "media_type": 0, "media_count": 0, "keep": []int{}}), 200, 404, 409)
+					}
 					continue
 				}
 				if w < 6 {

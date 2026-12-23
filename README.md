@@ -42,7 +42,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 | 变量 | 说明 |
 | --- | --- |
-| `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE，外加 `posts` 的 DELETE（帖子编辑完成时删除被取代的旧记录）。从 v1.7 升级时先执行 `GRANT DELETE ON <库名>.posts TO <转码机账号>`，再部署 |
+| `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE，外加 `posts` 的 DELETE（帖子编辑完成时删除被取代的旧记录）。从 v1.7 升级时依次：执行 `GRANT DELETE ON <库名>.posts TO <转码机账号>`，停转码机，部署 API（它启动时加新字段），再启动新的转码机。旧转码机不认识编辑，会把新版本当成新帖子发布，却不替换旧帖子 |
 | `DRIVE_HOST` | 域名2。tus 入口在 `upload.域名2`，只允许 `https://kol.域名2`（KOL 后台）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子公开目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
