@@ -1,4 +1,4 @@
-import { back, clip, expect, gate, heard, images, kol, open, posts, tell, test, texts, words } from './page'
+import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
 
 test('Rule_KOL写的文字不会变成网页代码', async ({ page, app, api }) => {
   const evil = '<img src=x onerror="document.title=\'hacked\'">'
@@ -91,6 +91,7 @@ test('Rule_返回键逐个关掉大图和主页_列表停在原处', async ({ pa
   const before = await place()
   expect(before).toBeGreaterThan(0)
   await posts(app).last().locator('.name').click()
+  await settled(page)
   await app.locator('.sub .strip img').click()
   await expect(app.locator('.pswp')).toBeVisible()
   await back(page)

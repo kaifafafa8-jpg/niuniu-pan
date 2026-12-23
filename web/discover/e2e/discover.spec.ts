@@ -1,5 +1,5 @@
 import type { Locator } from '@playwright/test'
-import { back, clip, expect, gate, heard, images, kol, open, posts, tell, test, texts, words } from './page'
+import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
 
 const film = (v: Locator) => v.evaluate((v: HTMLVideoElement) => ({ paused: v.paused, muted: v.muted, loop: v.loop, at: v.currentTime }))
 async function playing(v: Locator) {
@@ -149,6 +149,7 @@ test('AC50_点视频全屏播放_有声音_从刚才的位置继续', async ({ p
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: true })
 
   // The picture pauses it and starts it again.
+  await settled(page)
   await app.locator('.viewer').click()
   await expect.poll(async () => (await film(full)).paused).toBe(true)
   await app.locator('.viewer').click()
@@ -163,6 +164,7 @@ test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播'
   await open(page)
   await posts(app).getByRole('button', { name: '播放视频' }).click()
   const full = app.locator('.viewer video')
+  await settled(page)
   await playing(full)
   await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
   await expect.poll(async () => (await film(full)).paused).toBe(true)
@@ -183,7 +185,9 @@ test('AC56_主页的大图里获得资源_立即查看之后全都关掉', async
   api.posts = [images(a, '两张图', [1600, 900], [900, 1600]), words(kol('猫片研究所'), '橘猫')]
   await open(page)
   await posts(app).getByRole('button', { name: a.name }).first().click()
+  await settled(page)
   await app.locator('.sub .strip img').first().click()
+  await settled(page)
   await app.locator('.pswp').getByRole('button', { name: '获得资源' }).click()
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
   await expect(app.locator('.pswp')).toBeVisible()
@@ -219,6 +223,7 @@ test('AC57_主页_名字和粉丝数在头像右边_关注按钮在简介下面_
   await expect(page2.locator('.post .follow')).toHaveCount(0)
 
   await expect(page2.locator('.fans')).toHaveText('1.2万 粉丝')
+  await settled(page)
   await page2.getByRole('button', { name: '返回' }).click()
   await expect(app.locator('.sub')).toHaveCount(0)
 })
@@ -230,6 +235,7 @@ test('AC57_关注后粉丝数加一_取关减一', async ({ page, app, api }) =>
   await posts(app).getByRole('button', { name: a.name }).first().click()
   const fans = app.locator('.sub .fans'), follow = app.locator('.profile .follow')
   await expect(fans).toHaveText('7 粉丝')
+  await settled(page)
   await follow.click()
   await expect(fans).toHaveText('8 粉丝')
   await expect(follow).toHaveText('已关注')

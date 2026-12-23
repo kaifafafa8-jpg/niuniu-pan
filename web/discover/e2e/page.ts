@@ -126,6 +126,9 @@ export const heard = (page: Page) => page.evaluate(() => (window as any).heard a
 // The phone's back key. The frame's history is the shell's.
 export const back = (page: Page) => page.evaluate(() => history.back())
 
+// Another page has just opened, and drops clicks for 0.3 s: they may be the second half of a double tap.
+export const settled = (page: Page) => page.waitForTimeout(350)
+
 // A promise to give to hold, and the function that lets it go.
 export function gate(): [Promise<void>, () => void] {
   let open = () => {}
