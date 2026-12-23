@@ -89,10 +89,15 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket(), public: mediatest.NewBucket()}
 	e.videos.Now = func() time.Time { return e.now }
 	e.public.Now = func() time.Time { return e.now }
-	e.h = newServer(testDB, config{driveHost: driveHost, discoverHost: discoverHost, staticHost: staticHost, cdnHost: cdnHost,
+	e.serve(testDB)
+	return e
+}
+
+// serve makes the API answer from db.
+func (e *env) serve(db *sql.DB) {
+	e.h = newServer(db, config{driveHost: driveHost, discoverHost: discoverHost, staticHost: staticHost, cdnHost: cdnHost,
 		cdnKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, public: e.public},
 		func() time.Time { return e.now })
-	return e
 }
 
 type call struct {
