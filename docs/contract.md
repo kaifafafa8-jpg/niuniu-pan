@@ -1,17 +1,18 @@
-# 牛牛网盘 数据模型与接口契约 v1.7
+# 牛牛网盘 数据模型与接口契约 v1.8
 
-Dec 22, 2026 · @Niubility
+Dec 24, 2026 · @Niubility
 
 ## 状态与待确认项
 
-**契约 v1.7（在 v1 重写版基础上的七次修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
+**契约 v1.8（在 v1 重写版基础上的八次修订，见“版本记录”）。** 这一版经过 Fable 两轮审查后整体重写，全文只有一个版本的事实，没有“后文优先”这类规则。唯一没定稿的是“HLS 参数”一节里的 CDN 签名，要等实测 T9 确认。它只影响 CDN 签名这一个函数，T9 必须在 M3 播放模块做集成验收之前完成。
 
-契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.8、v1.9。
+契约里没写的接口、字段和行为，一律视为不存在。任何改动都必须先提契约变更，版本号依次升为 v1.9、v1.10。
 
 ### 版本记录
 
 | 版本 | 改动 | 原因 |
 | --- | --- | --- |
+| v1.8 | 1. 帖子编辑：新接口 `PUT /kol/posts/{id}`，可改正文和媒体，文件夹不能改；“已发布”“已隐藏”的帖子可以编辑，重新发布后一律是“已发布”，`published_at` 变为重新发布的时间<br>2. 媒体不变的编辑原地更新；媒体有变的编辑新建一条帖子记录（编辑行），传齐、处理完后在一个事务里替换旧帖子，帖子 id 随之改变。`posts` 加 `edit_of`，`folder_id` 允许为 NULL；`KolPost` 加 `edit_status`<br>3. 置顶：一个 KOL 可以置顶多条帖子，不限条数。`posts` 加 `pinned_at`，KOL 主页用的索引改为 `(kol_id, status, pinned_at, published_at, id)`；新接口 `PUT /kol/posts/{id}/pinned`；`Post` 加 `pinned`；`GET /feed?kol_id=` 先排置顶帖（后置顶的在上），再排其余帖子，游标多一项 `pinned_at`<br>4. 转码机的数据库账号加 posts 表的 DELETE；并发规则加第 4 条（加锁顺序）；README 的授权语句同步修改，上线这一版之前先执行；API 服务在编辑时复制保留的图片（`media.Bucket` 加 `Copy`）<br>5. 删除帖子改为一个事务：同时删它的编辑行<br>6. `GET /kol/posts` 改为按发布时间排序<br>7. “已知让步”加 5 条；验收标准加 6 条（42–47），规则测试加 10 条 | 1. 你的决定：KOL 主要在文件夹有新内容时编辑帖子，想让它重新出现在最前面<br>2. 公开文件的地址由帖子 id 推导，并且有 CDN 缓存：同名覆盖会让读者长时间看到旧图。新记录有新目录，不覆盖任何文件；新版本上传和处理期间旧帖子原样可见、可保存。编辑行走的就是新帖子的上传、处理、过期、清理流程，转码机只多一步“替换”<br>3. 你的决定（12-24）：可以置顶多条。置顶记在帖子自己这一行上：排序用的三项都在一个索引里，置顶帖和普通帖是同一个顺序，一条查询、一个游标翻到底，不需要“第一页多一条”这类特例；删除帖子时置顶随这一行消失，不用再改别的表；替换时把旧行的 `pinned_at` 抄到新行，帖子换了 id 仍在原位<br>4. 替换必须和“新版本发布”在同一个事务里删掉旧记录，而最后一个文件是转码机存的。转码机本来就能改任何帖子的状态、删任何公开文件，DELETE 不增加它能造成的破坏。保留的图片要出现在新目录里，只能复制<br>5. 编辑行依附于帖子，不能留下无主的记录<br>6. 原来按 id 排。换了媒体的帖子会换 id 而排到最前，只改正文的不换 id 而留在原位：同一个“重新发布”，两种结果。改为按发布时间排，两种编辑都排到最前<br>7. 见各条 |
 | v1.7 | 只有文字，后端不变：<br>1. 外壳网页（代码在 `web/shell/`）写进入口表和目录结构；新增“外壳网页”一节：本地存储、启动、列表、播放、安全、兼容下限<br>2. 验收标准映射加 12 条（28–37、40、41），第 2 条写明测试在哪里<br>3. 网页的行为用 Playwright 端到端测试，测试名 `AC编号_行为` 或 `Rule_名称`<br>4. 【文件】tab 改名【网盘】 | 1. 外壳开始写代码，它和服务器之间的约定要有唯一出处<br>2. 你在 12-22 验收 demo 后签字<br>3. 这些标准是纯前端行为，后端测试覆盖不到。之后发现、我的、会员都要改外壳，没有测试就没人知道网盘被改坏。代价是多一个开发依赖和一条 CI 任务<br>4. 你的决定（12-21） |
 | v1.6 | 1. 取消试看：非会员调 `/play` 返回新错误码 `403 MEMBER_REQUIRED`，服务器不再给非会员签发任何播放链接。会员判定排在“视频存在并可播放”“用户已保存”之后<br>2. 去掉 `mode`：`/play` 的响应只剩 `{url, expires_at}`；m3u8 地址和 `m3u8` 签名不再带 `mode`；m3u8 一律列出全部分片<br>3. “已知让步”删掉两条：非会员也能拿到视频密钥；不足 10 秒的视频非会员能看到全片<br>4. 验收标准映射第 13、14、18 条的实现位置随之改写；网盘页的契约顺延为 v1.7 | 1. 你的决定（12-22）：非会员点击视频，直接弹窗引导购买会员，不给试看。单独设一个错误码，是因为前端只按 `code` 判断，要分清“弹购买窗”和“视频已被作者删除”。排在后面，是为了让非会员点一个已被删除的视频时看到的是“已被作者删除”，而不是被引导去为一个不存在的视频买会员；也让非会员探测不到自己没保存的视频是否存在<br>2. 只剩一种播放，`mode` 只有一个取值，不留（“简洁”第 1 条）。`m3u8` 和 `key` 两种签名的字段从此相同，但子密钥不同，仍然不能互换<br>3. 这两条说的情况不再存在：非会员拿不到 m3u8，也就拿不到密钥地址<br>4. 同上；v1.6 这个版本号被这次变更用掉了 |
 | v1.5 | 1. 视频封面：KOL 可以给文件夹里的视频上传封面（可以不传，只能替换、不能移除）。`videos` 加 `cover_key`；新接口 `POST /kol/videos/{id}/cover-upload`；上传凭证加种类 `cover`；封面统一转成 960×540 的 webp（按 16:9 居中裁切，放大后超过 5000 万像素的细长图不收），存公开桶 `covers/{video_id}/{cover_key}.webp`；`Video` 加 `cover_url`，没有封面时为 `null`<br>2. 视频顺序：`videos` 加 `position`；新接口 `PUT /kol/folders/{id}/video-order` 一次提交整个文件夹的顺序；用户端和 KOL 后台的视频列表都按顺序排列，游标随之改变；新建的视频排在最后<br>3. `SavedFolder` 加 `video_count`：文件夹里可播放的视频数<br>4. 调整顺序的请求体上限 32KB，和发帖一样<br>5. 每日清理加一条：不是视频当前封面的封面文件<br>6. 规则测试加 2 条，验收标准加 2 条（38、39） | 1. 你的决定（12-21）：封面由 KOL 上传，没有封面时网盘显示占位卡片，不做自动截取。自动截取会把每个付费视频的一帧明文放进公开桶，和方案 B 冲突。网盘的卡片是 16:9，服务端裁好，KOL 在后台看到的就是用户看到的；竖图原样缩放的话，裁成 16:9 后只剩 540 像素宽，在手机上发糊<br>2. 你的决定（12-21）：KOL 按顺序整理资源，拖动调整，顺序存在服务器。之前文件夹内按 id 排，传错顺序只能删掉重传<br>3. 网盘文件夹行的“N 个视频”。实时 COUNT，不建计数字段（数据规则 1）<br>4. 每个视频 id 约 10 字节，4KB 只够 300 多个视频<br>5. 换封面、删视频时删除失败的文件需要兜底<br>6. 第 1、2 条的回归测试 |
@@ -123,7 +124,7 @@ Dec 22, 2026 · @Niubility
 
 成功时返回 HTTP 2xx，响应体直接就是数据。失败时返回 `{"error": {"code": "...", "message": "..."}}`，前端只按 `code` 判断。可为空的字段返回 `null`，不省略，例如没有头像时 `avatar_url` 为 `null`。
 
-请求体是 JSON，上限 4KB；`POST /kol/posts` 和 `PUT /kol/folders/{id}/video-order` 例外，上限 32KB：2000 字的正文经 JSON 转义后最多约 24KB；视频顺序每个 id 约 10 字节，32KB 够约 2500 个视频。超过上限按 `INVALID_ARGUMENT`（`field` 为 `body`）处理。
+请求体是 JSON，上限 4KB；`POST /kol/posts`、`PUT /kol/posts/{id}` 和 `PUT /kol/folders/{id}/video-order` 例外，上限 32KB：2000 字的正文经 JSON 转义后最多约 24KB；视频顺序每个 id 约 10 字节，32KB 够约 2500 个视频。超过上限按 `INVALID_ARGUMENT`（`field` 为 `body`）处理。
 
 | code | HTTP | 含义 |
 | --- | --- | --- |
@@ -148,10 +149,11 @@ Dec 22, 2026 · @Niubility
 
 | 列表 | 排序 | 游标内容 |
 | --- | --- | --- |
-| `GET /feed` | published\_at 倒序，id 倒序 | (published\_at, id) |
+| `GET /feed` | 不带 `kol_id`：published\_at 倒序，id 倒序。带 `kol_id`：pinned\_at 倒序，published\_at 倒序，id 倒序，所以置顶帖排在最前，见 M5 | 不带 `kol_id`：(published\_at, id)；带 `kol_id`：(pinned\_at, published\_at, id) |
 | `GET /saves` | 保存时间倒序 | (created\_at, folder\_id) |
 | `GET /saves/{id}/videos`、`GET /kol/folders/{id}/videos` | position 升序，id 升序 | (position, id) |
-| `GET /kol/folders`、`GET /kol/posts` | id 倒序 | id |
+| `GET /kol/folders` | id 倒序 | id |
+| `GET /kol/posts` | COALESCE(published\_at, created\_at) 倒序，id 倒序：没有发布过的帖子按创建时间排。置顶不影响这里的顺序 | (排序用的时间, id) |
 
 ### 签名
 
@@ -183,6 +185,8 @@ Dec 22, 2026 · @Niubility
 KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端按 `status` 决定是否展示。
 
 帖子目录名带上签名，外人就无法通过递增 ID 猜到还在处理中或已经隐藏的帖子的文件。
+
+媒体有变的编辑会新建一条帖子记录，新版本的全部文件都在新记录自己的目录 `posts/{新 id}-{post-dir}/` 下，保留的图片由 API 服务复制过去。所以编辑从不覆盖已发布帖子的文件。唯一的同名覆盖仍是同一 slot 的重传和最后一张图赛跑（见“图片帖什么时候算传齐”）。
 
 ## 数据模型
 
@@ -264,15 +268,17 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | --- | --- | --- | --- |
 | id | BIGINT UNSIGNED | PK，自增 |  |
 | kol\_id | BIGINT UNSIGNED | NOT NULL |  |
-| folder\_id | BIGINT UNSIGNED | UNIQUE，NOT NULL | 在数据库层面保证一对一 |
+| folder\_id | BIGINT UNSIGNED | UNIQUE，NULL | 在数据库层面保证一对一。只有编辑行是 NULL |
 | text | VARCHAR(2000) | NOT NULL |  |
 | media\_type | TINYINT | NOT NULL | 0 纯文字，1 图片，2 视频 |
 | media\_count | TINYINT | NOT NULL | 图片 1–9 张，视频 1 个，纯文字 0 |
 | status | TINYINT | NOT NULL | 1 上传中，2 处理中，3 失败，5 已发布，6 已隐藏（4 预留给 alpha 2.0 的人工审核） |
-| published\_at | DATETIME | NULL | 第一次进入“已发布”的时间 |
+| published\_at | DATETIME | NULL | 最近一次进入“已发布”的时间：新建，或编辑后重新发布。隐藏再取消隐藏不改它 |
+| edit\_of | BIGINT UNSIGNED | 普通索引，NULL | 不是 NULL 时，这一行是帖子 `edit_of` 还没发布的新版本（编辑行）。一条帖子最多有一个：新建编辑行之前，先在同一个事务里锁住帖子、删掉旧的编辑行（并发规则 4）。不用 UNIQUE：删掉再插入同一个值时，唯一索引会加间隙锁，两个 KOL 同时编辑会死锁 |
+| pinned\_at | BIGINT UNSIGNED | NOT NULL，默认 0 | 置顶的时刻，Unix 微秒；0 表示没有置顶。后置顶的数更大，排在更上面。不用 DATETIME：它只精确到秒，同一秒置顶的两条分不出先后，NULL 还会让游标的比较条件多一个分支。记在帖子自己这一行上：隐藏不动它，取消隐藏后仍是置顶；删除帖子时随行消失；替换时由旧行抄到新行 |
 | created\_at | DATETIME | NOT NULL |  |
 
-索引：`(status, published_at, id)` 供发现页使用；`(kol_id, status, published_at, id)` 供 KOL 主页和 KOL 后台使用。
+索引：`(status, published_at, id)` 供发现页使用；`(kol_id, status, pinned_at, published_at, id)` 供 KOL 主页和 KOL 后台使用。KOL 主页的顺序（pinned\_at、published\_at、id 都倒序）就是这个索引倒过来读，不需要另外排序。
 
 | 状态 | 发现页可见 | 可被保存 |
 | --- | --- | --- |
@@ -281,6 +287,8 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 | 6 已隐藏 | 否 | 否 |
 
 已经保存过的用户不受帖子状态影响，因为他们通过 user\_saves 访问文件夹，不经过帖子（第 9 条）。
+
+**编辑行。** `edit_of` 不为 NULL 的行是编辑行：`folder_id` 为 NULL，状态只会是 1、2、3，`pinned_at` 是 0，`text`、`media_type`、`media_count` 是新版本的内容，`created_at` 是这次编辑的时间。所有读帖子的查询都连着文件夹，所以编辑行不出现在任何列表里，也不能被保存；用它的 id 调任何接口都返回 `NOT_FOUND`。不连文件夹的帖子查询和更新（例如置顶的那条 UPDATE），必须自己加 `edit_of IS NULL`。编辑换媒体一定换 id。
 
 ### user\_saves：用户保存的文件夹
 
@@ -296,7 +304,7 @@ KOL 后台的帖子在媒体处理完之前也返回推导出的地址，前端�
 
 1. **不建计数字段。** 粉丝数用 COUNT 实时计算。DAU 5 万以下，有索引的 COUNT 只需几毫秒，而计数字段一定会和真实数据对不上。
 2. **硬删除，不软删除。** 删除的数据没有任何读取场景，软删除只会让每条查询都多一个过滤条件。
-3. **删除时的级联：** 删除文件夹时，有帖子就拒绝（D1）；没有帖子就在一个事务里删除它的所有视频和 user\_saves 记录。删除帖子只删帖子，不影响文件夹和已保存的用户。数据库不建外键，由应用层在事务里保证。
+3. **删除时的级联：** 删除文件夹时，有帖子就拒绝（D1）；没有帖子就在一个事务里删除它的所有视频和 user\_saves 记录。删除帖子时，在同一个事务里删掉它的编辑行，不影响文件夹和已保存的用户；置顶记在帖子这一行上，随它一起消失。数据库不建外键，由应用层在事务里保证。
 4. **对象存储的文件在事务提交后异步删除。** 删除失败只记日志，由每日清理任务兜底。
 
 ## 上传与处理
@@ -321,6 +329,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - 禁止“延迟声明长度”。`Upload-Length` 超过 `max_bytes` 时返回 413。
 - 创建上传和上传完成时，都要查库确认目标仍然存在，并且处于“上传中”。头像和封面例外：头像只校验 KOL 是否存在，封面只校验视频是否存在，视频在任何状态都能传封面。
 - 同一个目标（类型 + id + slot）同一时刻只有一个上传：新建上传会删除该目标还没处理完的旧上传（包括已收完、正等转码机重新处理的），旧上传的续传返回 `NOT_FOUND`。帖子的同一个 slot 再次上传完成时，覆盖之前的文件。
+- 编辑的上传凭证，目标是编辑行的 id，`slot` 是文件在新版本里的位置；规则和新帖子完全相同。编辑被更新的编辑取代、或帖子被删除后，编辑行已不存在，它的上传返回 `NOT_FOUND`。
 - CORS 只允许 `https://kol.域名2`，暴露 `Location`、`Upload-Offset`、`Upload-Length`、`Tus-Resumable` 这几个响应头。
 - 未完成的上传残片 24 小时后清理。
 - KOL 后台把文件夹视频的 tus 上传地址记在浏览器的 localStorage 里：关掉页面后重新选同一个文件，从转码机已收到的位置续传，不新建上传。帖子媒体、头像和视频封面不跨页面续传。
@@ -334,6 +343,9 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 视频帖 | 1 →（上传完成）2 →（转码成功）5，或 →（失败）3 | 上传完成后进队列，由 ffmpeg 转成 faststart 的 mp4（公开，不加密） |
 | 图片帖 | 1 → 5，或 1 → 3 | 每张图片上传完成后立即同步转成 webp。任何一张失败，帖子直接变为 3 |
 | 纯文字帖 | 创建时就是 5 | 无 |
+| 编辑行（图片） | 1 →（传齐）替换旧帖子，自己变为 5；或 1 → 3 | 和图片帖相同。保留的图片在发放凭证前已复制进目录，按已完成计数 |
+| 编辑行（视频） | 1 → 2 →（转码成功）替换旧帖子，自己变为 5；或 → 3 | 和视频帖相同 |
+| 编辑行（不需要上传：只删了图片，或改成纯文字） | 1 →（API 服务复制完保留的图片后）替换旧帖子，自己变为 5 | 不经过转码机 |
 | 头像 | 无状态 | 上传完成后同步转成 webp。成功就更新 `avatar_key`；失败就由 tus 返回 415 或 422，头像不变 |
 | 视频封面 | 无状态 | 上传完成后同步转成 webp，存成新文件名，再更新 `cover_key`，然后删除旧文件。失败就由 tus 返回 415 或 422，封面不变。更新时视频已被删除，就删掉刚存的文件，返回 `NOT_FOUND` |
 
@@ -342,6 +354,20 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 **图片帖什么时候算“传齐”：** 每处理完一张图片，转码机先把它存进 COS，再在一个事务里执行 `SELECT ... FROM posts WHERE id=? FOR UPDATE`，然后列出 COS 里该帖子 `img/` 目录下 `0` 到 `media_count-1` 号文件的个数。个数等于 `media_count` 就执行条件更新 `UPDATE posts SET status=5, published_at=? WHERE id=? AND status=1`。用 COS 计数，而不是在数据库里存计数，是因为 COS 里的文件本身就是事实。加行锁，是为了避免多张图片同时完成时互相抢。持锁期间的 COS 列举限时 10 秒，超时就保持“上传中”，按 tus 规则由转码机之后重新处理这一张。
 
 锁内看到的状态不是 1 时：帖子已删除或已失败，就删掉刚存的这张图；帖子已发布或已隐藏（同一 slot 的重传和最后一张图赛跑），就保留新文件，因为它覆盖的是同一个文件名，删掉会让这个位置没有图，隐藏也就无法原样恢复。任何一张图片被判定为格式不对或处理失败，帖子 1 → 3，并删除已存的图片。
+
+**替换。** 编辑行本该变为 5 的那一步（图片传齐、视频转码成功、不需要上传时由 API 服务执行），执行的是一个事务，设编辑行为 D，旧帖子为 O（D 的 `edit_of`），O 的文件夹为 F：
+
+1. `SELECT id, pinned_at FROM posts WHERE folder_id = F FOR UPDATE`，结果必须是 O。
+2. `SELECT status FROM posts WHERE id = D FOR UPDATE`，状态必须是替换前应有的状态（图片和不需要上传的是 1，视频是 2）。
+3. `DELETE FROM posts WHERE id = O`。
+4. `UPDATE posts SET status = 5, published_at = ?, folder_id = F, edit_of = NULL, pinned_at = ? WHERE id = D`，`pinned_at` 填第 1 步读到的值。
+
+- 第 1、2 步有一步不符，就什么都不改：按并发规则 1 处理 D（D 已不存在或已失败，才删掉自己存的对象）。
+- F 是不加锁读出来的：帖子的 `folder_id` 不会变。读不到 O，说明 O 已被删除，D 也随它删了。
+- 确认提交成功之后删除 O 的目录（数据规则 4）。提交的应答丢失时不删，留给每日清理。
+- 编辑行的图片计数（列举 COS）在加锁之前做，不在锁内：编辑行处于“上传中”期间，它目录里的文件只增不减，而每张图片都是先存自己、再列举，所以最后存完的那一张一定看到全部。这样线上帖子的行锁不会被一次网络请求占住。新帖子的传齐规则不变。
+- O 的状态是 5 还是 6 都一样：新版本一律是 5。
+- `pinned_at` 是锁住 O 之后读的，和删除 O 在同一个事务里写进 D：置顶帖换了 id 仍是置顶，在置顶帖里的位置不变；编辑期间置顶或取消置顶，也以替换那一刻为准。
 
 ### 队列、重跑和清理
 
@@ -355,11 +381,14 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
   3. 清理孤儿对象：按前缀遍历 COS，删掉没有数据库记录可以解释的对象，即视频不在“转码中”或“可播放”的分片、不是 KOL 当前头像的头像文件、不是视频当前封面的封面文件（包括视频已删除的）、帖子已删除或已失败的帖子媒体。帖子在“上传中”“处理中”“已发布”“已隐藏”时，媒体一律保留。路径里解析不出视频或 KOL id 的分片、头像、封面不动；帖子目录下解析不出帖子 id 的对象按孤儿删除。
   4. 保护措施，防止一个 bug 删光内容：只删创建超过 24 小时的对象；单次超过 1000 个就一个都不删，整次中止并打告警日志，等人处理（已接受的让步，见“已知让步”）；帖子还在、但对象不在它的目录 `posts/{id}-{post-dir}/` 下时，只告警不删，因为这说明转码机的 `post-dir` 密钥配错了，删下去会删光所有帖子媒体；上线后的头两周只打日志、不真删。
 
+  编辑行就是帖子记录，第 2、3 条原样适用：“上传中”超过 24 小时变为 3（按编辑行自己的 `created_at`）；状态 1、2 的媒体保留，3 或已删除的按孤儿清理。被替换掉的旧帖子记录已删除，它的目录没删干净的部分同样按孤儿清理。
+
 ### 并发规则
 
 1. 转码机所有的状态写入都用条件更新，例如 `UPDATE videos SET status=3 ... WHERE id=? AND status=2`。影响 0 行，说明记录已被删除或状态已变。这时转码机再读一次状态：记录已删除或已失败，才删掉自己上传的对象；处于其他状态（尤其是已完成）就一个都不删。读不到状态时也不删，交给每日清理。
 2. 删除文件夹、创建视频、发帖、调整视频顺序，这四类事务的第一步都是 `SELECT ... FROM folders WHERE id=? FOR UPDATE`。删除视频和改视频标题也先锁它所在的文件夹。保存操作用 `FOR SHARE`。文件夹锁住后，里面有哪些视频就不会变，所以调整顺序不加锁读出视频，再强制走主键（`FORCE INDEX (PRIMARY)`）逐个锁住这些视频、更新 position：只锁本文件夹的行，不锁间隙。通过文件夹索引加锁会锁到和下一个文件夹之间的间隙，实测和相邻文件夹的调整顺序、每日过期死锁；不强制走主键时，表小的情况下 MySQL 会扫描整个主键，锁住所有文件夹的视频。不加锁的读在 REPEATABLE READ 下是事务里第一次一致性读，发生在拿到文件夹锁之后；在 READ COMMITTED 下读的是最新提交的数据。两种隔离级别下都成立。
 3. `admin user extend` 用一条 UPDATE 完成：`member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL N DAY`，两个 `?` 都是程序注入时钟的当前时间（UTC，截到秒）。用程序时钟而不是 `UTC_TIMESTAMP()`，是为了和 `/me` 判定会员用同一个时钟，并且测试可控。
+4. 同时涉及一条帖子和它的编辑行的事务（编辑、删除帖子、替换），加锁顺序固定为：先 `SELECT ... FROM posts WHERE folder_id = ? FOR UPDATE` 锁住线上帖子，再锁编辑行。从 `folder_id` 进入，是因为保存操作也是先经 `folder_id` 的唯一索引、再到主键；替换如果先锁主键再删唯一索引项，会和保存以相反的顺序加锁。转码机没有 folders 表的权限，不能用第 2 条的文件夹锁，posts 的唯一索引是它权限内的替代。编辑行的 id 在锁住线上帖子之后不加锁读出（`SELECT id FROM posts WHERE edit_of = ?`，它必须是事务里第一次不加锁的读），再按主键删除：带 `edit_of` 条件的加锁读、UPDATE 或 DELETE，在帖子还没有编辑行时会锁住索引上的间隙，挡住别的帖子插入编辑行。隐藏、置顶、取消置顶、过期，以及转码机对单条记录的状态更新，只锁主键，不碰这两个索引。
 
 ### 转码机安全
 
@@ -367,11 +396,11 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 2. 视频用 ffmpeg：转加密 HLS 时必须加 `-protocol_whitelist file,crypto`；转视频帖 mp4 时只加 `-protocol_whitelist file`，因为用不到 crypto，越少越安全。图片用 `vips` 命令行（依赖 libheif 和 libwebp）。
 3. ffmpeg 和 vips 都以一个独立的低权限系统用户运行，传入空的环境变量，不继承任何密钥。alpha 阶段所有任务共用这一个用户，并且这个用户可以联网（两条都是已知让步）；公开上线前改成每个任务槽一个用户。
 4. 硬性限制：视频时长不超过 4 小时；单个任务超过 3 小时即终止并标记失败；图片不超过 5000 万像素。
-5. 转码机使用单独的数据库账号，只授予 videos、posts、kols 三张表的 SELECT 和 UPDATE 权限。
+5. 转码机使用单独的数据库账号，只授予 videos、posts、kols 三张表的 SELECT 和 UPDATE 权限，外加 posts 表的 DELETE：只在“替换”里删除被新版本取代的那一条帖子。
 
 ## 接口契约 v1
 
-一共 32 个 HTTP 接口，外加一个转码机上传入口（tus）、三条 postMessage 消息和一组管理员命令。每个接口只列特有的错误码。
+一共 34 个 HTTP 接口，外加一个转码机上传入口（tus）、三条 postMessage 消息和一组管理员命令。每个接口只列特有的错误码。
 
 ### 公共对象
 
@@ -379,12 +408,16 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | --- | --- |
 | `Me` | `id`, `is_member`, `member_expires_at`（可为 null）, `member_days_left`（非会员为 0，会员为剩余时间向上取整的天数）, `discover_token` |
 | `KolBrief` | `id`, `name`, `avatar_url` |
-| `Post` | `id`, `kol: KolBrief`, `text`, `media_type`, `image_urls[]`, `video_url`（可为 null）, `folder: {id, name}`, `published_at` |
+| `Post` | `id`, `kol: KolBrief`, `text`, `media_type`, `image_urls[]`, `video_url`（可为 null）, `folder: {id, name}`, `published_at`, `pinned` |
 | `SavedFolder` | `folder_id`, `name`, `kol: KolBrief`, `saved_at`, `video_count`（可播放的视频数） |
 | `Video` | `id`, `title`, `duration_sec`, `cover_url`（可为 null） |
 | `KolVideo` | `Video` 的全部字段，加上 `status`, `size_bytes`, `created_at` |
-| `KolPost` | `Post` 的全部字段，加上 `status` |
+| `KolPost` | `Post` 的全部字段，加上 `status`, `edit_status`（可为 null） |
 | `Upload` | `url`, `token`, `max_bytes`, `expires_at` |
+
+- `Post.id` 在媒体编辑完成后会改变，旧 id 从此返回 `NOT_FOUND`。`published_at` 是最近一次发布的时间。
+- `Post.pinned` 是布尔值：这条帖子是不是被它的 KOL 置顶了（`pinned_at` 大于 0）。所有 feed 里都如实返回，只有 KOL 主页按置顶排序，前端也只在 KOL 主页显示“置顶”标记。
+- `KolPost.edit_status` 是这条帖子的编辑行的状态：`null` 没有进行中的编辑；1 新文件上传中；2 新视频处理中；3 上一次编辑失败或超过 24 小时没传完，帖子仍是原来的版本。3 会保留到下一次编辑或删除帖子为止。
 
 ### M1 用户（域名2）
 
@@ -468,6 +501,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - `discover_token` 放在 `Authorization: Bearer` 里。校验签名后，还要按 uid 查一次封禁状态（第 5 条）；令牌无效或 uid 不存在返回 `UNAUTHENTICATED`，计入 401 限流。可选鉴权的接口，遇到无效或已封禁的令牌时按匿名处理，`followed` 返回 false。
 - 发现域名的接口不做 Origin 校验，也不返回 CORS 头。
 - KOL 主页的帖子列表复用 `GET /feed?kol_id=`。
+- **置顶：** 带 `kol_id` 时按 pinned\_at 倒序、published\_at 倒序、id 倒序排：这个 KOL 所有“已发布”的置顶帖在最前，后置顶的在上；其余帖子跟在后面，按发布时间排。置顶帖和普通帖在同一个顺序里，用同一个游标翻页：每页最多 `limit` 条，一条帖子只出现一次，置顶帖超过一页就接着排到下一页。置顶帖被隐藏时不返回，取消隐藏后回到原来的位置。不带 `kol_id` 的 feed 顺序不变。置顶在两次翻页之间变了，读者可能重复看到或漏掉一条。
 
 ### postMessage 协议（外壳 ↔ 发现页 iframe）
 
@@ -501,8 +535,10 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `PUT /api/v1/kol/folders/{id}/video-order` | `{video_ids: [...]}` | `204` | `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_STATE` |
 | `GET /api/v1/kol/posts` | 分页 | `KolPost[]`，包含所有状态 |  |
 | `POST /api/v1/kol/posts` | `{folder_id, text, media_type, media_count}` | `201 {post: KolPost, uploads: Upload[]}` | `NOT_FOUND`, `FOLDER_HAS_POST`, `INVALID_ARGUMENT` |
+| `PUT /api/v1/kol/posts/{id}` | `{text, media_type, media_count, keep: [...]}` | `{post: KolPost, uploads: Upload[]}` | `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_STATE`（只有 5 和 6 能编辑） |
 | `PUT /api/v1/kol/posts/{id}/hidden` | `{hidden: true \| false}` | `KolPost` | `NOT_FOUND`, `INVALID_STATE`（只能在 5 和 6 之间切换） |
-| `DELETE /api/v1/kol/posts/{id}` | 无 | `204` | `NOT_FOUND` |
+| `PUT /api/v1/kol/posts/{id}/pinned` | `{pinned: true \| false}` | `KolPost` | `NOT_FOUND`, `INVALID_ARGUMENT` |
+| `DELETE /api/v1/kol/posts/{id}` | 无 | `204`；同时删掉进行中的编辑 | `NOT_FOUND` |
 
 **参数校验：**
 
@@ -511,6 +547,21 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 - 文件夹视频 `size_bytes` 超过 4GB 时返回 `INVALID_ARGUMENT`。
 - 空文件夹允许发帖，视频可以后续再补。
 - `video_ids` 是这个文件夹里全部视频（任何状态）的 id，按新的顺序排列，每个出现一次。不是 id 字符串数组时返回 `INVALID_ARGUMENT`（`field` 为 `video_ids`）。和文件夹当前的视频不完全一致（缺、多、重复、别的文件夹的）时返回 `INVALID_STATE`，顺序不变：说明后台的列表已经过时，要刷新后重排。
+
+**编辑（`PUT /kol/posts/{id}`）：**
+
+- `text`、`media_type`、`media_count` 是新版本的内容，校验和发帖相同；`media_count` 是新版本的文件总数。文件夹不能改，请求里没有它。
+- `keep` 是要保留的现有文件，写它们在当前 `image_urls` 里的下标（从 0 开始），必须严格递增（不能调换顺序），个数不超过 `media_count`。保留的排在前面，新上传的 `media_count − keep 的个数` 个文件排在后面。只有新旧都是图片时才能保留图片；新旧都是视频时 `keep` 是 `[0]`（保留）或 `[]`（换一个）；其他情况必须是 `[]`。不符合时返回 `INVALID_ARGUMENT`（`field` 为 `keep`）。
+- **媒体不变**（类型相同，保留了全部现有文件，没有新文件）：在一个事务里丢弃之前的编辑行、更新这一行（并发规则 4），id 不变，状态变为 5，`published_at` 变为当前时间。只改正文、或者什么都没改，都是这一种。响应里 `uploads` 为 `[]`。
+- **媒体有变、不需要上传**（只删了图片，或改成纯文字）：API 服务新建编辑行、复制保留的图片、立即替换。响应里的 `post` 是新帖子（新 id，状态 5），`uploads` 为 `[]`。
+- **媒体有变、需要上传：** API 服务新建编辑行、复制保留的图片，然后才返回凭证。响应里的 `post` 是旧帖子，内容原样，`edit_status` 为 1；`uploads[i]` 对应新版本的第 `keep 的个数 + i` 个文件。传齐并处理完后由转码机替换；在那之前读者看到、保存到的都是旧版本，`published_at` 不变。
+- 任何一次编辑都先丢弃这条帖子之前的编辑行（进行中的或失败的）：新的编辑取代旧的。编辑期间可以照常隐藏、删除、置顶；隐藏了的帖子，编辑完成后仍会变为“已发布”。
+- 三种编辑都不改变置顶：置顶帖编辑后仍是置顶，在置顶帖里的位置不变。
+- 复制保留的图片或立即替换失败时返回 `INTERNAL`，编辑行被删除，帖子不变。
+- 帖子已被另一次编辑替换（id 已变）时返回 `NOT_FOUND`，后台刷新列表。
+- 接口允许新的编辑取代进行中的编辑（换设备、页面重开、上传断掉之后都要用到）。KOL 后台的页面在编辑上传或处理期间禁用“编辑”按钮，只有上传已经断掉、或上一次编辑失败时才能再编辑。
+
+**置顶（`PUT /kol/posts/{id}/pinned`）：** `true` 置顶这条帖子，排到这个 KOL 所有置顶帖的最上面；已经置顶的帖子再置顶，什么都不变，位置也不动。`false` 取消置顶；本来就没置顶的照样返回 200。置顶的条数不限。任何状态的帖子都可以置顶，不是“已发布”时只是不显示。
 
 ### 管理员命令（在服务器上执行，不对外暴露）
 
@@ -537,6 +588,11 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 视频封面放公开桶，拿到地址的人都能看，不限于保存了文件夹的用户 | 封面是 KOL 自己选的公开图片，和帖子图片同类。文件名随机，无法按视频 id 猜出地址 |
 | 超过约 2500 个视频的文件夹无法调整顺序 | 请求体上限 32KB。单个文件夹到这个量级时，再改成分段提交 |
 | 转码沙箱账号可以联网 | 你的决定（12-21）。代价：恶意 KOL 的特制文件一旦攻破 ffmpeg 或 vips，就能把同时在转码的其他任务的未加密原片和视频密钥发到外网。alpha 的 KOL 都由你亲手开号，风险自担。只要有不是你亲手开号的 KOL 拿到账号，就必须重新评估；关掉它只需部署时加一条防火墙规则，禁止沙箱账号出网 |
+| 换了媒体的编辑完成后，帖子 id 会变；只改正文的不变 | 公开文件的地址由 id 推导，新 id 才有不被 CDN 缓存污染的新地址。没有任何数据按帖子 id 引用帖子：保存指向文件夹，关注指向 KOL，置顶是帖子行上的一个字段，替换时抄到新行 |
+| 替换后旧版本的文件立即删除，正开着旧页面的读者可能看到加载失败的图片 | 和删除帖子时一样。留给每日清理的话，一天内一百多次编辑就会触发 1000 个对象的中止线 |
+| `edit_status` 为 3 的提示没有“知道了”按钮，会保留到下一次编辑或删除 | 多一个接口只为消掉一行提示，不值。重新编辑一次即可 |
+| 编辑“编号最小的那个文件夹”的帖子时，如果同一瞬间有人保存它，极少数情况下数据库判为死锁，其中一个请求返回 `INTERNAL` | 编辑行的 `folder_id` 是 NULL，在唯一索引里紧挨着最小的编号。全库只有这一个文件夹会遇到，回滚是完整的，再点一次就好。加自动重试要改三处事务，不值 |
+| 保留图片的编辑要在请求里同步复制最多 8 个文件，这一个接口可能超过 200ms | 很少调用。异步复制就要多一个状态 |
 
 ## HLS 参数（待 T9 实测后写入）
 
@@ -602,6 +658,12 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | 39 | `PUT /kol/folders/{id}/video-order`；两个视频列表按 (position, id) 排序；新建视频取最大 position 加 1 |
 | 40 | 播放页自己的控件；iPhone 全屏用系统播放器 |
 | 41 | 播放页下方的列表，和文件列表共用数据和排序 |
+| 42 | `PUT /kol/posts/{id}` 媒体不变：原地更新，id 不变，状态 5，`published_at` 为当前时间；“已隐藏”的帖子也变为“已发布” |
+| 43 | 媒体有变的编辑：上传和处理期间 `GET /feed` 和 `POST /saves` 看到的是完整的旧版本，`published_at` 不变；完成后一步换成新版本，`published_at` 更新 |
+| 44 | 保留、删除、追加图片，换视频，换媒体类型；文件夹不变 |
+| 45 | 编辑失败（文件不合格、转码失败）或超过 24 小时没传完：帖子原样，`KolPost.edit_status` 为 3 |
+| 46 | `PUT /kol/posts/{id}/pinned` 置顶多条：`GET /feed?kol_id=` 先是全部置顶帖，后置顶的在上，再是其余帖子按发布时间排；已置顶的再置顶，顺序不变；不带 `kol_id` 的 feed 和 `GET /kol/posts` 的顺序不受置顶影响 |
+| 47 | 隐藏置顶帖后不显示，取消隐藏后回到原位；编辑后仍是置顶、位置不变，换了 id 的媒体编辑也一样；删除帖子后，同一个文件夹重新发的帖子不是置顶 |
 
 | 规则测试 | 内容 |
 | --- | --- |
@@ -619,6 +681,16 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | `TestRule_UploadFinishSurvivesDatabaseFailure` | 上传收尾时数据库出故障，已收到的文件不丢；续传查询显示已完成；转码机重启后仍能收尾 |
 | `TestRule_VideoOrderMustMatchFolder` | 提交的顺序和文件夹当前的视频不一致（缺、多、重复、别的文件夹的）时返回 `INVALID_STATE`，顺序不变 |
 | `TestRule_CoverObjectsFollowVideo` | 换封面后旧文件被删；封面处理到一半视频被删，刚存的文件被删；删除视频或文件夹后封面文件被删 |
+| `TestRule_EditSwapOnce` | 编辑行的多张图片同时完成，只替换一次；替换前后任何时刻文件夹都恰好挂着一条“已发布”的帖子 |
+| `TestRule_NewerEditWins` | 编辑进行中再次编辑：旧编辑行被删，它迟到的上传返回 `NOT_FOUND`，已存的对象被删；最后一张迟到也不会发布旧编辑 |
+| `TestRule_DeleteDuringEdit` | 编辑的视频转码中删除帖子：两条记录都不在，转码机收尾时删掉自己存的对象，旧目录和新目录都被清空 |
+| `TestRule_SaveDuringSwap` | 保存、编辑、替换、删除帖子并发：不死锁，保存到的是同一个文件夹 |
+| `TestRule_EditNeverOverwrites` | 编辑后的每个媒体地址都是此前没出现过的；保留的图片是新目录下的副本 |
+| `TestRule_LostSwapAnswer` | 替换已提交但应答丢失：新帖子保持“已发布”，它的对象一个不删 |
+| `TestRule_SwapRollsBack` | 替换时编辑行已失败或已删除：旧帖子原样保留 |
+| `TestRule_SweepKeepsEditMedia` | 每日清理不删线上帖子和进行中编辑的媒体；删失败的编辑行和被替换的旧帖子的媒体 |
+| `TestRule_EditRowInvisible` | 编辑行不出现在 `GET /kol/posts`、`GET /feed`、`GET /kol/folders`；用它的 id 调隐藏、删除、置顶、编辑都返回 `NOT_FOUND` |
+| `TestRule_PinnedFeedPaging` | 置顶帖少于一页、正好一页、多于一页，`limit=1`，以及有置顶帖被隐藏时，翻完所有页每条帖子恰好出现一次，顺序和一次取完相同 |
 
 ## 开发规范
 
@@ -665,7 +737,7 @@ docs/contract.md    本契约的定稿副本，和代码一起提交
 | API 服务 | `MYSQL_DSN`, `DRIVE_HOST`, `DISCOVER_HOST`, `STATIC_HOST`, `CDN_HOST`, `CDN_AUTH_KEY`, `SIGN_MASTER_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY` |
 | 转码机 | `MYSQL_DSN`, `DRIVE_HOST`, `UPLOAD_SIGN_KEY`, `POST_DIR_SIGN_KEY`, `CONTENT_MASTER_KEY`, `COS_VIDEO_BUCKET`, `COS_PUBLIC_BUCKET`, `COS_SECRET_ID`, `COS_SECRET_KEY`, `ORPHAN_DELETE` |
 
-API 服务只用 COS 凭证删除已删视频的分片和封面、已删帖子的媒体。转码机只拿 `upload` 和 `post-dir` 两把子密钥，由运维在 API 服务器上派生后填入。
+API 服务只用 COS 凭证删除已删视频的分片和封面、已删或被替换的帖子的媒体，以及在编辑帖子时把保留的图片复制到新目录。转码机只拿 `upload` 和 `post-dir` 两把子密钥，由运维在 API 服务器上派生后填入。
 
 ### 命名
 
@@ -711,6 +783,6 @@ API 服务只用 COS 凭证删除已删视频的分片和封面、已删帖子�
 
 1. 接口 p95 延迟小于 200ms。
 2. 上线前压测到 500 QPS，压测时仍要满足第 1 条。
-3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知一处：`GET /kol/posts` 按 id 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受；需要时再通过契约变更加 `(kol_id, id)` 索引。
+3. 每条 SQL 都要用 EXPLAIN 检查，不允许全表扫描。分页只用游标。已知一处：`GET /kol/posts` 按 COALESCE(published\_at, created\_at) 排序，用 `(kol_id, ...)` 索引定位后，要对这一个 KOL 的帖子再排一次序。单个 KOL 的帖子量很小，可以接受。
 4. 列表接口不允许 N+1 查询，关联数据批量查询。
 5. 在指标真的不达标之前，不加缓存层。

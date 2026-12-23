@@ -99,7 +99,7 @@ const messages: Record<string, string> = {
   KOL_LOGIN_FAILED: '账号或密码错误',
   UNAUTHENTICATED: '登录已失效，请重新登录',
   RATE_LIMITED: '操作太频繁，请稍后再试（如果一直这样，请退出后重新登录）',
-  NOT_FOUND: '内容不存在或已删除',
+  NOT_FOUND: '内容已删除或已更新',
   FOLDER_HAS_POST: '该文件夹已挂了帖子',
   INVALID_STATE: '当前状态不允许这个操作',
   FORBIDDEN_ORIGIN: '请从正式地址打开后台',
@@ -161,5 +161,8 @@ export type KolVideo = {
 
 export type KolPost = {
   id: string; text: string; media_type: number; image_urls: string[]; video_url: string | null
-  folder: { id: string; name: string }; published_at: string | null; status: number
+  folder: { id: string; name: string }; published_at: string | null; pinned: boolean; status: number
+  // The last edit, while its new files are uploaded (1) or processed (2), or after they failed (3). Until it
+  // is done, everything above is the version readers still see; then the post is replaced under a new id.
+  edit_status: number | null
 }
