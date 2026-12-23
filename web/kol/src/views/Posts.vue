@@ -98,7 +98,7 @@ function remove(p: KolPost) {
 
   <section>
     <h3>我的帖子</h3>
-    <p class="muted">置顶的帖子在你的主页排第一，最多 1 条，置顶新的会替换旧的。</p>
+    <p class="muted">置顶的帖子排在你主页的最前面，可以置顶多条，后置顶的在上面。</p>
     <p v-if="error" class="err">{{ error }}</p>
     <div v-if="posts.length" class="scroll"><table>
       <tr><th></th><th>正文</th><th>文件夹</th><th>状态</th><th>发布时间</th><th></th></tr>

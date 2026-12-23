@@ -1,7 +1,7 @@
 -- v1.8: editing and pinning posts. A row with edit_of is a new version of that post, not published yet; it
 -- has no folder until it replaces the post. edit_of is not UNIQUE: deleting and re-inserting the same value
--- would take gap locks in a unique index, and two KOLs editing at once would deadlock (concurrency rule 4
--- keeps it to one row per post). pinned_at is in microseconds, 0 when not pinned: not a DATETIME, which
+-- takes gap locks in a unique index, and edits and replacements of neighbouring posts then deadlock
+-- (concurrency rule 4 keeps it to one row per post). pinned_at is in microseconds, 0 when not pinned: not a DATETIME, which
 -- counts whole seconds, and never NULL, which would need a branch of its own in the feed's cursor.
 ALTER TABLE posts
   MODIFY folder_id BIGINT UNSIGNED NULL,

@@ -21,7 +21,7 @@
   const folder = (fid, name, days) => ({ id: String(fid), name, post_id: null, created_at: iso(now - days * day) })
   const post = (pid, fid, ago, text, media, more) => ({
     id: String(pid), text, media_type: media.length ? 1 : 0, image_urls: media, video_url: null, folder: { id: String(fid), name: '' },
-    published_at: iso(now - ago), created_at: iso(now - ago), pinned: false, status: 5, edit_status: null, ...more,
+    published_at: iso(now - ago), created_at: iso(now - ago), pinned: false, pinned_at: 0, status: 5, edit_status: null, ...more,
   })
   const db = {
     me: { id: '5', account: 'chenxi', name: '晨曦的放映室', bio: '纪录片爱好者。每周更新两部，偏爱海洋、高原和老城。', avatar_url: window.__DEMO_AVATAR__, fans_base: 40000, fans: 45210 },
@@ -52,7 +52,7 @@
       post(35, 16, 14 * day, '两千公里，没有一个红绿灯。', [photo('desert17'), photo('desert14')]),
       post(34, 15, 16 * day, '夜航城市，第一支试水。', [], { media_type: 2, published_at: null, status: 3 }),
       post(33, 14, 20 * day, '唐朝诡事录全 24 集整理好了，按播出顺序排列。', []),
-      post(30, 11, 41 * day, '第一次来的朋友先看这条：\n想安静就看海，想出门就看高原，睡前看老城。\n每个系列都按集数排好了，保存之后直接从第一集看。', [photo('theatre12')], { pinned: true }),
+      post(30, 11, 41 * day, '第一次来的朋友先看这条：\n想安静就看海，想出门就看高原，睡前看老城。\n每个系列都按集数排好了，保存之后直接从第一集看。', [photo('theatre12')], { pinned: true, pinned_at: 1 }),
     ],
   }
   for (const p of db.posts) {
@@ -174,7 +174,7 @@
       const f = db.folders.find(f => f.id === body.folder_id)
       if (!f) return err(404, 'NOT_FOUND')
       if (f.post_id) return err(409, 'FOLDER_HAS_POST')
-      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, created_at: iso(Date.now()), pinned: false, status: body.media_count ? 1 : 5, edit_status: null }
+      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, created_at: iso(Date.now()), pinned: false, pinned_at: 0, status: body.media_count ? 1 : 5, edit_status: null }
       if (!body.media_count) p.published_at = iso(Date.now())
       f.post_id = p.id
       db.posts.unshift(p)
@@ -199,8 +199,7 @@
     if ((x = path.match(/^\/posts\/(\d+)\/pinned$/))) {
       const p = db.posts.find(p => p.id === x[1])
       if (!p) return err(404, 'NOT_FOUND')
-      if (body.pinned) db.posts.forEach(q => (q.pinned = false)) // at most one
-      p.pinned = body.pinned
+      if (body.pinned !== p.pinned) Object.assign(p, { pinned: body.pinned, pinned_at: body.pinned ? Date.now() : 0 })
       return json(200, p)
     }
     if ((x = path.match(/^\/posts\/(\d+)\/hidden$/))) {
