@@ -51,8 +51,8 @@ addEventListener('DOMContentLoaded', () => {
   let shown = ''
   function draw() {
     const { me, posts } = window.__DEMO_DB__
-    const out = posts.filter(p => p.status === 5).sort((a, b) => b.pinned - a.pinned || b.published_at.localeCompare(a.published_at) || b.id - a.id)
-    const now = JSON.stringify([me.name, me.bio, me.avatar_url.length, out.map(p => [p.id, p.pinned, p.published_at])]) // every edit changes the time
+    const out = posts.filter(p => p.status === 5).sort((a, b) => b.pinned_at - a.pinned_at || b.published_at.localeCompare(a.published_at) || b.id - a.id)
+    const now = JSON.stringify([me.name, me.bio, me.avatar_url.length, out.map(p => [p.id, p.pinned_at, p.published_at])]) // every edit changes the time
     if (now === shown) return
     shown = now
     home.replaceChildren(
