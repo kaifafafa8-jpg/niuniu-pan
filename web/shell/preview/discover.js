@@ -19,7 +19,8 @@
         const kol = kols.find(k => k.id === p.json.kol.id)
         return id ? kol.id === id : url.searchParams.has('following') ? followed.includes(kol) : true
       })
-      if (id) all.sort((a, b) => b.json.pinned - a.json.pinned)
+      // The pinned ones first, the last one pinned on top (posts.js counts them in that order).
+      if (id) all.sort((a, b) => (b.raw.pinned || 0) - (a.raw.pinned || 0))
       return json(200, { items: all.slice(from, from + 20).map(p => p.json), next_cursor: from + 20 < all.length ? String(from + 20) : null })
     }
     const kol = (x = path.match(/^\/kols\/(\d+)(\/follow)?$/)) && kols.find(k => k.id === x[1])

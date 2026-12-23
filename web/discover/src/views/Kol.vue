@@ -15,7 +15,8 @@ const router = useRouter()
 // The name and the face come along from the post that was tapped; the rest follows.
 const { name = '', avatar_url = null } = history.state as { name?: string; avatar_url?: string | null }
 const kol = ref<KolPage>()
-const load = () => request<KolPage>('GET', `/kols/${props.id}`).then(k => (kol.value = k), () => {})
+const answered = ref(false)
+const load = () => request<KolPage>('GET', `/kols/${props.id}`).then(k => (kol.value = k), () => {}).then(() => (answered.value = true))
 const face = computed(() => kol.value ?? { id: props.id, name, avatar_url })
 
 // The count already has this user in it if they followed before the page asked.
@@ -37,8 +38,8 @@ const fans = computed(() => kol.value && kol.value.fans + Number(follows(props.i
           </div>
         </div>
         <Clamp v-if="kol?.bio" :text="kol.bio" />
-        <!-- Not before the bio above it is known, or it would jump from under the finger. -->
-        <FollowButton v-if="kol" :kol="face" />
+        <!-- Not before it is known if there is a bio above it, or it would jump from under the finger. -->
+        <FollowButton v-if="answered" :kol="face" />
       </div>
     </PostList>
   </section>

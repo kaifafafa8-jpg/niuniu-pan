@@ -58,7 +58,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="discover">
     <!-- No allow-top-navigation: a script slipped into a post must not lead the shell to a look-alike. -->
-    <iframe v-if="attempt" ref="frame" :key="attempt" :src="url" title="发现" sandbox="allow-scripts allow-same-origin" allow="autoplay" />
+    <iframe v-if="attempt" ref="frame" :key="attempt" :class="{ under: route.name === 'save' }" :src="url" title="发现" sandbox="allow-scripts allow-same-origin" allow="autoplay" />
     <p v-if="state === 'loading'" class="loading">加载中…</p>
     <p v-else-if="state === 'failed'" class="load-error">加载失败<button @click="start">重试</button></p>
   </section>
@@ -69,5 +69,7 @@ onBeforeUnmount(() => {
    sideways. The page keeps its own column. */
 .layer.discover { max-width: none; border: 0; overflow: hidden; }
 .discover iframe { position: absolute; width: 100%; height: 100%; border: 0; }
+/* The sheet lets taps through while it slides in; they must not close the picture below it. */
+.discover iframe.under { pointer-events: none; }
 .discover p { position: relative; margin-top: calc(var(--top) + 30vh); }
 </style>

@@ -17,7 +17,7 @@ export type Post = {
   media_sizes: Size[]
   folder: { id: string; name: string }
   published_at: string
-  pinned: boolean // at most one per KOL, and only their own page puts it first
+  pinned: boolean // only the KOL's own page puts these first
 }
 export type Page<T> = { items: T[]; next_cursor: string | null }
 
