@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { call, errorText, loader } from '../api'
 import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
-import { folderIcon, sorted, stored, tab } from '../ui'
+import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
 
-type SavedFolder = { folder_id: string; name: string; video_count: number }
+// has_update: a video became playable since this user last opened the folder, which was at seen_at.
+type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean; seen_at: string }
 
 const router = useRouter()
 const route = useRoute()
@@ -14,15 +15,54 @@ const folders = ref<SavedFolder[] | null>(null)
 const error = ref('')
 const load = loader('/saves', folders, error)
 
-// Reload every time the list comes into view (tab switch, or back from a folder): a KOL's rename or new
-// videos must show on the next look (AC 6, 10, 11). The old list stays on screen meanwhile.
-watch(() => tab.value === 'drive' && route.path === '/', on => on && load(), { immediate: true })
-
 const sorts = { recent: '最近保存', oldest: '最早保存', name: '名字顺序', name_desc: '名字倒序' }
 const sort = stored('sort_folders', Object.keys(sorts) as (keyof typeof sorts)[])
-const shown = computed(() => sorted(folders.value ?? [], sort.value, f => f.name))
 
-const open = (f: SavedFolder) => router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name } })
+// Reload every time the list comes into view (tab switch, or back from a folder): a KOL's rename or new
+// videos must show on the next look (AC 6, 10, 11). The old list stays on screen meanwhile.
+const pane = ref<HTMLElement>()
+const marked = ref('')
+watch(() => tab.value === 'drive' && route.path === '/', async on => {
+  if (!on) return
+  const id = justSaved.value
+  justSaved.value = marked.value = ''
+  if (id) {
+    sort.value = 'recent'
+    pane.value!.scrollTop = 0
+  }
+  // Marked only once it is in its place: the old list may not have it, or have it further down.
+  await load()
+  if (!id) return
+  marked.value = id
+  await nextTick()
+  // Not always the first one: the pinned folders are above it.
+  pane.value!.querySelector('.marked')?.scrollIntoView({ block: 'center' })
+}, { immediate: true })
+
+// Pinned folders are on top; the sort holds for them as for the others.
+const shown = computed(() => {
+  const all = sorted(folders.value ?? [], sort.value, f => f.name)
+  return [...all.filter(f => f.pinned), ...all.filter(f => !f.pinned)]
+})
+
+function open(f: SavedFolder) {
+  f.has_update = false
+  router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name, seen: f.seen_at } })
+  // Until the list has loaded anew, which it does on the way back. An answer from before would bring both back.
+  f.seen_at = ''
+  load.drop()
+}
+
+// The row jumps to another place, often out of sight, so a line says what happened.
+async function pin(f: SavedFolder) {
+  try {
+    await call(f.pinned ? 'DELETE' : 'PUT', `/saves/${f.folder_id}/pin`)
+    notify(f.pinned ? '已取消置顶' : '已置顶')
+  } catch (e) {
+    notify(errorText(e, '操作失败，请重试'))
+  }
+  load()
+}
 
 // Deleting is one folder at a time, after a confirm: once the author hides the post it cannot be saved
 // again (AC 9). Only this user's save goes; the KOL's folder and other users are untouched (AC 8).
@@ -50,7 +90,7 @@ async function remove() {
 </script>
 
 <template>
-  <section>
+  <section ref="pane">
     <header class="head"><h1>网盘</h1></header>
     <p v-if="error" class="load-error">{{ error }}<button @click="load">重试</button></p>
 
@@ -67,13 +107,15 @@ async function remove() {
         <SortMenu v-model="sort" :items="sorts" />
       </div>
       <ul class="rows">
-        <li v-for="f in shown" :key="f.folder_id" @click="open(f)">
+        <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked, pinned: f.pinned }" @click="open(f)">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
           <div class="text">
             <p class="name">{{ f.name }}</p>
-            <p class="muted">{{ f.video_count }} 个视频</p>
+            <p class="muted">
+              <span v-if="f.pinned" class="pin">置顶</span>{{ f.video_count }} 个视频<span v-if="f.has_update" class="fresh">有更新</span>
+            </p>
           </div>
-          <Menu class="more" label="更多" :items="{ remove: '删除' }" danger @pick="askDelete(f)">
+          <Menu class="more" label="更多" :items="{ pin: f.pinned ? '取消置顶' : '置顶', remove: '删除' }" danger="remove" @pick="$event === 'pin' ? pin(f) : askDelete(f)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
           </Menu>
         </li>
@@ -102,6 +144,13 @@ async function remove() {
 .rows { list-style: none; margin: 0; padding: 0 0 24px; border-top: 1px solid var(--line); }
 .rows li { display: flex; align-items: center; gap: 14px; padding: 0 8px 0 20px; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rows li:active { background: var(--hover); }
+.rows .pinned { background: #f3f0e6; }
+.pin { margin-right: 8px; color: var(--clay); }
+.fresh { margin-left: 8px; color: var(--danger); }
+.fresh::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
+/* 立即查看 lands here, and it fades by itself. */
+.rows li.marked { animation: marked 4s ease-out; }
+@keyframes marked { 0%, 60% { background: #f6e3d8; box-shadow: inset 3px 0 var(--clay); } }
 .rows .text { flex: 1; min-width: 0; padding: 10px 0; }
 .rows .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .icon { flex: none; width: 26px; height: 26px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linejoin: round; }

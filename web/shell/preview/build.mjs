@@ -1,11 +1,13 @@
-// Builds the acceptance preview: the real app plus preview/mock.js and a demo clip, inlined into one
-// HTML file that opens straight from disk. Needs ffmpeg with libx264 and the WenQuanYi font.
+// Builds the acceptance preview: the real shell and the real 发现 page (web/discover), in-memory stand-ins
+// for their APIs, photos and clips, inlined into one HTML file that opens straight from disk. Needs `npm ci` in
+// both, ffmpeg with libx264 and libwebp, the WenQuanYi font, and the network at the first run (media.mjs).
 // Usage: node preview/build.mjs <output.html>
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'vite'
+import { media as pictures, photos } from './media.mjs'
 
 const out = process.argv[2]
 if (!out) throw new Error('usage: node preview/build.mjs <output.html>')
@@ -28,21 +30,33 @@ ff([...enc, '-movflags', '+faststart', 'full.mp4'])
 ff(['-i', 'full.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '10', '-hls_playlist_type', 'vod', '-hls_segment_filename', 'seg%d.ts', 'index.m3u8'])
 const b64 = f => readFileSync(join(tmp, f)).toString('base64')
 const segs = readdirSync(tmp).filter(f => /^seg\d+\.ts$/.test(f)).sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)))
-const media = { segments: segs.map(b64), full: b64('full.mp4') }
+const authors = [...new Set(Object.values(photos).map(p => p[2]))].join('、')
+const media = {
+  segments: segs.map(b64), full: b64('full.mp4'), ...(await pictures()),
+  credits: `照片来自 Open Images 数据集（Flickr，CC BY 2.0），有裁切和缩小，作者：${authors}。短片取自 Tears of Steel 和 Sintel（(CC) Blender Foundation，CC BY 3.0）。`,
+}
 
-const dist = join(tmp, 'dist')
-await build({ root, logLevel: 'warn', build: { outDir: dist } })
-const assets = join(dist, 'assets')
-const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
+// Builds one app and returns its page as one HTML text, with these scripts ahead of the app.
 const esc = s => s.replace(/<\/script/gi, '<\\/script')
-const html = readFileSync(join(dist, 'index.html'), 'utf8')
-  .replace(/<script type="module"[^>]*><\/script>/, '')
-  .replace(/<link rel="stylesheet"[^>]*>/, '')
-  .replace('<title>牛牛网盘</title>', '<title>牛牛网盘 网盘 tab（验收预览）</title>')
-  .replace('</head>', () =>
-    `<style>${read('.css')}</style>\n` +
-    `<script>window.__DEMO_MEDIA__ = ${JSON.stringify(media)}</script>\n` +
-    `<script>${esc(readFileSync(join(root, 'preview/mock.js'), 'utf8'))}</script>\n` +
-    `<script type="module">${esc(read('.js'))}</script>\n</head>`)
+const script = name => `<script>${esc(readFileSync(join(root, 'preview', name), 'utf8'))}</script>\n`
+async function page(app, title, scripts) {
+  const dist = join(tmp, title)
+  await build({ root: app, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
+  const assets = join(dist, 'assets')
+  const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
+  return readFileSync(join(dist, 'index.html'), 'utf8')
+    .replace(/<script type="module"[^>]*><\/script>/, '')
+    .replace(/<link rel="stylesheet"[^>]*>/, '')
+    .replace(/<title>.*<\/title>/, `<title>${title}</title>`)
+    .replace('</head>', () => `<style>${read('.css')}</style>\n${scripts}<script type="module">${esc(read('.js'))}</script>\n</head>`)
+}
+
+process.env.VITE_SHELL_ORIGIN = 'https://drive.demo'
+process.env.VITE_DISCOVER_URL = 'https://discover.demo/'
+const discover = await page(join(root, '../discover'), '发现', script('discover.js'))
+// As data inside a script: no "<" may stand in it, or the page around it would end there.
+const data = value => JSON.stringify(value).replaceAll('<', '\\u003c')
+const html = await page(root, '牛牛网盘 发现 tab（验收预览）',
+  `<script>window.__DEMO_MEDIA__ = ${data(media)}\nwindow.__DEMO_DISCOVER__ = ${data(discover)}</script>\n` + script('posts.js') + script('mock.js'))
 writeFileSync(out, html)
 console.log(`${out}: ${(html.length / 1024).toFixed(0)} KB`)

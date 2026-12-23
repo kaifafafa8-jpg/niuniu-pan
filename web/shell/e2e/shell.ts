@@ -3,20 +3,26 @@ import { readFileSync } from 'node:fs'
 import { test as base, expect, type BrowserContext, type Page, type Route } from '@playwright/test'
 import { clipDir, segmentCount } from './clip'
 
-export type Video = { id: string; title: string; duration_sec: number; cover_url: string | null }
-export type Folder = { id: string; name: string; videos: Video[] }
+export type Video = { id: string; title: string; duration_sec: number; cover_url: string | null; ready_at: string }
+export type Folder = { id: string; name: string; videos: Video[]; pinned: boolean; seen_at: string }
+
+// The days of these tests: a video is ready, the user looks into the folder, a new video, the next look.
+const READY = '2026-01-01T00:00:00Z', SEEN = '2026-01-02T00:00:00Z', NEW = '2026-01-03T00:00:00Z', NOW = '2026-01-04T00:00:00Z'
 
 let lastId = 0
 export const video = (title: string, more: Partial<Video> = {}): Video =>
-  ({ id: String(++lastId), title, duration_sec: 720, cover_url: null, ...more })
-export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos })
+  ({ id: String(++lastId), title, duration_sec: 720, cover_url: null, ready_at: READY, ...more })
+export const newVideo = (title: string) => video(title, { ready_at: NEW })
+export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: SEEN })
 
 const key = Buffer.from('an AES-128 key !')
+const me = { discover_token: '1.signature' }
 const cdnHeaders = { 'Access-Control-Allow-Origin': '*' }
 
 // The drive API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
 export class Api {
   folders: Folder[] = [] // newest save first, as GET /saves returns them
+  published: Folder[] = [] // what a post offers, saved or not
   member = true
   usersCreated = 0
   recovery = ''
@@ -34,10 +40,16 @@ export class Api {
     await context.route('https://cdn.test/**', r => this.segment(r))
     await context.route('https://static.test/**', r =>
       r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"/>' }))
+    // Stands for web/discover: it says ready and keeps what it hears.
+    await context.route('https://discover.test/', r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><h1>发现</h1><script>
+      heard = []
+      addEventListener('message', e => heard.push(e.data))
+      parent.postMessage({ type: 'ready' }, 'http://localhost:4173')
+    </script>` }))
   }
 
   private login() {
-    return { session_token: (this.session = `session-${++lastId}`), me: {} }
+    return { session_token: (this.session = `session-${++lastId}`), me }
   }
 
   private api(r: Route) {
@@ -47,6 +59,10 @@ export class Api {
     const ok = async (body: unknown, status = 200) => {
       await this.hold(call)
       return r.fulfill({ status, json: body })
+    }
+    const empty = async () => {
+      await this.hold(call)
+      return r.fulfill({ status: 204 })
     }
     const err = (status: number, code: string) => ok({ error: { code, message: '' } }, status)
     this.calls.push(call)
@@ -71,13 +87,36 @@ export class Api {
     }
     const [, resource, id, sub] = path.split('/')
     const f = this.folders.find(f => f.id === id)
-    if (call === 'GET /me') return ok({})
+    if (call === 'GET /me') return ok(me)
     if (call === 'GET /saves')
-      return page(this.folders.map(f => ({ folder_id: f.id, name: f.name, video_count: f.videos.length })))
-    if (resource === 'saves' && sub === 'videos') return f ? page(f.videos) : err(404, 'NOT_FOUND')
+      return page(this.folders.map(f => ({
+        folder_id: f.id, name: f.name, video_count: f.videos.length, pinned: f.pinned,
+        has_update: f.videos.some(v => v.ready_at > f.seen_at), seen_at: f.seen_at,
+      })))
+    if (call === 'POST /saves') {
+      const offered = this.published.find(f => f.id === r.request().postDataJSON().folder_id)
+      if (!offered) return err(404, 'NOT_FOUND')
+      if (!this.folders.includes(offered)) offered.seen_at = NOW
+      this.folders = [offered, ...this.folders.filter(f => f !== offered)]
+      return empty()
+    }
+    if (resource === 'folders') {
+      const offered = this.published.find(f => f.id === id)
+      if (!offered) return err(404, 'NOT_FOUND')
+      return ok({ id, name: offered.name, kol: { id: '1', name: '山野厨房', avatar_url: null }, video_count: offered.videos.length, videos: offered.videos.slice(0, 20) })
+    }
+    if (resource === 'saves' && !f) return err(404, 'NOT_FOUND')
+    if (resource === 'saves' && sub === 'videos') {
+      if (!url.searchParams.has('cursor')) f!.seen_at = NOW
+      return page(f!.videos)
+    }
+    if (resource === 'saves' && sub === 'pin') {
+      f!.pinned = r.request().method() === 'PUT'
+      return empty()
+    }
     if (call === `DELETE /saves/${id}`) {
       this.folders = this.folders.filter(g => g !== f)
-      return r.fulfill({ status: 204 })
+      return empty()
     }
     if (resource === 'videos' && sub === 'play') {
       if (!this.folders.some(f => f.videos.some(v => v.id === id))) return err(404, 'NOT_FOUND')
@@ -119,6 +158,20 @@ export const test = base.extend<{ api: Api }>({
   },
 })
 export { expect }
+
+// What the 发现 page says to the shell, and what it has heard from it.
+const discover = (page: Page) => page.frames().find(f => f.url().startsWith('https://discover.test/'))!
+export const say = (page: Page, message: object) => discover(page).evaluate(m => parent.postMessage(m, 'http://localhost:4173'), message)
+export const heard = (page: Page) => discover(page).evaluate(() => (window as any).heard as { type: string }[])
+export async function openDiscover(page: Page) {
+  await page.goto('/')
+  await expect.poll(() => discover(page) && heard(page)).toEqual([{ type: 'auth', ...me }])
+}
+export async function openSheet(page: Page, f: Folder) {
+  await openDiscover(page)
+  await say(page, { type: 'save', folder_id: f.id })
+  await expect(page.locator('.sheet h2')).toBeVisible()
+}
 
 export const tab = (page: Page, name: string) => page.locator('.tabbar').getByText(name).click()
 export async function openDrive(page: Page) {

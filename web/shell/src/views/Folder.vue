@@ -4,13 +4,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, call, errorText, loader, type Video } from '../api'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
-import { back, notify, sorted, stored } from '../ui'
+import { back, notify, sorted, stored, tab } from '../ui'
 
 const props = defineProps<{ fid: string }>()
 const router = useRouter()
 const route = useRoute()
-// The name comes with the history entry, so it survives a reload of this page or of the player.
-const name: string = history.state?.name ?? ''
+// A folder lies over 网盘, also after a reload, when the shell would start with 发现.
+tab.value = 'drive'
+// These come with the history entry, so they survive a reload of this page or of the player.
+const { name = '', seen } = (history.state ?? {}) as { name?: string; seen?: string }
+// The server forgets the last visit as soon as this one asks for the videos, so the page goes by the time it
+// was given on the way in: what is new stays marked until the folder is opened the next time.
+const fresh = (v: Video) => !!seen && v.ready_at > seen
 
 const videos = ref<Video[] | null>(null)
 const error = ref('')
@@ -59,8 +64,8 @@ async function play(vid: string) {
   if (url) {
     link.value = { vid, url }
     // Another video takes the player's place in the history, so 返回 always leads to the folder.
-    if (route.name === 'folder') router.push({ path: player(vid), state: { name } })
-    else if (route.params.vid !== vid) router.replace({ path: player(vid), state: { name } })
+    if (route.name === 'folder') router.push({ path: player(vid), state: { name, seen } })
+    else if (route.params.vid !== vid) router.replace({ path: player(vid), state: { name, seen } })
     return
   }
   const code = failure instanceof ApiError ? failure.code : ''
@@ -109,7 +114,7 @@ function buy() {
       <ul class="cards">
         <li v-for="v in shown" :key="v.id" @click="play(v.id)">
           <Cover :video="v" :busy="pending === v.id" />
-          <p class="title">{{ v.title }}</p>
+          <p class="title" :class="{ new: fresh(v) }">{{ v.title }}</p>
         </li>
       </ul>
     </template>
@@ -119,7 +124,7 @@ function buy() {
   <RouterView v-slot="{ Component }">
     <component
       :is="Component" v-if="Component" v-model:sort="sort"
-      :vid="$route.params.vid" :link="link" :pending="pending" :name="name" :videos="shown" :sorts="sorts"
+      :vid="$route.params.vid" :link="link" :pending="pending" :name="name" :videos="shown" :fresh="fresh" :sorts="sorts"
       @play="play" @close="closePlayer"
     />
   </RouterView>
@@ -152,7 +157,10 @@ function buy() {
 .cards li { margin-bottom: 20px; cursor: pointer; }
 .cards li:active .cover { opacity: .85; }
 .title {
-  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: break-word;
 }
+/* The red dot of 有更新, before the title. */
+.title.new { position: relative; text-indent: 13px; }
+.title.new::before { content: ''; position: absolute; top: calc(.75em - 3.5px); left: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
 .cards .title { margin-top: 8px; }
 </style>

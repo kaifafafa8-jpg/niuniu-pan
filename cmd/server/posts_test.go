@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +38,33 @@ func (e *env) postStatus(id string) int {
 		e.t.Fatal(err)
 	}
 	return st
+}
+
+// sizesOf is a post's media_sizes as "WxH WxH", "-" for a file still missing.
+func sizesOf(post map[string]any) string {
+	var out []string
+	for _, it := range post["media_sizes"].([]any) {
+		if m, ok := it.(map[string]any); ok {
+			out = append(out, fmt.Sprintf("%vx%v", m["width"], m["height"]))
+		} else {
+			out = append(out, "-")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// mediaSizes is sizesOf for the row of a post, edit rows included.
+func (e *env) mediaSizes(id string) string {
+	e.t.Helper()
+	var raw []byte
+	if err := testDB.QueryRow(`SELECT media_sizes FROM posts WHERE id = ?`, id).Scan(&raw); err != nil {
+		e.t.Fatal(err)
+	}
+	var sizes []any
+	if err := json.Unmarshal(raw, &sizes); err != nil {
+		e.t.Fatal(err)
+	}
+	return sizesOf(map[string]any{"media_sizes": sizes})
 }
 
 func (e *env) postPrefix(id string) string {
@@ -192,7 +221,7 @@ func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
 		}
 	}
 	st, out = we.save(u.token, f)
-	expectSaved(t, st, out, f, false)
+	expectSaved(t, st, out)
 	// Once published, no more uploads.
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
 }
@@ -255,8 +284,8 @@ func TestRule_PostComplete(t *testing.T) {
 	k := we.newKol()
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 6)
 	id := post["id"].(string)
-	// Hold every image after it is stored until all six are, so all six then count a complete set at
-	// once: only the row lock and the conditional UPDATE stand between them and six publishes.
+	// Hold every image after it is stored until all six are, so all six then write their sizes at once:
+	// only the row lock stands between them and lost sizes or several publishes.
 	var stored sync.WaitGroup
 	stored.Add(len(tokens))
 	we.public.OnPut = func(string) {
@@ -308,11 +337,17 @@ func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
 			if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent {
 				t.Errorf("image 1 = %d", w.Code)
 			}
+			if got := we.mediaSizes(id); got != "64x48 64x48" {
+				t.Errorf("published with sizes %s", got)
+			}
 			we.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
 		})
 	}
-	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
+	if w := we.upload(tokens[0], makeImage(t, "late.png", 30, 20)); w.Code != http.StatusNoContent {
 		t.Fatalf("late re-upload = %d %s", w.Code, w.Body)
+	}
+	if got := we.mediaSizes(id); got != "30x20 64x48" {
+		t.Fatalf("sizes after the re-upload = %s", got)
 	}
 	if n := len(we.public.Keys(we.postPrefix(id) + "img/")); n != 2 || we.postStatus(id) != 6 {
 		t.Fatalf("%d images, status %d; want 2 and 6", n, we.postStatus(id))
@@ -451,7 +486,7 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	st, out := e.save(late.token, f)
 	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 	st, out = e.save(u.token, f)
-	expectSaved(t, st, out, f, true)
+	expectSaved(t, st, out)
 	shown := e.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": false}, http.StatusOK)
 	if shown["status"] != 5.0 || shown["published_at"] != post["published_at"] || e.feedIDs("?kol_id="+k.id) != id {
 		t.Fatalf("shown again = %v, feed %s", shown, e.feedIDs("?kol_id="+k.id))

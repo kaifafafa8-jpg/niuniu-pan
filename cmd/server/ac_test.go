@@ -248,6 +248,9 @@ func TestAC05_BannedUserIsRejectedEverywhere(t *testing.T) {
 		{method: "GET", path: "/api/v1/saves"},
 		{method: "DELETE", path: "/api/v1/saves/1"},
 		{method: "GET", path: "/api/v1/saves/1/videos"},
+		{method: "PUT", path: "/api/v1/saves/1/pin"},
+		{method: "DELETE", path: "/api/v1/saves/1/pin"},
+		{method: "GET", path: "/api/v1/folders/1"},
 		{method: "GET", path: "/api/v1/videos/1/play"},
 	} {
 		c.token = u.token
@@ -406,9 +409,12 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{method: "GET", path: "/api/v1/feed"},
 		{method: "GET", path: "/api/v1/kols/1"},
 		{method: "PUT", path: "/api/v1/kols/1/follow"},
+		{method: "GET", path: "/api/v1/follows"},
 		{host: discoverHost, method: "GET", path: "/api/v1/kol/posts"},
 		{host: discoverHost, method: "POST", path: "/api/v1/kol/login"},
 		{host: discoverHost, method: "DELETE", path: "/api/v1/saves/1", token: u.token},
+		{host: discoverHost, method: "PUT", path: "/api/v1/saves/1/pin", token: u.token},
+		{host: discoverHost, method: "GET", path: "/api/v1/folders/1", token: u.token},
 		{host: discoverHost, method: "POST", path: "/api/v1/sessions"},
 		{host: discoverHost, method: "POST", path: "/api/v1/feed"},
 		{host: discoverHost, method: "POST", path: "/api/v1/kols/1/follow"},

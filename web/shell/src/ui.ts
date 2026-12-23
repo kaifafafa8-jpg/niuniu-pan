@@ -6,6 +6,9 @@ import type { Router } from 'vue-router'
 export type Tab = 'discover' | 'drive' | 'me'
 export const tab = ref<Tab>('discover')
 
+// The folder 立即查看 leads to: the next look at the list starts at the top, newest first, and marks it.
+export const justSaved = ref('')
+
 export const folderIcon =
   'M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2h8.8A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11Z'
 

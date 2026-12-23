@@ -86,7 +86,7 @@ button:disabled { opacity: .4; }
 
 .backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(31, 30, 29, .36); display: flex; align-items: center; justify-content: center; padding: 24px; }
 .dialog { width: 100%; max-width: 320px; padding: 22px 20px 16px; border-radius: 12px; background: var(--surface); }
-.dialog-title { margin-bottom: 8px; font: 600 17px/1.4 var(--serif); overflow-wrap: anywhere; }
+.dialog-title { margin-bottom: 8px; font: 600 17px/1.4 var(--serif); overflow-wrap: break-word; }
 .dialog .muted { font-size: 14px; line-height: 1.6; }
 .dialog .err { margin-top: 8px; }
 .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }

@@ -341,9 +341,8 @@ test('AC40_控件自动隐藏后仍能拖动_轻点只唤出控件', async ({ pa
 
 // 后退 on the left, 前进 on the right, all six and the title on top of the picture.
 async function expectOverlay(page: Page) {
-  const picture = (await page.locator('.frame').boundingBox())!
   const size = page.viewportSize()!
-  expect(picture).toEqual({ x: 0, y: 0, width: size.width, height: size.height })
+  await expect.poll(() => page.locator('.frame').boundingBox()).toEqual({ x: 0, y: 0, width: size.width, height: size.height })
   await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
   for (const [way, side] of [['后退', 0], ['前进', 1]] as const)
     for (const step of ['10m', '1m', '10s']) {

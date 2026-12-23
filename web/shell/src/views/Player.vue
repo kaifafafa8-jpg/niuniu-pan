@@ -14,7 +14,7 @@ import { duration } from '../ui'
 // The page only plays: which video, its link and the list all come from the folder page below it.
 const props = defineProps<{
   vid: string; link: { vid: string; url: string } | null; pending: string
-  name: string; videos: Video[]; sorts: Record<string, string>
+  name: string; videos: Video[]; fresh: (v: Video) => boolean; sorts: Record<string, string>
 }>()
 const emit = defineEmits<{ play: [vid: string]; close: [] }>()
 const sort = defineModel<string>('sort', { required: true })
@@ -248,7 +248,7 @@ onBeforeUnmount(() => {
     <ul ref="list" class="queue">
       <li v-for="v in videos" :key="v.id" :class="{ on: v.id === vid }" @click="v.id !== vid && emit('play', v.id)">
         <Cover :video="v" :busy="pending === v.id" />
-        <p class="title">{{ v.title }}</p>
+        <p class="title" :class="{ new: fresh(v) }">{{ v.title }}</p>
       </li>
     </ul>
   </section>

@@ -1,0 +1,28 @@
+import { ref } from 'vue'
+
+// This page runs in an iframe of the shell, on another domain. These messages are all that crosses the
+// border: the shell gives a token that is good only for follows, and the page never touches the drive API.
+const SHELL = new URL(import.meta.env.VITE_SHELL_ORIGIN).origin
+
+type Message =
+  | { type: 'ready' }
+  // The shell opens its save sheet for this folder.
+  | { type: 'save'; folder_id: string }
+  // A page that covers the tab bar is open (KOL page, picture, video), or was closed.
+  | { type: 'cover'; on: boolean }
+export const send = (m: Message) => parent.postMessage(m, SHELL)
+export const receive = (type: string, then: (data: any) => void) =>
+  addEventListener('message', e => e.origin === SHELL && e.source === parent && e.data?.type === type && then(e.data))
+
+// Empty until the shell answers ready. One user for the life of this page: a change of session rebuilds
+// the shell's page, and this one with it.
+export const token = ref('')
+receive('auth', data => (token.value = String(data.discover_token)))
+
+// 获得资源. The sheet lies over this page; the promise settles when it has closed and the user is still here.
+const closed: (() => void)[] = []
+export const getFolder = (id: string) => new Promise<void>(done => {
+  closed.push(done)
+  send({ type: 'save', folder_id: id })
+})
+receive('resume', () => closed.splice(0).forEach(done => done()))

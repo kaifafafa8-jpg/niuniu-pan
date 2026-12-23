@@ -2,14 +2,14 @@
 import type { Video } from './api'
 import { duration } from './ui'
 
-// busy: this video was tapped and the server has not answered yet.
-defineProps<{ video: Video; busy: boolean }>()
+// busy: this video was tapped and the server has not answered yet. still: it cannot be played from here.
+defineProps<{ video: Video; busy?: boolean; still?: boolean }>()
 </script>
 
 <template>
   <div class="cover">
     <img v-if="video.cover_url" :src="video.cover_url" alt="" loading="lazy" />
-    <span class="disc" aria-hidden="true"><i :class="busy ? 'spin' : 'tri'" /></span>
+    <span v-if="!still" class="disc" aria-hidden="true"><i :class="busy ? 'spin' : 'tri'" /></span>
     <span v-if="video.duration_sec !== null" class="time">{{ duration(video.duration_sec) }}</span>
   </div>
 </template>

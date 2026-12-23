@@ -151,18 +151,31 @@ func (s sandbox) transcodeHLS(ctx context.Context, in, dir string, key []byte) e
 	return err
 }
 
-// transcodeMP4 encodes a video post to a public H.264 + AAC mp4 with the index in front (faststart), so a
-// browser starts playing before the whole file arrived. Same rendition rules as folder videos; metadata
-// (location, device) is dropped. out's directory must already be given to the sandbox user.
-func (s sandbox) transcodeMP4(ctx context.Context, in, out string) error {
+// posterScale gives the poster square pixels, because an image file cannot say otherwise and the browser
+// shows the video in its display aspect ratio, and bounds it like a post image, never enlarging it. RGB in
+// between: a webp is read as BT.601, an HD video is BT.709, and its planes copied as they are change colour.
+const posterScale = "scale=w='max(1,round(iw*sar*min(1,min(2048/(iw*sar),2048/ih))))':" +
+	"h='max(1,round(ih*min(1,min(2048/(iw*sar),2048/ih))))',setsar=1,format=bgra"
+
+// transcodeMP4 encodes a video post into dir: video.mp4, a public H.264 + AAC mp4 with the index in front
+// (faststart), so a browser starts playing before the whole file arrived, and poster.webp, its first frame,
+// whose size it returns. Same rendition rules as folder videos; metadata (location, device) is dropped. dir
+// must already be given to the sandbox user.
+func (s sandbox) transcodeMP4(ctx context.Context, in, dir string) (mediaSize, error) {
+	poster := filepath.Join(dir, "poster.webp")
 	_, err := s.run(ctx, jobTimeout, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file", "-i", in,
 		"-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
 		"-vf", "scale=w='if(gte(iw,ih),-2,max(2,trunc(min(1080,iw)/2)*2))':h='if(gte(iw,ih),max(2,trunc(min(1080,ih)/2)*2),-2)'",
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "5M", "-bufsize", "10M",
 		"-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-		"-movflags", "+faststart", "-f", "mp4", out)
-	return err
+		"-movflags", "+faststart", "-f", "mp4", filepath.Join(dir, "video.mp4"),
+		"-map", "0:v:0", "-frames:v", "1", "-map_metadata", "-1", "-vf", posterScale,
+		"-c:v", "libwebp", "-quality", "85", "-f", "webp", poster)
+	if err != nil {
+		return mediaSize{}, err
+	}
+	return s.outputSize(ctx, poster)
 }
 
 var errPlaylist = errors.New("unexpected ffmpeg playlist")
@@ -232,10 +245,48 @@ func imageMagic(head []byte) bool {
 	return string(head[4:8]) == "ftyp" && heicBrands[string(head[8:12])]
 }
 
-// imageWebp checks the image (415 / 422) and writes a webp sized by t (avatarThumb...) to out,
-// turned upright and without metadata (EXIF may carry the shooter's GPS position). out's directory must
-// already be given to the sandbox user.
-func (s sandbox) imageWebp(ctx context.Context, in, out string, t thumb) error {
+// imageSize reads the size in an image's header; what is no number reads as 0. One field per call: "vipsheader
+// -a" also prints the image's own metadata, whose text can carry lines such as "width: 10" that would pass for
+// vips's fields.
+func (s sandbox) imageSize(ctx context.Context, path string) (mediaSize, error) {
+	var fields [2]int
+	for i, name := range []string{"width", "height"} {
+		v, err := s.run(ctx, probeTimeout, "vipsheader", "-f", name, path)
+		if err != nil {
+			return mediaSize{}, err
+		}
+		fields[i], _ = strconv.Atoi(strings.TrimSpace(string(v)))
+	}
+	return mediaSize{Width: fields[0], Height: fields[1]}, nil
+}
+
+// outputSize is imageSize of a webp a tool just wrote.
+func (s sandbox) outputSize(ctx context.Context, path string) (mediaSize, error) {
+	size, err := s.imageSize(ctx, path)
+	if refused(err) || err == nil && (size.Width <= 0 || size.Height <= 0) {
+		return size, fmt.Errorf("%w: %s has no size (%v)", errOutput, filepath.Base(path), err)
+	}
+	return size, err
+}
+
+// imageWebp checks the image (415 / 422) and writes a webp sized by t (avatarThumb...) to out, turned upright
+// and without metadata (EXIF may carry the shooter's GPS position); it returns the webp's size. out's
+// directory must already be given to the sandbox user.
+func (s sandbox) imageWebp(ctx context.Context, in, out string, t thumb) (mediaSize, error) {
+	if err := s.checkImage(ctx, in, t); err != nil {
+		return mediaSize{}, err
+	}
+	_, err := s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, t.args()...)...)
+	if refused(err) {
+		return mediaSize{}, fmt.Errorf("%w: %v", errMediaInvalid, err)
+	}
+	if err != nil {
+		return mediaSize{}, err
+	}
+	return s.outputSize(ctx, out)
+}
+
+func (s sandbox) checkImage(ctx context.Context, in string, t thumb) error {
 	f, err := os.Open(in)
 	if err != nil {
 		return err
@@ -249,30 +300,22 @@ func (s sandbox) imageWebp(ctx context.Context, in, out string, t thumb) error {
 	if !imageMagic(head[:n]) {
 		return errMediaType
 	}
-	// One field per call: "vipsheader -a" also prints the image's own metadata, whose text can carry
-	// lines such as "width: 10" that would pass for vips's fields.
-	var fields [3]string
-	for i, name := range []string{"vips-loader", "width", "height"} {
-		v, err := s.run(ctx, probeTimeout, "vipsheader", "-f", name, in)
-		if refused(err) {
-			return fmt.Errorf("%w: %v", errMediaType, err)
-		}
-		if err != nil {
-			return err
-		}
-		fields[i] = strings.TrimSpace(string(v))
+	loader, err := s.run(ctx, probeTimeout, "vipsheader", "-f", "vips-loader", in)
+	var size mediaSize
+	if err == nil {
+		size, err = s.imageSize(ctx, in)
 	}
-	if !imageLoaders[fields[0]] { // second layer, should vips ever pick another loader for these magics
+	if refused(err) {
+		return fmt.Errorf("%w: %v", errMediaType, err)
+	}
+	if err != nil {
+		return err
+	}
+	if !imageLoaders[strings.TrimSpace(string(loader))] { // second layer, should vips ever pick another loader for these magics
 		return errMediaType
 	}
-	w, err1 := strconv.Atoi(fields[1])
-	h, err2 := strconv.Atoi(fields[2])
-	if err1 != nil || err2 != nil || w <= 0 || h <= 0 || w*h > maxPixels || t.tooThin(w, h) {
+	if size.Width <= 0 || size.Height <= 0 || size.Width*size.Height > maxPixels || t.tooThin(size.Width, size.Height) {
 		return errMediaInvalid
 	}
-	_, err = s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, t.args()...)...)
-	if refused(err) {
-		return fmt.Errorf("%w: %v", errMediaInvalid, err)
-	}
-	return err
+	return nil
 }

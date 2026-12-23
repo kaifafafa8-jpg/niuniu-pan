@@ -3,7 +3,9 @@ package transcode
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -256,37 +258,64 @@ func parseID(s string) (uint64, bool) {
 	return id, err == nil && id > 0
 }
 
-// completeImage decides, under the post's row lock, whether the image just stored was the last one: it
-// counts the stored images with stored(media_count) and publishes the post (1 -> 5) when all are there.
-// The lock serialises images finishing together, so exactly one of them publishes (rule
-// TestRule_PostComplete); the UPDATE is conditional as well (concurrency rule 1). It returns the status
-// it found (0 when the post is gone) and whether this call published.
-func (s *store) completeImage(ctx context.Context, id uint64, stored func(mediaCount int) (int, error), now time.Time) (int, bool, error) {
+// mediaSize is one entry of posts.media_sizes, which the API sends as it is.
+type mediaSize struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// setVideoSize fills media_sizes of a video post, before the post is published or takes another's place.
+func (s *store) setVideoSize(ctx context.Context, id uint64, size mediaSize) error {
+	b, err := json.Marshal([]mediaSize{size})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE posts SET media_sizes = ? WHERE id = ?`, string(b), id)
+	return err
+}
+
+var errBrokenPost = errors.New("media_sizes does not fit media_count")
+
+// recordImage writes the size of the image just stored into its slot of media_sizes, whose nulls are the
+// images still missing. The post's row lock serialises images finishing together, so none overwrites
+// another's size and exactly one of them finds the post complete (rule TestRule_PostComplete). Unless the
+// row is an edit, that one also publishes it (1 -> 5) in the same UPDATE. A post published or hidden
+// meanwhile gets the new size too: a re-upload raced its last image, and the newer file stands. recordImage
+// returns the status it found (0 when the post is gone) and whether no image is missing any more.
+func (s *store) recordImage(ctx context.Context, id uint64, slot int, size mediaSize, edit bool, now time.Time) (status int, complete bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	var status, count int
-	err = tx.QueryRowContext(ctx, `SELECT status, media_count FROM posts WHERE id = ? FOR UPDATE`, id).Scan(&status, &count)
+	var raw []byte
+	err = tx.QueryRowContext(ctx, `SELECT status, media_sizes FROM posts WHERE id = ? FOR UPDATE`, id).Scan(&status, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
-	if err != nil || status != postUploading {
+	if err != nil || status == postFailed {
 		return status, false, err
 	}
-	n, err := stored(count)
-	if err != nil || n != count {
+	var sizes []*mediaSize
+	if err := json.Unmarshal(raw, &sizes); err != nil {
 		return status, false, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE posts SET status = ?, published_at = ? WHERE id = ? AND status = ?`,
-		postPublished, now, id, postUploading)
+	if slot >= len(sizes) {
+		return status, false, errBrokenPost
+	}
+	sizes[slot] = &size
+	complete = !slices.Contains(sizes, nil)
+	b, err := json.Marshal(sizes)
 	if err != nil {
 		return status, false, err
 	}
-	published, err := res.RowsAffected()
-	if err != nil {
+	set, args := `media_sizes = ?`, []any{string(b)}
+	if complete && !edit && status == postUploading {
+		set += `, status = ?, published_at = ?`
+		args = append(args, postPublished, now)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE posts SET `+set+` WHERE id = ? AND status = ?`, append(args, id, status)...); err != nil {
 		return status, false, err
 	}
-	return status, published == 1, tx.Commit()
+	return status, complete, tx.Commit()
 }

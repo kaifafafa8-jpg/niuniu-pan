@@ -6,7 +6,7 @@ test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: 
   await expect(page.getByText('在「发现」里看到喜欢的内容，点保存，它就会出现在这里')).toBeVisible()
   await page.getByRole('button', { name: '去发现' }).click()
   await expect(page.locator('.tabbar .on')).toHaveText('发现')
-  await expect(page.getByRole('heading', { name: '发现' })).toBeVisible()
+  await expect(page.frameLocator('iframe').getByRole('heading', { name: '发现' })).toBeVisible()
 })
 
 test('AC29_每行有图标名字和视频数_数量和点进去一致', async ({ page, api }) => {

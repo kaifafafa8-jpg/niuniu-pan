@@ -1,0 +1,136 @@
+import { readFileSync } from 'node:fs'
+import { test as base, expect, type BrowserContext, type FrameLocator, type Page, type Route } from '@playwright/test'
+import { film } from './film'
+
+export type Kol = { id: string; name: string; avatar_url: string | null; bio: string; fans: number }
+export type Size = { width: number; height: number }
+export type Post = {
+  id: string; kol: Kol; text: string; media_type: 0 | 1 | 2; image_urls: string[]; video_url: string | null; video_poster_url: string | null
+  media_sizes: Size[]; folder: { id: string; name: string }; published_at: string; pinned: boolean
+}
+
+let lastId = 0
+export const kol = (name: string, more: Partial<Kol> = {}): Kol => ({ id: String(++lastId), name, avatar_url: null, bio: '', fans: 0, ...more })
+
+// The built page answers under a public name: Chrome lets no public page, as the shell is, embed localhost.
+const APP = 'https://discover.test', STATIC = 'https://static.test'
+const post = (author: Kol, text: string, more: Partial<Post>): Post => ({
+  id: String(++lastId), kol: author, text, media_type: 0, image_urls: [], video_url: null, video_poster_url: null,
+  media_sizes: [], folder: { id: String(++lastId), name: text }, published_at: '2026-01-01T00:00:00Z', pinned: false, ...more,
+})
+export const words = post as (author: Kol, text: string, more?: Partial<Post>) => Post
+export const images = (author: Kol, text: string, ...sizes: [number, number][]) => post(author, text, {
+  media_type: 1, media_sizes: sizes.map(([width, height]) => ({ width, height })), image_urls: sizes.map(([w, h], i) => `${STATIC}/${lastId}-${i}/${w}x${h}.svg`),
+})
+export const clip = (author: Kol, text: string) => post(author, text, {
+  media_type: 2, media_sizes: [{ width: 360, height: 640 }], video_url: `${STATIC}/${++lastId}/video.mp4`, video_poster_url: `${STATIC}/${lastId}/360x640.svg`,
+})
+
+// The discover API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
+export class Api {
+  posts: Post[] = [] // newest first, as GET /feed returns them
+  followed: Kol[] = [] // the latest first, as GET /follows returns them
+  calls: string[] = []
+  files: string[] = [] // asked from the static host
+  // Answers a call in place of the server: an error, or no connection.
+  fail: (call: string) => number | 'offline' | undefined = () => undefined
+  // Holds an answer back, already made up, until the promise settles.
+  hold: (call: string) => Promise<unknown> | undefined = () => undefined
+
+  async start(context: BrowserContext, server: string) {
+    await context.route(`${APP}/**`, async r => r.fulfill({ response: await r.fetch({ url: r.request().url().replace(APP, server) }) }))
+    await context.route(`${APP}/api/v1/**`, r => this.api(r))
+    await context.route(`${STATIC}/**`, async r => {
+      const { pathname } = new URL(r.request().url())
+      this.files.push(pathname)
+      await this.hold('static')
+      if (pathname.endsWith('.mp4')) {
+        // In ranges, like COS: without them a video cannot be wound forward.
+        const body = readFileSync(film), from = Number(r.request().headers().range?.match(/\d+/)?.[0] ?? 0)
+        return r.fulfill({ status: 206, contentType: 'video/mp4', headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${from}-${body.length - 1}/${body.length}` }, body: body.subarray(from) })
+      }
+      const [, w, h] = pathname.match(/(\d+)x(\d+)\.svg$/)!
+      return r.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#8aa"/></svg>` })
+    })
+    // Stands for the shell: the frame it gives to this page, and what it hears from it. A test sends the rest.
+    await context.route('https://shell.test/**', r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><style>* { margin: 0; border: 0 }</style>
+      <script>
+        heard = []
+        tell = m => document.querySelector('iframe').contentWindow.postMessage(m, '${APP}')
+        addEventListener('message', e => {
+          heard.push(e.data)
+          if (e.data.type === 'ready' && !location.hash) tell({ type: 'auth', discover_token: '1.signature' })
+        })
+      </script>
+      <iframe src="${APP}/" style="position: fixed; width: 100%; height: 100%" sandbox="allow-scripts allow-same-origin" allow="autoplay"></iframe>` }))
+  }
+
+  private api(r: Route) {
+    const url = new URL(r.request().url())
+    const path = url.pathname.replace('/api/v1', '')
+    const call = `${r.request().method()} ${path}`
+    this.calls.push(call + url.search)
+    const answer = async (body: unknown, status = 200) => {
+      await this.hold(call)
+      return status === 204 ? r.fulfill({ status }) : r.fulfill({ status, json: body })
+    }
+    const failure = this.fail(call)
+    if (failure === 'offline') return r.abort('internetdisconnected')
+    if (failure) return answer({ error: { code: 'INTERNAL', message: '' } }, failure)
+
+    const known = r.request().headers().authorization === 'Bearer 1.signature'
+    const [, , id, sub] = path.split('/')
+    if (call === 'GET /feed') {
+      const own = url.searchParams.get('kol_id'), following = url.searchParams.has('following')
+      if (following && !known) return answer({}, 401)
+      let all = this.posts.filter(p => (own ? p.kol.id === own : !following || this.followed.includes(p.kol)))
+      if (own) all = [...all.filter(p => p.pinned), ...all.filter(p => !p.pinned)]
+      const from = Number(url.searchParams.get('cursor') ?? 0)
+      return answer({ items: all.slice(from, from + 20), next_cursor: from + 20 < all.length ? String(from + 20) : null })
+    }
+    const author = this.posts.map(p => p.kol).find(k => k.id === id)
+    if (call === `GET /kols/${id}`) return author ? answer({ ...author, fans: author.fans + Number(this.followed.includes(author)), followed: known && this.followed.includes(author) }) : answer({}, 404)
+    if (!known) return answer({}, 401)
+    if (call === 'GET /follows') return answer({ items: this.followed })
+    if (sub === 'follow' && author) {
+      this.followed = this.followed.filter(k => k !== author)
+      if (r.request().method() === 'PUT') this.followed.unshift(author)
+      return answer(null, 204)
+    }
+    throw new Error(`${call} is not in the contract`)
+  }
+}
+
+// app is this page, inside the frame. Every test also fails on an uncaught error and on anything the CSP refuses.
+export const test = base.extend<{ api: Api; app: FrameLocator }>({
+  api: async ({ context, baseURL }, use) => {
+    const api = new Api()
+    const problems: string[] = []
+    context.on('weberror', e => problems.push(e.error().message))
+    context.on('console', m => m.text().includes('Content Security Policy') && problems.push(m.text()))
+    await api.start(context, baseURL!)
+    await use(api)
+    expect(problems).toEqual([])
+  },
+  app: async ({ page }, use) => use(page.frameLocator('iframe')),
+})
+export { expect }
+
+export const open = (page: Page) => page.goto('https://shell.test/')
+// The posts of the list in front.
+export const posts = (app: FrameLocator) => app.locator('.posts:not(.off) .post')
+export const texts = (app: FrameLocator) => posts(app).locator('.words')
+
+export const tell = (page: Page, message: object) => page.evaluate(m => (window as any).tell(m), message)
+export const heard = (page: Page) => page.evaluate(() => (window as any).heard as { type: string }[])
+// The phone's back key. The frame's history is the shell's.
+export const back = (page: Page) => page.evaluate(() => history.back())
+
+// Another page has just opened, and drops clicks for 0.3 s: they may be the second half of a double tap.
+export const settled = (page: Page) => page.waitForTimeout(350)
+
+// A promise to give to hold, and the function that lets it go.
+export function gate(): [Promise<void>, () => void] {
+  let open = () => {}
+  return [new Promise(r => (open = r)), () => open()]
+}

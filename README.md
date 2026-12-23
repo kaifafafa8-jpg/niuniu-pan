@@ -65,6 +65,10 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 - 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。沙箱用户可以联网，同样是契约“已知让步”里接受的风险。
 - 监控数据盘余量：盘满时 ffmpeg 可能照常退出却写出残缺的输出，任务会被判失败（见契约“转码队列”）。
 - Nginx 反代 upload.域名2 时关闭请求缓冲、不限请求体大小（`proxy_request_buffering off; client_max_body_size 0;`），否则 4GB 的分片会先落到 Nginx 的临时目录。
+- 从契约 v1.8 升级到 v1.9，依次：
+  1. 查 `SELECT COUNT(*) FROM posts WHERE media_count > 0`，应该是 0。不是 0，就让 KOL 先删掉这些帖子，第 2 步做完之后再重发：旧的转码机处理的帖子没有图片尺寸，发现页画不出来，也不会报错。
+  2. 停转码机，上线 API（启动时迁移数据库），再启动新的转码机。旧的转码机在迁移之后转好的视频没有可播放时间，`GET /saves/{id}/videos` 和 `GET /folders/{id}` 会返回 500。
+  3. 在域名1 部署 `web/discover` 和它的 CSP，再在域名2 换上新的 CSP（多了 `frame-src`）和新的 `web/shell`。不换 CSP，【发现】会一直显示加载失败。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。
 
 ## KOL 后台网页（`web/kol`）
@@ -79,24 +83,43 @@ Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），
 
 ## 外壳网页（`web/shell`）
 
-用户端网页，Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/shell/dist`。
+用户端网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_DISCOVER_URL=https://域名1/ npm run build`（先做类型检查），产物在 `web/shell/dist`。
 
 部署在 `https://域名2/`：Nginx 把 `web/shell/dist` 放在根路径（hash 路由，不需要回退规则），`/api/` 反代到 API 服务。要求：
 
-- 所有网页响应带上下面这个 CSP。`blob:` 是 hls.js 播放必需的；接入发现页时要加 `frame-src https://域名1`。改了它，要同步改 `web/shell/vite.config.ts` 里测试用的那一份。
+- 所有网页响应带上下面这个 CSP。`blob:` 是 hls.js 播放必需的，`frame-src` 是发现页的 iframe。改了它，要同步改 `web/shell/vite.config.ts` 里测试用的那一份。
 
 ```
-Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3; img-src 'self' https://static.域名1; media-src 'self' blob: https://域名3; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3; img-src 'self' https://static.域名1; media-src 'self' blob: https://域名3; frame-src https://域名1; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
 ```
 
 - `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
 
-端到端测试（验收标准 2、28–37、40、41）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成：
+端到端测试（验收标准 2、28–37、40、41，以及 24、25、51–56 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，发现页的地址换成测试用的，不碰 `dist`：
 
 ```sh
 npx playwright install --with-deps chromium
-npm run build && npm test
+npm test
 ```
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定）。开发依赖 `@playwright/test`（端到端测试）。
-- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体。
+- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体；照片和短片不在仓库里，第一次构建时联网下载（来源见 `preview/media.mjs`）。
+
+## 发现网页（`web/discover`）
+
+外壳的 iframe 里的网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_SHELL_ORIGIN=https://域名2 npm run build`（先做类型检查），产物在 `web/discover/dist`。
+
+部署在 `https://域名1/`：Nginx 把 `web/discover/dist` 放在根路径（hash 路由，不需要回退规则），`/api/` 反代到 API 服务。缓存规则和外壳相同。所有网页响应带上下面这个 CSP，其中 `frame-ancestors` 只允许外壳嵌入它。改了它，要同步改 `web/discover/vite.config.ts` 里测试用的那一份。
+
+```
+Content-Security-Policy: default-src 'self'; img-src 'self' https://static.域名1; media-src https://static.域名1; object-src 'none'; base-uri 'none'; frame-ancestors https://域名2
+```
+
+端到端测试（验收标准 48–50、56、57 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成。和外壳一样，`npm test` 自己构建一份：
+
+```sh
+npx playwright install --with-deps chromium
+npm test
+```
+
+- 依赖：`vue-router`（KOL 主页、大图、全屏视频各占一条浏览器历史，手机返回键能关掉它们），`photoswipe`（大图的左右滑、双指缩放、双击放大、下拉关闭）。开发依赖 `@playwright/test`（端到端测试）。

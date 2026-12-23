@@ -748,7 +748,7 @@ func validKeep(keep []int, cur postRow, c postContent) bool {
 // nothing is left to upload the new version replaces the post at once, otherwise the transcoder does so
 // after the last file and the post is returned as it still is.
 func (h *Handler) editMedia(ctx context.Context, kolID, postID uint64, c postContent, keep []int) (postRow, []upload, error) {
-	editID, ended, err := h.Store.CreateEdit(ctx, kolID, postID, c, h.Now().UTC().Truncate(time.Second))
+	editID, ended, err := h.Store.CreateEdit(ctx, kolID, postID, c, keep, h.Now().UTC().Truncate(time.Second))
 	if err != nil {
 		return postRow{}, nil, err
 	}

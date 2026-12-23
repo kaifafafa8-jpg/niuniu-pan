@@ -31,7 +31,7 @@ func (e *env) savedFolderOf(k kolAccount) (string, account) {
 	f := e.kolFolder(k, "series")
 	e.kolPost(k, f, "t", 0, 0)
 	u := e.createUser()
-	if st, out := e.save(u.token, f); st != http.StatusOK {
+	if st, out := e.save(u.token, f); st != http.StatusNoContent {
 		e.t.Fatalf("save = %d %v", st, out)
 	}
 	return f, u
@@ -61,7 +61,7 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 		name string
 		img  []byte
 	}{
-		{"portrait", withExif(t, makeImage(t, "portrait.jpg", 1080, 1920), "GPS-SECRET")},
+		{"portrait", withExif(t, makeImage(t, "portrait.jpg", 1080, 1920), exifDescription, "GPS-SECRET")},
 		{"small 4:3", makeImage(t, "small.png", 64, 48)},
 		{"wide", makeImage(t, "wide.png", 3000, 1000)},
 	} {
@@ -269,7 +269,7 @@ func TestAC39_KolOrderShowsForSavers(t *testing.T) {
 		t.Fatalf("other folder's order %s after this one was reordered, want %s", got, want)
 	}
 	// Savers see playable videos only, in the same order.
-	e.exec(`UPDATE videos SET status = 3 WHERE id = ?`, b)
+	e.exec(`UPDATE videos SET status = 3, ready_at = ? WHERE id = ?`, e.now, b)
 	if got, want := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"), strings.Join([]string{b, legacy2, legacy1}, ","); got != want {
 		t.Fatalf("saver's order %s, want %s", got, want)
 	}

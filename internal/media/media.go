@@ -62,8 +62,11 @@ func PostImageObject(prefix string, n int) string { return prefix + "img/" + str
 // PostVideoObject is the faststart mp4 of a video post.
 func PostVideoObject(prefix string) string { return prefix + "video.mp4" }
 
+// PostPosterObject is the first frame of a video post, shown until the video plays.
+func PostPosterObject(prefix string) string { return prefix + "poster.webp" }
+
 // PostURLs derives the public URLs of a post's media; images is empty, never nil, when there are none.
-func PostURLs(staticHost, prefix string, mediaType, count int) (images []string, video *string) {
+func PostURLs(staticHost, prefix string, mediaType, count int) (images []string, video, poster *string) {
 	images = []string{}
 	base := "https://" + staticHost + "/"
 	switch mediaType {
@@ -72,10 +75,10 @@ func PostURLs(staticHost, prefix string, mediaType, count int) (images []string,
 			images = append(images, base+PostImageObject(prefix, n))
 		}
 	case PostVideo:
-		v := base + PostVideoObject(prefix)
-		video = &v
+		v, p := base+PostVideoObject(prefix), base+PostPosterObject(prefix)
+		video, poster = &v, &p
 	}
-	return images, video
+	return images, video, poster
 }
 
 // VideoPrefix holds every object of one paid video.

@@ -2,6 +2,7 @@ package discover
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -36,66 +37,71 @@ type FolderBrief struct {
 	Name string `json:"name"`
 }
 
-// Post is the contract's Post object; KolPost embeds it.
+func kolBrief(staticHost string, id uint64, name string, avatarKey *string) KolBrief {
+	return KolBrief{ID: strconv.FormatUint(id, 10), Name: name, AvatarURL: media.AvatarURL(staticHost, id, avatarKey)}
+}
+
+// Post is the contract's Post object; KolPost embeds it. The database holds media_sizes as the API sends it.
 type Post struct {
-	ID          string      `json:"id"`
-	Kol         KolBrief    `json:"kol"`
-	Text        string      `json:"text"`
-	MediaType   int         `json:"media_type"`
-	ImageURLs   []string    `json:"image_urls"`
-	VideoURL    *string     `json:"video_url"`
-	Folder      FolderBrief `json:"folder"`
-	PublishedAt *time.Time  `json:"published_at"`
-	Pinned      bool        `json:"pinned"`
+	ID             string          `json:"id"`
+	Kol            KolBrief        `json:"kol"`
+	Text           string          `json:"text"`
+	MediaType      int             `json:"media_type"`
+	ImageURLs      []string        `json:"image_urls"`
+	VideoURL       *string         `json:"video_url"`
+	VideoPosterURL *string         `json:"video_poster_url"`
+	MediaSizes     json.RawMessage `json:"media_sizes"`
+	Folder         FolderBrief     `json:"folder"`
+	PublishedAt    *time.Time      `json:"published_at"`
+	Pinned         bool            `json:"pinned"`
 }
 
 // JSON renders the row. Media URLs are derived from ids (the database stores no paths).
 func (p PostRow) JSON(staticHost string, postDirKey []byte) Post {
-	images, video := media.PostURLs(staticHost, media.PostPrefix(p.ID, sign.PostDir(postDirKey, p.ID)), p.MediaType, p.MediaCount)
+	images, video, poster := media.PostURLs(staticHost, media.PostPrefix(p.ID, sign.PostDir(postDirKey, p.ID)), p.MediaType, p.MediaCount)
 	return Post{
-		ID:          strconv.FormatUint(p.ID, 10),
-		Kol:         KolBrief{ID: strconv.FormatUint(p.KolID, 10), Name: p.KolName, AvatarURL: media.AvatarURL(staticHost, p.KolID, p.AvatarKey)},
-		Text:        p.Text,
-		MediaType:   p.MediaType,
-		ImageURLs:   images,
-		VideoURL:    video,
-		Folder:      FolderBrief{ID: strconv.FormatUint(p.FolderID, 10), Name: p.FolderName},
-		PublishedAt: p.PublishedAt,
-		Pinned:      p.PinnedAt > 0,
+		ID:             strconv.FormatUint(p.ID, 10),
+		Kol:            kolBrief(staticHost, p.KolID, p.KolName, p.AvatarKey),
+		Text:           p.Text,
+		MediaType:      p.MediaType,
+		ImageURLs:      images,
+		VideoURL:       video,
+		VideoPosterURL: poster,
+		MediaSizes:     p.MediaSizes,
+		Folder:         FolderBrief{ID: strconv.FormatUint(p.FolderID, 10), Name: p.FolderName},
+		PublishedAt:    p.PublishedAt,
+		Pinned:         p.PinnedAt > 0,
 	}
 }
 
-// Feed is GET /feed[?kol_id=]: published posts only, by (published_at, id) descending; with kol_id by
-// (pinned_at, published_at, id) descending, and the cursor then holds these three.
+// Feed is GET /feed[?kol_id= | ?following=1]: published posts only, by (published_at, id) descending; with
+// kol_id by (pinned_at, published_at, id) descending, and the cursor then holds these three. Only following
+// needs a user.
 func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
-	oneKol := r.URL.Query().Has("kol_id")
-	fields := 2
-	if oneKol {
-		fields = 3
+	q := r.URL.Query()
+	oneKol, following := q.Has("kol_id"), q.Has("following")
+	if following && (oneKol || q.Get("following") != "1") {
+		httpx.WriteError(w, r, httpx.InvalidArgument("following"))
+		return
 	}
-	p, err := httpx.ParsePage(r, fields)
-	var after *feedCursor
-	if err == nil && p.Cursor != nil {
-		after = &feedCursor{}
-		c := p.Cursor
-		if oneKol {
-			if after.PinnedAt, err = strconv.ParseUint(c[0], 10, 64); err != nil {
-				err = httpx.InvalidArgument("cursor")
-			}
-			c = c[1:]
-		}
-		if err == nil {
-			after.PublishedAt, after.ID, err = httpx.ParseTimeCursor(c[0], c[1])
+	var u *user.User
+	if following {
+		var ok bool
+		if u, ok = h.auth(w, r); !ok {
+			return
 		}
 	}
+	p, after, err := parseFeedPage(r, oneKol)
 	var kolID uint64
 	if err == nil && oneKol {
-		if kolID, err = strconv.ParseUint(r.URL.Query().Get("kol_id"), 10, 64); err != nil || kolID == 0 {
+		if kolID, err = strconv.ParseUint(q.Get("kol_id"), 10, 64); err != nil || kolID == 0 {
 			err = httpx.InvalidArgument("kol_id")
 		}
 	}
 	var rows []PostRow
-	if err == nil {
+	if err == nil && following {
+		rows, err = h.Store.FollowingFeed(r.Context(), u.ID, after, p.Limit+1)
+	} else if err == nil {
 		rows, err = h.Store.Feed(r.Context(), kolID, after, p.Limit+1)
 	}
 	if err != nil {
@@ -117,6 +123,46 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		out.Items = append(out.Items, row.JSON(h.StaticHost, h.PostDirKey))
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// parseFeedPage reads limit and cursor; the cursor is nil on the first page.
+func parseFeedPage(r *http.Request, oneKol bool) (httpx.Page, *feedCursor, error) {
+	fields := 2
+	if oneKol {
+		fields = 3
+	}
+	p, err := httpx.ParsePage(r, fields)
+	if err != nil || p.Cursor == nil {
+		return p, nil, err
+	}
+	var after feedCursor
+	c := p.Cursor
+	if oneKol {
+		if after.PinnedAt, err = strconv.ParseUint(c[0], 10, 64); err != nil {
+			return p, nil, httpx.InvalidArgument("cursor")
+		}
+		c = c[1:]
+	}
+	after.PublishedAt, after.ID, err = httpx.ParseTimeCursor(c[0], c[1])
+	return p, &after, err
+}
+
+// ListFollows is GET /follows: the KOLs this user follows, all of them.
+func (h *Handler) ListFollows(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.auth(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.Store.Follows(r.Context(), u.ID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	items := []KolBrief{}
+	for _, k := range rows {
+		items = append(items, kolBrief(h.StaticHost, k.ID, k.Name, k.AvatarKey))
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // GetKol is GET /kols/{id}. The token is optional here: an invalid or banned one reads as anonymous.
@@ -158,8 +204,8 @@ func (h *Handler) Unfollow(w http.ResponseWriter, r *http.Request) {
 	h.follow(w, r, h.Store.Unfollow)
 }
 
-// follow authenticates the discover_token, rejects banned users (rule 5), then applies op.
-func (h *Handler) follow(w http.ResponseWriter, r *http.Request, op func(ctx context.Context, userID, kolID uint64) error) {
+// auth requires a discover_token of a user who is not banned (rule 5); if there is none, it has answered.
+func (h *Handler) auth(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
 	u, err := h.tokenUser(r.Context(), r)
 	if errors.Is(err, errBadToken) {
 		if h.AuthFails.Hit(httpx.ClientIP(r)) {
@@ -170,11 +216,19 @@ func (h *Handler) follow(w http.ResponseWriter, r *http.Request, op func(ctx con
 	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
-		return
+		return nil, false
 	}
 	httpx.SetUserID(r.Context(), u.ID)
 	if u.Banned() {
 		httpx.WriteError(w, r, httpx.ErrUserBanned)
+		return nil, false
+	}
+	return u, true
+}
+
+func (h *Handler) follow(w http.ResponseWriter, r *http.Request, op func(ctx context.Context, userID, kolID uint64) error) {
+	u, ok := h.auth(w, r)
+	if !ok {
 		return
 	}
 	kolID, ok := kolPathID(w, r)
