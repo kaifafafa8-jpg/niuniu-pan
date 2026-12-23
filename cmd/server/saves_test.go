@@ -564,7 +564,9 @@ func TestRule_UpdateMark(t *testing.T) {
 	e.kolDo(k, "PATCH", "/folders/"+f, map[string]string{"name": "renamed"}, http.StatusOK)
 	e.kolDo(k, "PATCH", "/videos/"+a, map[string]string{"title": "renamed"}, http.StatusOK)
 	e.exec(`UPDATE videos SET cover_key = 'c' WHERE id = ?`, a)
-	e.setOrder(k, f, b, a)
+	if st, out := e.setOrder(k, f, c, b, a); st != http.StatusNoContent {
+		t.Fatalf("reorder = %d %v", st, out)
+	}
 	e.addVideo(f, "failed", 4)
 	e.exec(`DELETE FROM videos WHERE id = ?`, b)
 	if mark() {

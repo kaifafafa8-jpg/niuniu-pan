@@ -32,6 +32,27 @@ func (e *env) kolPage(kolID, token string) map[string]any {
 	return out
 }
 
+// feedOf returns which of the posts mine the feed lists, over all pages. Every test in the database shares it.
+func (e *env) feedOf(mine []string, query string) string {
+	e.t.Helper()
+	var got []string
+	for cursor := ""; ; {
+		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?limit=2" + query + cursor})
+		if st != http.StatusOK {
+			e.t.Fatalf("feed%s = %d %v", query, st, out)
+		}
+		for _, id := range postIDs(out) {
+			if slices.Contains(mine, id) {
+				got = append(got, id)
+			}
+		}
+		if out["next_cursor"] == nil {
+			return strings.Join(got, ",")
+		}
+		cursor = "&cursor=" + out["next_cursor"].(string)
+	}
+}
+
 func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.newKol(), e.newKol()
@@ -64,44 +85,14 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	failed, _ := e.kolPost(a, e.kolFolder(a, "x"), "", 1, 1)
 	e.exec(`UPDATE posts SET status = 2 WHERE id = ?`, processing["id"])
 	e.exec(`UPDATE posts SET status = 3 WHERE id = ?`, failed["id"])
-	excluded := map[string]bool{}
+	mine := slices.Clone(all)
 	for _, p := range []map[string]any{hidden, uploading, processing, failed} {
-		excluded[p["id"].(string)] = true
+		mine = append(mine, p["id"].(string))
 	}
-
-	// The feed is shared by every test in the database, so only this test's posts are compared, over
-	// every page.
-	mine := map[string]bool{}
-	for _, id := range all {
-		mine[id] = true
-	}
-	page := func(query string) string {
-		var got []string
-		cursor := ""
-		for {
-			st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?limit=2" + query + cursor})
-			if st != http.StatusOK {
-				t.Fatalf("feed = %d %v", st, out)
-			}
-			for _, it := range out["items"].([]any) {
-				id := it.(map[string]any)["id"].(string)
-				if excluded[id] {
-					t.Fatalf("feed%s lists post %s, which is not published", query, id)
-				}
-				if mine[id] {
-					got = append(got, id)
-				}
-			}
-			if out["next_cursor"] == nil {
-				return strings.Join(got, ",")
-			}
-			cursor = "&cursor=" + out["next_cursor"].(string)
-		}
-	}
-	if got := page(""); got != strings.Join(all, ",") {
+	if got := e.feedOf(mine, ""); got != strings.Join(all, ",") {
 		t.Fatalf("feed %s, want %s", got, strings.Join(all, ","))
 	}
-	if got := page("&kol_id=" + a.id); got != strings.Join(ofA, ",") {
+	if got := e.feedOf(mine, "&kol_id="+a.id); got != strings.Join(ofA, ",") {
 		t.Fatalf("kol feed %s, want %s", got, strings.Join(ofA, ","))
 	}
 	if got := e.feedIDs("?kol_id=999999999"); got != "" {
@@ -235,7 +226,6 @@ func TestRule_FeedCursorOutOfRange(t *testing.T) {
 // AC48: 【推荐】 holds every KOL's posts, 【关注】 only those of the KOLs the user follows, both newest first.
 func TestAC48_FollowingFeed(t *testing.T) {
 	e := newEnv(t)
-	e.now = e.now.Add(365 * 24 * time.Hour) // after the posts of all other tests, which share the database
 	u := e.createUser()
 	tok := e.discoverToken(u)
 	a, b, c := e.newKol(), e.newKol(), e.newKol()
@@ -261,7 +251,7 @@ func TestAC48_FollowingFeed(t *testing.T) {
 	if want := a2 + "," + b1 + "," + a1; following() != want {
 		t.Fatalf("following = %s, want %s", following(), want)
 	}
-	if got := e.feedIDs("?limit=4"); got != a2+","+c1+","+b1+","+a1 {
+	if got := e.feedOf([]string{a1, b1, c1, a2}, ""); got != a2+","+c1+","+b1+","+a1 {
 		t.Fatalf("everything = %s", got)
 	}
 	e.follow("DELETE", a.id, tok)
