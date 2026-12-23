@@ -757,7 +757,9 @@ func (h *Handler) editMedia(ctx context.Context, kolID, postID uint64, c postCon
 	from, to := h.postPrefix(postID), h.postPrefix(editID)
 	for i, n := range keep {
 		if err := h.Public.Copy(ctx, media.PostImageObject(from, n), media.PostImageObject(to, i)); err != nil {
-			h.dropEdit(editID)
+			if h.dropEdit(editID) {
+				err = ErrNotFound // the images went with the post, deleted or edited again meanwhile
+			}
 			return postRow{}, nil, err
 		}
 	}
@@ -782,8 +784,9 @@ func (h *Handler) editMedia(ctx context.Context, kolID, postID uint64, c postCon
 }
 
 // dropEdit undoes an edit that failed on the way. It does not use the request's context, whose end may be
-// the failure. What it cannot do now, the daily expiry and sweep do.
-func (h *Handler) dropEdit(editID uint64) {
+// the failure. What it cannot do now, the daily expiry and sweep do. It reports whether the edit row was
+// gone already.
+func (h *Handler) dropEdit(editID uint64) (gone bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	dropped, err := h.Store.DropEdit(ctx, editID)
@@ -793,6 +796,7 @@ func (h *Handler) dropEdit(editID uint64) {
 	if dropped {
 		h.deletePostObjects(&editID)
 	}
+	return err == nil && !dropped
 }
 
 func (h *Handler) SetPostHidden(w http.ResponseWriter, r *http.Request) {
