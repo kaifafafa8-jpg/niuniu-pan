@@ -26,7 +26,9 @@ async function load() {
   }
 }
 
-poll(load, () => posts.value.some(p => p.status === 2 || p.edit_status === 2 || unseen(p)))
+// Also in status 1: a post can stay there after its last file was sent (the worker retries a failed finish),
+// and the reload at the end of an upload can fail.
+poll(load, () => posts.value.some(p => [p.status, p.edit_status].some(s => s === 1 || s === 2)))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(load)
 
@@ -49,8 +51,6 @@ const sending = (p: KolPost) => [...uploads.entries()].filter(([k]) => k.startsW
 // arrives, because after an upload ends its post still looks unfinished until the list is read again.
 const lost = ref(new Set<string>())
 watch(posts, all => (lost.value = new Set(all.filter(p => !sending(p).length).map(p => p.id))))
-// The files are all sent, but the reload that should show it has failed.
-const unseen = (p: KolPost) => (p.status === 1 || p.edit_status === 1) && !sending(p).length && !lost.value.has(p.id)
 // Why the upload of a post failed. Once one file is refused, the others only get 上传已失效.
 function failure(p: KolPost) {
   const errors = sending(p).flatMap(v => v.error ?? [])
