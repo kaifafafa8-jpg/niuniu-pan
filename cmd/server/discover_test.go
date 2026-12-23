@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -167,7 +168,7 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 		st, out := e.follow("PUT", k.id, bad)
 		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
 	}
-	// The two reads need it as well, and give each user their own.
+	// The two reads need it as well.
 	reads := []string{"/api/v1/follows", "/api/v1/feed?following=1"}
 	for _, path := range reads {
 		for _, bad := range []string{"", u.token, uid + ".", other.id + "." + sig} {
@@ -175,8 +176,20 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 			expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
 		}
 	}
-	// A banned user cannot follow or unfollow (rule 5) and reads the KOL page as anonymous.
+	// Each user reads their own.
+	k2, otherTok := e.newKol(), e.discoverToken(other)
 	e.follow("PUT", k.id, tok)
+	e.follow("PUT", k2.id, otherTok)
+	for token, k := range map[string]kolAccount{tok: k, otherTok: k2} {
+		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
+		for i, want := range []string{k.id, p["id"].(string)} {
+			_, out := e.do(call{host: discoverHost, method: "GET", path: reads[i], token: token})
+			if got := strings.Join(postIDs(out), ","); got != want {
+				t.Fatalf("%s = %s, want %s", reads[i], got, want)
+			}
+		}
+	}
+	// A banned user cannot follow or unfollow (rule 5) and reads the KOL page as anonymous.
 	e.exec(`UPDATE users SET status = 2 WHERE id = ?`, u.id)
 	for _, m := range []string{"PUT", "DELETE"} {
 		st, out := e.follow(m, k.id, tok)
@@ -284,6 +297,10 @@ func TestRule_FollowingFeed(t *testing.T) {
 	hidden, _ := e.kolPost(a, e.kolFolder(a, "h"), "t", 0, 0)
 	e.kolDo(a, "PUT", "/posts/"+hidden["id"].(string)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
 	e.kolPost(b, e.kolFolder(b, "u"), "", 1, 1)
+	e.now = e.now.Add(time.Second)
+	again := want[5] // edited, so published anew, under the id it had
+	e.edit(b, again, "again", 0, 0)
+	want = append([]string{again}, slices.Delete(want, 5, 6)...)
 
 	var got []string
 	cursor := ""

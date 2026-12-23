@@ -119,6 +119,24 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	if got := we.mediaSizes(id); got != "5x6 64x48 64x48" {
 		t.Fatalf("published with sizes %s", got)
 	}
+
+	// The same for a video.
+	mp4, _ := samples(t)
+	post, tokens = we.kolPost(k, we.kolFolder(k, "v"), "", 2, 1)
+	id = post["id"].(string)
+	we.upload(tokens[0], mp4)
+	we.db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool {
+		return strings.HasPrefix(q, "UPDATE posts SET media_sizes = ?")
+	}, false))
+	we.w.ProcessPost(context.Background(), we.parseUint(id))
+	we.db.setFault(nil)
+	if n := len(we.public.Keys(we.postPrefix(id))); n != 2 || we.postStatus(id) != 2 {
+		t.Fatalf("%d objects of the video, post status %d; want 2 and 2", n, we.postStatus(id))
+	}
+	we.w.ProcessPost(context.Background(), we.parseUint(id))
+	if got := we.mediaSizes(id); we.postStatus(id) != 5 || got == "-" {
+		t.Fatalf("processed again: status %d, sizes %s", we.postStatus(id), got)
+	}
 }
 
 // media_sizes and the poster of what KOLs really upload: a phone's sideways photo and video, a picture and a
@@ -189,7 +207,8 @@ func TestRule_PosterHasColoursOfVideo(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
-	green := makeVideo(t, "1280x720", "drawbox=c=0x00c000:t=fill,scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709", "0")
+	// Green in the first frame only: the poster must be that one.
+	green := makeVideo(t, "1280x720", "drawbox=c=0xc00000:t=fill,drawbox=c=0x00c000:t=fill:enable='eq(n,0)',scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709", "0")
 	if w := we.upload(tokens[0], green); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}

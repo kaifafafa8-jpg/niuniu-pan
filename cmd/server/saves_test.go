@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql/driver"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -556,6 +557,7 @@ func TestRule_UpdateMark(t *testing.T) {
 	f := e.kolFolder(k, "f")
 	e.kolPost(k, f, "t", 0, 0)
 	a, b := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
+	c := e.addVideo(f, "transcoding", 2) // its upload began before the save, and will not be ready until after it
 	e.save(u.token, f)
 	e.now = e.now.Add(time.Minute)
 	mark := func() bool { return e.list(u.token, "/api/v1/saves")[0]["has_update"].(bool) }
@@ -563,7 +565,6 @@ func TestRule_UpdateMark(t *testing.T) {
 	e.kolDo(k, "PATCH", "/videos/"+a, map[string]string{"title": "renamed"}, http.StatusOK)
 	e.exec(`UPDATE videos SET cover_key = 'c' WHERE id = ?`, a)
 	e.setOrder(k, f, b, a)
-	c := e.addVideo(f, "transcoding", 2)
 	e.addVideo(f, "failed", 4)
 	e.exec(`DELETE FROM videos WHERE id = ?`, b)
 	if mark() {
@@ -583,11 +584,35 @@ func TestRule_UpdateMark(t *testing.T) {
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 }
 
-func TestRule_RepeatSaveKeepsPinAndUpdate(t *testing.T) {
+// A video that becomes playable while the folder is being opened must not be lost: at worst it is marked although the
+// page has just shown it.
+func TestRule_UpdateMarkWhileOpening(t *testing.T) {
 	e := newEnv(t)
+	db := newFaultDB(t)
+	e.serve(db.DB)
 	u := e.createUser()
 	_, f := e.folderWithPost(5)
+	v := e.addVideo(f, "v", 2)
 	e.save(u.token, f)
+	db.setFault(func(q string, _ []driver.NamedValue) (bool, error) {
+		if strings.HasPrefix(q, "SELECT id, position, title") {
+			e.now = e.now.Add(time.Minute)
+			e.exec(`UPDATE videos SET status = 3, ready_at = ? WHERE id = ?`, e.now, v)
+		}
+		return true, nil
+	})
+	e.list(u.token, "/api/v1/saves/"+f+"/videos")
+	if s := e.list(u.token, "/api/v1/saves")[0]; s["has_update"] != true {
+		t.Fatalf("after the opening: %v", s)
+	}
+}
+
+func TestRule_RepeatSaveKeepsPinAndUpdate(t *testing.T) {
+	e := newEnv(t)
+	u, other := e.createUser(), e.createUser()
+	_, f := e.folderWithPost(5)
+	e.save(u.token, f)
+	e.save(other.token, f)
 	e.pinFolder(u, f, true)
 	first := e.now
 	e.now = e.now.Add(time.Minute)
@@ -596,6 +621,9 @@ func TestRule_RepeatSaveKeepsPinAndUpdate(t *testing.T) {
 	e.save(u.token, f)
 	if s := e.list(u.token, "/api/v1/saves")[0]; s["pinned"] != true || s["has_update"] != true || s["seen_at"] != rfc(first) || s["saved_at"] != rfc(e.now) {
 		t.Fatalf("saved again: %v", s)
+	}
+	if s := e.list(other.token, "/api/v1/saves")[0]; s["saved_at"] != rfc(first) {
+		t.Fatalf("saved again by another user: %v", s)
 	}
 	e.do(call{method: "DELETE", path: "/api/v1/saves/" + f, token: u.token})
 	e.save(u.token, f)
