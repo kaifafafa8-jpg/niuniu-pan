@@ -33,7 +33,8 @@ const (
 )
 
 // store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos, posts and kols
-// (contract "转码机安全" 5), so nothing here inserts or deletes.
+// (contract "转码机安全" 5), so nothing here inserts or deletes; the one DELETE it has, on posts, is for
+// posts.Replace.
 type store struct{ db *sql.DB }
 
 // videoStatus is 0 when the video does not exist.
@@ -82,12 +83,13 @@ func (s *store) queued(ctx context.Context) ([]job, error) {
 // postInfo is what an upload to a post needs; status 0 means the post does not exist.
 type postInfo struct {
 	status, mediaType, mediaCount int
+	edit                          bool // a new version that will replace a published post (posts.edit_of)
 }
 
 func (s *store) post(ctx context.Context, id uint64) (postInfo, error) {
 	var p postInfo
-	err := s.db.QueryRowContext(ctx, `SELECT status, media_type, media_count FROM posts WHERE id = ?`, id).
-		Scan(&p.status, &p.mediaType, &p.mediaCount)
+	err := s.db.QueryRowContext(ctx, `SELECT status, media_type, media_count, edit_of IS NOT NULL FROM posts WHERE id = ?`, id).
+		Scan(&p.status, &p.mediaType, &p.mediaCount, &p.edit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return postInfo{}, nil
 	}
