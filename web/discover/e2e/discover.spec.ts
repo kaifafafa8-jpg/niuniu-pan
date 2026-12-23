@@ -28,6 +28,20 @@ test('AC48_推荐是全部帖子_关注只有已关注的_都按时间_翻到底
   await expect(texts(app)).toHaveText(api.posts.filter(p => p.kol === b).map(p => p.text))
 })
 
+test('AC48_发布时间在名字下面_今天昨天和更早', async ({ page, app, api }) => {
+  await page.clock.setFixedTime('2026-03-10T00:30:00+08:00')
+  const a = kol('山野厨房')
+  api.posts = [
+    ['2026-03-10T00:05:59+08:00', '今天 00:05'], ['2026-03-09T23:59:00+08:00', '昨天 23:59'], ['2026-03-09T00:00:00+08:00', '昨天 00:00'],
+    ['2026-03-08T23:59:59+08:00', '2026/03/08 23:59'], ['2025-09-10T14:30:00+08:00', '2025/09/10 14:30'],
+  ].map(([published_at, text]) => words(a, text, { published_at }))
+  await open(page)
+  await expect(posts(app).locator('time')).toHaveText(api.posts.map(p => p.text))
+  const [name, time] = [await box(posts(app).first().locator('.name')), await box(posts(app).first().locator('time'))]
+  expect(time.left).toBe(name.left)
+  expect(time.top).toBeGreaterThanOrEqual(name.bottom)
+})
+
 test('AC48_刚关注的人_切到关注就能看到_取关后就没有', async ({ page, app, api }) => {
   const a = kol('山野厨房'), b = kol('猫片研究所')
   api.posts = [words(a, '饺子'), words(b, '橘猫')]
@@ -72,7 +86,7 @@ test('AC50_图片横排等高_保持比例_加载之前就占好位置', async (
   const [loaded, load] = gate()
   api.hold = call => (call === 'static' ? loaded : undefined)
   const sizes: [number, number][] = [[1600, 900], [900, 1600], [1000, 1000]]
-  api.posts = [images(kol('山野厨房'), '三张图', ...sizes), images(kol('猫片研究所'), '一张宽图', [2048, 600])]
+  api.posts = [images(kol('山野厨房'), '三张图', ...sizes), images(kol('猫片研究所'), '一张宽图', [2048, 600]), images(kol('老周纪录片'), '长截图', [200, 4000], [900, 900])]
   await open(page)
   const strip = posts(app).first().locator('.strip img')
   await expect(strip).toHaveCount(3)
@@ -91,6 +105,9 @@ test('AC50_图片横排等高_保持比例_加载之前就占好位置', async (
   const wide = await box(posts(app).nth(1).locator('.strip img'))
   expect(wide.right).toBeLessThanOrEqual(390)
   expect(wide.width / wide.height).toBeCloseTo(2048 / 600, 1)
+  // Wide enough for a finger, and still as high as the others.
+  const long = await box(posts(app).nth(2).locator('.strip img').first())
+  expect([long.width, long.height]).toEqual([44, before[0].height])
 })
 
 test('AC50_点图片全屏浏览_左右滑_返回键关闭', async ({ page, app, api }) => {

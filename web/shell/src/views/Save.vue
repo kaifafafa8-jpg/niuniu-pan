@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, call, errorText, type Video } from '../api'
 import Cover from '../Cover.vue'
@@ -33,8 +33,6 @@ load()
 const STEP = 800
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 const step = ref<'idle' | 'saving' | 'saved' | 'view'>('idle')
-let left = false
-onBeforeUnmount(() => (left = true))
 async function save() {
   error.value = ''
   step.value = 'saving'
@@ -49,7 +47,6 @@ async function save() {
   step.value = 'view'
 }
 function view() {
-  if (left) return
   justSaved.value = props.id
   tab.value = 'drive'
   close()

@@ -18,11 +18,13 @@ test('Rule_没有凭证也能看推荐_只认外壳发来的凭证', async ({ pa
   api.posts = [words(kol('山野厨房'), '饺子')]
   await page.goto('https://shell.test/#silent')
   await expect(texts(app)).toHaveText(['饺子'])
-  // From this very page, not from the shell.
+  // From the shell's window but another origin, then the other way round.
   const frame = page.frames().find(f => f.url().startsWith('https://discover.test/'))!
-  await frame.evaluate(() => window.postMessage({ type: 'auth', discover_token: '1.signature' }, '*'))
-  // From the shell's window, but of another origin.
-  await frame.evaluate(() => dispatchEvent(new MessageEvent('message', { data: { type: 'auth', discover_token: '1.signature' }, origin: 'https://evil.test', source: parent as Window })))
+  await frame.evaluate(() => {
+    const data = { type: 'auth', discover_token: '1.signature' }
+    dispatchEvent(new MessageEvent('message', { data, origin: 'https://evil.test', source: parent }))
+    dispatchEvent(new MessageEvent('message', { data, origin: 'https://shell.test', source: window }))
+  })
   await page.waitForTimeout(300)
   await expect(posts(app).locator('.follow')).toHaveCount(0)
   expect(api.calls).toEqual(['GET /feed'])
@@ -124,15 +126,22 @@ test('Rule_加载失败可以重试_刷新失败保留旧列表', async ({ page,
   await expect(texts(app)).toHaveText(['包子', '饺子'])
 })
 
-test('Rule_发帖时间_今天昨天和更早', async ({ page, app, api }) => {
-  await page.clock.setFixedTime('2026-03-10T00:30:00+08:00')
+test('Rule_顶部下拉刷新_横着滑图片不算', async ({ page, app, api }) => {
   const a = kol('山野厨房')
-  api.posts = [
-    ['2026-03-10T00:05:59+08:00', '今天 00:05'], ['2026-03-09T23:59:00+08:00', '昨天 23:59'], ['2026-03-09T00:00:00+08:00', '昨天 00:00'],
-    ['2026-03-08T23:59:59+08:00', '2026/03/08 23:59'], ['2025-09-10T14:30:00+08:00', '2025/09/10 14:30'],
-  ].map(([published_at, text]) => words(a, text, { published_at }))
+  api.posts = [words(a, '饺子')]
   await open(page)
-  await expect(posts(app).locator('time')).toHaveText(api.posts.map(p => p.text))
+  await expect(texts(app)).toHaveText(['饺子'])
+  api.posts = [words(a, '包子'), ...api.posts]
+  const drag = async (...path: [number, number][]) => {
+    const list = app.locator('.posts')
+    for (const [i, [clientX, clientY]] of path.entries()) await list.dispatchEvent(i ? 'touchmove' : 'touchstart', { touches: [{ identifier: 0, clientX, clientY }], cancelable: true })
+    await list.dispatchEvent('touchend')
+  }
+  await drag([200, 100], [180, 105], [40, 400])
+  await drag([200, 100], [200, 120], [200, 180]) // not far enough
+  expect(api.calls.filter(c => c === 'GET /feed')).toHaveLength(1)
+  await drag([200, 100], [200, 120], [200, 400])
+  await expect(texts(app)).toHaveText(['包子', '饺子'])
 })
 
 test('Rule_长文字先折叠_点展开看全部', async ({ page, app, api }) => {

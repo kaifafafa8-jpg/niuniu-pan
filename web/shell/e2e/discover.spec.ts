@@ -33,8 +33,8 @@ test('AC25_只理会发现页自己发来的消息', async ({ page, api }) => {
   api.published = [f]
   await openDiscover(page)
   const save = { type: 'save', folder_id: f.id }
-  // From the right window of the wrong origin, and from the right origin in the wrong window.
-  await page.evaluate(m => window.postMessage(m, '*'), save)
+  // From the right window but another origin, as after the page in it was led away; then the other way round.
+  await page.evaluate(data => dispatchEvent(new MessageEvent('message', { data, origin: 'https://evil.test', source: document.querySelector('iframe')!.contentWindow })), save)
   await page.evaluate(() => document.body.append(Object.assign(document.createElement('iframe'), { src: 'https://discover.test/', name: 'other' })))
   await expect.poll(() => page.frame('other')?.locator('h1').count()).toBe(1)
   await page.frame('other')!.evaluate(m => parent.postMessage(m, '*'), save)
@@ -194,6 +194,8 @@ test('AC55_新视频有红点_播放页也有_回来还在_下次打开就没有
   const f = folder('健身入门', video('第1天.mp4'), newVideo('第2天.mp4'), newVideo('第3天.mp4'))
   api.folders = [f]
   await openPlayer(page, f)
+  await expect(page.locator('.queue .new')).toHaveText(['第2天.mp4', '第3天.mp4'])
+  await page.reload()
   await expect(page.locator('.queue .new')).toHaveText(['第2天.mp4', '第3天.mp4'])
   await page.goBack()
   await expect(page.locator('.cards .new')).toHaveText(['第2天.mp4', '第3天.mp4'])
