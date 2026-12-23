@@ -42,13 +42,50 @@ type savedFolder struct {
 	Kol        kolBrief  `json:"kol"`
 	SavedAt    time.Time `json:"saved_at"`
 	VideoCount uint64    `json:"video_count"`
+	Pinned     bool      `json:"pinned"`
+	HasUpdate  bool      `json:"has_update"`
+	SeenAt     time.Time `json:"seen_at"`
 }
 
 type video struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	DurationSec *uint32 `json:"duration_sec"`
-	CoverURL    *string `json:"cover_url"`
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	DurationSec *uint32   `json:"duration_sec"`
+	CoverURL    *string   `json:"cover_url"`
+	ReadyAt     time.Time `json:"ready_at"`
+}
+
+func (h *Handler) kolBrief(k kolRow) kolBrief {
+	return kolBrief{ID: strconv.FormatUint(k.ID, 10), Name: k.Name, AvatarURL: media.AvatarURL(h.StaticHost, k.ID, k.AvatarKey)}
+}
+
+func (h *Handler) videos(rows []videoRow) []video {
+	out := []video{}
+	for _, v := range rows {
+		out = append(out, video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
+			CoverURL: media.CoverURL(h.StaticHost, v.ID, v.CoverKey), ReadyAt: v.ReadyAt})
+	}
+	return out
+}
+
+// previewVideos is how many videos the save sheet shows; of the rest it only says how many there are.
+const previewVideos = 20
+
+// GetFolder is what the save sheet shows before the user saves. It does not count as opening the folder.
+func (h *Handler) GetFolder(w http.ResponseWriter, r *http.Request) {
+	folderID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	p, err := h.Store.Preview(r.Context(), user.FromContext(r.Context()).ID, folderID, previewVideos)
+	if err == nil && p == nil {
+		err = httpx.ErrNotFound
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"kol": h.kolBrief(p.Kol), "video_count": p.VideoCount, "videos": h.videos(p.Videos)})
 }
 
 func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +101,7 @@ func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.InvalidArgument("folder_id"))
 		return
 	}
-	res, err := h.Store.Save(r.Context(), user.FromContext(r.Context()).ID, folderID, h.Now().UTC().Truncate(time.Second))
+	res, err := h.Store.Save(r.Context(), user.FromContext(r.Context()).ID, folderID, h.now())
 	switch {
 	case err != nil:
 		httpx.WriteError(w, r, err)
@@ -73,9 +110,12 @@ func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
 	case res == saveNotSavable:
 		httpx.WriteError(w, r, httpx.ErrNotSavable)
 	default:
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"folder_id": strconv.FormatUint(folderID, 10), "already_saved": res == saveAlready})
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
+
+// now is the current time as DATETIME columns store it.
+func (h *Handler) now() time.Time { return h.Now().UTC().Truncate(time.Second) }
 
 func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
 	p, err := httpx.ParsePage(r, 2)
@@ -107,15 +147,14 @@ func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, s := range rows {
 		out.Items = append(out.Items, savedFolder{
-			FolderID: strconv.FormatUint(s.FolderID, 10),
-			Name:     s.Name,
-			Kol: kolBrief{
-				ID:        strconv.FormatUint(s.KolID, 10),
-				Name:      s.KolName,
-				AvatarURL: media.AvatarURL(h.StaticHost, s.KolID, s.AvatarKey),
-			},
+			FolderID:   strconv.FormatUint(s.FolderID, 10),
+			Name:       s.Name,
+			Kol:        h.kolBrief(s.Kol),
 			SavedAt:    s.SavedAt,
 			VideoCount: s.VideoCount,
+			Pinned:     s.Pinned,
+			HasUpdate:  s.HasUpdate,
+			SeenAt:     s.SeenAt,
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -134,6 +173,27 @@ func (h *Handler) DeleteSave(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) PinFolder(w http.ResponseWriter, r *http.Request)   { h.setPinned(w, r, true) }
+func (h *Handler) UnpinFolder(w http.ResponseWriter, r *http.Request) { h.setPinned(w, r, false) }
+
+func (h *Handler) setPinned(w http.ResponseWriter, r *http.Request, pinned bool) {
+	folderID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	saved, err := h.Store.SetPinned(r.Context(), user.FromContext(r.Context()).ID, folderID, pinned)
+	if err == nil && !saved {
+		err = httpx.ErrNotFound
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ListVideos is also how the server learns that the user opened the folder: the first page marks it as seen.
+// The mark comes before the read, so a video that becomes playable in between is still an update next time.
 func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 	folderID, ok := pathID(w, r)
 	if !ok {
@@ -154,7 +214,14 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 		}
 		after = videoRow{Position: uint32(pos), ID: id}
 	}
-	rows, saved, err := h.Store.Videos(r.Context(), user.FromContext(r.Context()).ID, folderID, after, p.Limit+1)
+	userID := user.FromContext(r.Context()).ID
+	if p.Cursor == nil {
+		if err := h.Store.MarkSeen(r.Context(), userID, folderID, h.now()); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	rows, saved, err := h.Store.Videos(r.Context(), userID, folderID, after, p.Limit+1)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -163,17 +230,14 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}
-	out := httpx.List[video]{Items: []video{}}
+	var out httpx.List[video]
 	if len(rows) > p.Limit {
 		rows = rows[:p.Limit]
 		last := rows[len(rows)-1]
 		c := httpx.Cursor(strconv.FormatUint(uint64(last.Position), 10), strconv.FormatUint(last.ID, 10))
 		out.NextCursor = &c
 	}
-	for _, v := range rows {
-		out.Items = append(out.Items, video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
-			CoverURL: media.CoverURL(h.StaticHost, v.ID, v.CoverKey)})
-	}
+	out.Items = h.videos(rows)
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
@@ -213,7 +277,7 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}
-	now := h.Now().UTC().Truncate(time.Second)
+	now := h.now()
 	if !u.IsMember(now) {
 		httpx.WriteError(w, r, httpx.ErrMemberRequired)
 		return

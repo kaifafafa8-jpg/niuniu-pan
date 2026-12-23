@@ -518,7 +518,7 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 // once (1 -> 3) and removes its stored images. If the post was deleted or failed meanwhile, the image
 // just stored is removed again (concurrency rule 1).
 func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo, slot int, path string) error {
-	dir, err := w.convertImage(ctx, path, postImageThumb)
+	dir, size, err := w.convertImage(ctx, path, postImageThumb)
 	if dir != "" {
 		defer w.box.removeTree(dir)
 	}
@@ -536,21 +536,13 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo,
 	if err != nil {
 		return err
 	}
-	prefix := w.postPrefix(postID)
-	key := media.PostImageObject(prefix, slot)
+	key := media.PostImageObject(w.postPrefix(postID), slot)
 	if err := w.putImage(ctx, dir, key); err != nil {
 		return err
 	}
-	var status int
-	if p.edit {
-		status, err = w.completeEdit(ctx, postID, prefix, p.mediaCount)
-	} else {
-		status, _, err = w.st.completeImage(ctx, postID, func(count int) (int, error) {
-			// The post's row lock is held meanwhile, blocking hide, delete and saves of it: keep it short.
-			lctx, cancel := context.WithTimeout(ctx, listTimeout)
-			defer cancel()
-			return w.storedImages(lctx, prefix, count)
-		}, w.Now().UTC().Truncate(time.Second))
+	status, complete, err := w.st.recordImage(ctx, postID, slot, size, p.edit, w.Now().UTC().Truncate(time.Second))
+	if err == nil && p.edit && complete && status == postUploading {
+		status, err = w.completeEdit(ctx, postID)
 	}
 	if err != nil {
 		return err // the post stays uploading; this image is finished again later (see finish)
@@ -571,62 +563,34 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo,
 	return err
 }
 
-// completeEdit puts the edit row in its post's place if the image just stored was its last one, and returns
-// the row's status then (0 when it is gone). The images are counted before Replace locks the published post,
-// so readers' saves never wait for COS. Images finishing together all store first and count second, so the
-// last one sees them all; if several do, Replace lets one through.
-func (w *Worker) completeEdit(ctx context.Context, editID uint64, prefix string, count int) (int, error) {
-	n, err := w.storedImages(ctx, prefix, count)
-	if err != nil {
+// completeEdit puts the edit row in its post's place, now that all its images are stored, and returns the
+// row's status then (0 when it is gone). Images finishing together may both come here: Replace lets one through.
+func (w *Worker) completeEdit(ctx context.Context, editID uint64) (int, error) {
+	if _, err := w.replacePost(ctx, editID, postUploading); err != nil {
 		return 0, err
-	}
-	if n == count {
-		if _, err := w.replacePost(ctx, editID, postUploading); err != nil {
-			return 0, err
-		}
 	}
 	p, err := w.st.post(ctx, editID)
 	return p.status, err
 }
 
-// listTimeout bounds the COS listing done under a post's row lock.
-const listTimeout = 10 * time.Second
-
-// storedImages counts the images 0..count-1 of a post that are in the bucket. COS is the fact: the image
-// files themselves say which slots are done.
-func (w *Worker) storedImages(ctx context.Context, prefix string, count int) (int, error) {
-	want := map[string]bool{}
-	for n := range count {
-		want[media.PostImageObject(prefix, n)] = true
-	}
-	n := 0
-	err := w.Public.List(ctx, prefix+"img/", func(o media.Object) error {
-		if want[o.Key] {
-			n++
-		}
-		return nil
-	})
-	return n, err
-}
-
 // convertImage checks an uploaded image and converts it to out.webp, sized by t, in a new job
-// directory, which it returns ("" if none was made) for the caller to read and remove.
-func (w *Worker) convertImage(ctx context.Context, path string, t thumb) (string, error) {
+// directory, which it returns ("" if none was made) for the caller to read and remove. The size is out.webp's.
+func (w *Worker) convertImage(ctx context.Context, path string, t thumb) (string, mediaSize, error) {
 	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "image-")
 	if err != nil {
-		return "", err
+		return "", mediaSize{}, err
 	}
 	if err := w.box.giveFile(path); err != nil {
-		return dir, err
+		return dir, mediaSize{}, err
 	}
 	if err := w.box.giveDir(dir); err != nil {
-		return dir, err
+		return dir, mediaSize{}, err
 	}
-	err = w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), t)
+	size, err := w.box.imageWebp(ctx, path, filepath.Join(dir, "out.webp"), t)
 	if terr := w.box.takeDir(dir); err == nil {
 		err = terr
 	}
-	return dir, err
+	return dir, size, err
 }
 
 // putImage stores dir/out.webp, as written by convertImage, under key in the public bucket.
@@ -642,7 +606,7 @@ func (w *Worker) putImage(ctx context.Context, dir, key string) error {
 // finishAvatar converts synchronously; on failure the avatar stays as it was. The old file is removed
 // after the switch (data rule 4); if that fails, the orphan sweep removes it.
 func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) error {
-	dir, err := w.convertImage(ctx, path, avatarThumb)
+	dir, _, err := w.convertImage(ctx, path, avatarThumb)
 	if dir != "" {
 		defer w.box.removeTree(dir)
 	}
@@ -679,7 +643,7 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 // removed here (concurrency rule 1); if after, the API's delete of the video's covers removes it. On
 // failure the cover stays as it was.
 func (w *Worker) finishCover(ctx context.Context, videoID uint64, path string) error {
-	dir, err := w.convertImage(ctx, path, coverThumb)
+	dir, _, err := w.convertImage(ctx, path, coverThumb)
 	if dir != "" {
 		defer w.box.removeTree(dir)
 	}

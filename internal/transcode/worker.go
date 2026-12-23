@@ -348,7 +348,7 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 		return err
 	}
 	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoPlayable,
-		`, duration_sec = ?, enc_key = ?, playlist = ?`, duration, sealed, string(pl))
+		`, duration_sec = ?, enc_key = ?, playlist = ?, ready_at = ?`, duration, sealed, string(pl), w.Now().UTC().Truncate(time.Second))
 	if err != nil {
 		return err
 	}
@@ -360,8 +360,8 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	return nil
 }
 
-// encodePost runs ffmpeg on a video post, stores the faststart mp4 and publishes the post (2 -> 5), or puts
-// it in the place of the post it is an edit of.
+// encodePost runs ffmpeg on a video post, stores the faststart mp4 and its poster and publishes the post
+// (2 -> 5), or puts it in the place of the post it is an edit of.
 func (w *Worker) encodePost(ctx context.Context, j job) error {
 	dir := w.workDir(j)
 	w.box.removeTree(dir) // leftovers of a crashed start
@@ -375,7 +375,7 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err := w.box.giveDir(dir); err != nil {
 		return err
 	}
-	err := w.box.transcodeMP4(ctx, w.original(j), filepath.Join(dir, "video.mp4"))
+	size, err := w.box.transcodeMP4(ctx, w.original(j), dir)
 	if terr := w.box.takeFile(w.original(j)); err == nil {
 		err = terr
 	}
@@ -390,7 +390,14 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 		return err
 	}
 	defer root.Close()
-	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(w.postPrefix(j.id)), root, "video.mp4", "video/mp4"); err != nil {
+	prefix := w.postPrefix(j.id)
+	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(prefix), root, "video.mp4", "video/mp4"); err != nil {
+		return err
+	}
+	if err := w.putOutput(ctx, w.Public, media.PostPosterObject(prefix), root, "poster.webp", "image/webp"); err != nil {
+		return err
+	}
+	if err := w.st.setVideoSize(ctx, j.id, size); err != nil {
 		return err
 	}
 	p, err := w.st.post(ctx, j.id)

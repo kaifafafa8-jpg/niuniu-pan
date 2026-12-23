@@ -139,6 +139,9 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("GET "+driveHost+"/api/v1/saves", authed(drives.ListSaves))
 	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}", authed(drives.DeleteSave))
 	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.ListVideos))
+	mux.Handle("PUT "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinFolder))
+	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.UnpinFolder))
+	mux.Handle("GET "+driveHost+"/api/v1/folders/{folder_id}", authed(drives.GetFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
 	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
@@ -170,6 +173,7 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	// The discover domain is same-origin with its iframe page: no Origin check and no CORS (contract).
 	discoverHost := cfg.discoverHost
 	mux.HandleFunc("GET "+discoverHost+"/api/v1/feed", discovers.Feed)
+	mux.HandleFunc("GET "+discoverHost+"/api/v1/follows", discovers.ListFollows)
 	mux.HandleFunc("GET "+discoverHost+"/api/v1/kols/{kol_id}", discovers.GetKol)
 	mux.HandleFunc("PUT "+discoverHost+"/api/v1/kols/{kol_id}/follow", discovers.Follow)
 	mux.HandleFunc("DELETE "+discoverHost+"/api/v1/kols/{kol_id}/follow", discovers.Unfollow)

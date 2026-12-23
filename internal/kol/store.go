@@ -4,6 +4,7 @@ package kol
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -546,8 +547,8 @@ func (s *Store) CreatePost(ctx context.Context, kolID, folderID uint64, c postCo
 		status, published = discover.StatusPublished, &now
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, published_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, kolID, folderID, c.Text, c.MediaType, c.MediaCount, status, published, now)
+		`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, media_sizes, status, published_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, kolID, folderID, c.Text, c.MediaType, c.MediaCount, mediaSizes(c.MediaCount, nil), status, published, now)
 	var me *mysql.MySQLError
 	if errors.As(err, &me) && me.Number == 1062 {
 		return postRow{}, ErrFolderHasPost
@@ -671,18 +672,36 @@ func (s *Store) RepublishPost(ctx context.Context, kolID, postID uint64, text st
 	return p, old.EditID, tx.Commit()
 }
 
+// mediaSizes is posts.media_sizes of a new row with count files, the first of which are done and have the
+// sizes kept. The transcoder fills in the others.
+func mediaSizes(count int, kept []json.RawMessage) string {
+	sizes := make([]json.RawMessage, count) // nil encodes as null
+	copy(sizes, kept)
+	b, _ := json.Marshal(sizes) // cannot fail: kept was just decoded from valid JSON
+	return string(b)
+}
+
 // CreateEdit starts an edit that changes the media: a new row waits for them, as a new post does, while the
-// post stays as it is; posts.Replace then puts the row in the post's place. It returns the new row's id
-// and, as RepublishPost does, the edit row this ended.
-func (s *Store) CreateEdit(ctx context.Context, kolID, postID uint64, c postContent, now time.Time) (uint64, *uint64, error) {
+// post stays as it is; posts.Replace then puts the row in the post's place. keep lists the post's files that
+// stay; they come first in the new row. It returns the new row's id and, as RepublishPost does, the edit row
+// this ended.
+func (s *Store) CreateEdit(ctx context.Context, kolID, postID uint64, c postContent, keep []int, now time.Time) (uint64, *uint64, error) {
 	tx, p, err := s.lockEditable(ctx, kolID, postID)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer tx.Rollback()
+	var old []json.RawMessage
+	if err := json.Unmarshal(p.MediaSizes, &old); err != nil {
+		return 0, nil, err
+	}
+	kept := []json.RawMessage{}
+	for _, n := range keep {
+		kept = append(kept, old[n])
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO posts (kol_id, text, media_type, media_count, status, edit_of, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		kolID, c.Text, c.MediaType, c.MediaCount, discover.StatusUploading, postID, now)
+		`INSERT INTO posts (kol_id, text, media_type, media_count, media_sizes, status, edit_of, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		kolID, c.Text, c.MediaType, c.MediaCount, mediaSizes(c.MediaCount, kept), discover.StatusUploading, postID, now)
 	if err != nil {
 		return 0, nil, err
 	}
