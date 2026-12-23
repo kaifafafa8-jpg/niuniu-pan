@@ -55,7 +55,8 @@ jobs:
       # The recovery code sits in this page's localStorage; KOL-written text must never become HTML.
       - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src"
       # A message to '*' would reach whatever page the window shows by then.
-      - run: "! grep -rnF \"'*'\" src"
+      - run: |
+          ! grep -rnE "['\"\`]\*['\"\`]" src
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium
@@ -76,7 +77,8 @@ jobs:
       # Nearly all text on this page is KOL-written; it must never become HTML.
       - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src"
       # A message to '*' would reach whatever page the window shows by then.
-      - run: "! grep -rnF \"'*'\" src"
+      - run: |
+          ! grep -rnE "['\"\`]\*['\"\`]" src
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium
