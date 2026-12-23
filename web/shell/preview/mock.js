@@ -15,7 +15,7 @@
   let id = 1000
   const kol = (name) => ({ id: String(++id), name, avatar_url: null })
   // Whether it has a cover; which photo that is, its folder decides.
-  const video = (title, duration_sec, covered) => ({ id: String(++id), title, duration_sec, cover_url: covered })
+  const video = (title, duration_sec, covered, ago = 60 * 864e5) => ({ id: String(++id), title, duration_sec, cover_url: covered, ready_at: iso(now - ago) })
   const illustrate = (videos, photos) => videos.map((v, i) => ({ ...v, cover_url: v.cover_url ? photos[i % photos.length] : null }))
   const range = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1))
 
@@ -38,7 +38,7 @@
     },
     { name: '健身入门 30 天', kol: kol('阿杰健身'), days: 3, pinned: true, videos: range(30, i => video(`Day ${i} ${['热身与拉伸', '核心训练', '有氧燃脂', '上肢力量', '下肢力量'][i % 5]}.mp4`, 600 + i * 17, false)) },
     { name: 'Excel 实战技巧', kol: kol('表格老王'), days: 6, videos: range(8, i => video(`第${i}课 ${['快捷键', '数据透视表', 'VLOOKUP', '条件格式', '图表', '宏', '函数嵌套', '打印设置'][i - 1]}.mp4`, 900 + i * 60, i < 4)) },
-    { name: '100 部经典电影解说', kol: kol('深夜影院'), days: 9, updated: true, videos: [video('《肖申克的救赎》解说.mp4', 3725, true), video('《活着》解说.mp4', 2280, true), video('《海上钢琴师》解说.mp4', 1985, false), video('《教父》三部曲合集解说.mp4', 7322, true)] },
+    { name: '100 部经典电影解说', kol: kol('深夜影院'), days: 9, videos: [video('《肖申克的救赎》解说.mp4', 3725, true), video('《活着》解说.mp4', 2280, true), video('《海上钢琴师》解说.mp4', 1985, false), video('《教父》三部曲合集解说.mp4', 7322, true, 3600e3)] },
     { name: '深海纪录片解说', kol: kol('晨曦的放映室'), days: 14, videos: range(4, i => video(`第${'一二三四'[i - 1]}集 ${['光照不到的地方', '发光的鱼', '鲸落', '热泉'][i - 1]}.mp4`, 1700 + i * 40, true)) },
     {
       name: '一个名字特别特别长的文件夹，用来看一行放不下时末尾的省略效果', kol: kol('测试作者'), days: 20,
@@ -52,8 +52,8 @@
     saves: folders.map((f, i) => {
       const { covers = ['cow12'] } = kols.find(k => k.name === f.kol.name) || {}
       return {
-        folder_id: String(500 + i), name: f.name, kol: f.kol, saved_at: iso(now - f.days * 864e5), gone: f.gone,
-        pinned: !!f.pinned, has_update: !!f.updated,
+        folder_id: String(500 + i), name: f.name, kol: f.kol, saved_at: iso(now - f.days * 864e5), seen_at: iso(now - f.days * 864e5), gone: f.gone,
+        pinned: !!f.pinned,
         videos: illustrate(f.videos, covers.map(key => media.photos[key].url)),
       }
     }),
@@ -72,7 +72,7 @@
     if (kept) kept.kol = json.kol
     const { n, sec, covered } = raw.folder
     return [json.folder.id, kept || {
-      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned: false, has_update: false,
+      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned: false,
       videos: illustrate(range(n, i => video(`第${i}${raw.unit}.mp4`, sec + ((i * 97) % 400), covered)), raw.covers),
     }]
   }))
@@ -80,7 +80,8 @@
   const me = () => ({ id: '10086', is_member: flags.member, member_expires_at: flags.member ? iso(now + 23 * 864e5) : null, member_days_left: flags.member ? 23 : 0, discover_token: 'mock' })
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const err = (status, code) => json(status, { error: { code, message: code } })
-  const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length, pinned: f.pinned, has_update: f.has_update })
+  const updated = f => f.videos.some(v => v.ready_at > f.seen_at)
+  const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length, pinned: f.pinned, has_update: updated(f), seen_at: f.seen_at })
 
   // Plays the same 12 min clip for every video. hls.js gets a playlist of blob segments; the iPhone player
   // (no MediaSource) gets an mp4 instead.
@@ -124,6 +125,7 @@
       const f = shared.get(JSON.parse(init.body).folder_id)
       if (f.flaky) return (f.flaky = false), err(500, 'INTERNAL')
       const already_saved = db.saves.includes(f)
+      if (!already_saved) f.seen_at = iso(Date.now())
       f.saved_at = iso(Date.now())
       db.saves = [f, ...db.saves.filter(g => g !== f)]
       flags.empty = false
@@ -146,7 +148,7 @@
         db.saves = db.saves.filter(g => g !== f) // the author's delete reaches the list on its next load
         return err(404, 'NOT_FOUND')
       }
-      f.has_update = false // the server notes when the user looked; anything playable since then is new
+      f.seen_at = iso(Date.now())
       return json(200, { items: f.videos, next_cursor: null })
     }
     if ((x = path.match(/^\/videos\/(\d+)\/play$/))) {
@@ -232,10 +234,9 @@
     const update = document.createElement('button')
     update.textContent = '作者更新了一个你保存的文件夹'
     update.onclick = () => {
-      const f = db.saves.find(f => f.videos.length && !f.has_update && !f.gone)
+      const f = db.saves.find(f => f.videos.length && !updated(f) && !f.gone)
       if (!f) return
-      f.videos = [...f.videos, { ...f.videos.at(-1), id: String(++id), title: '（新）刚更新的一集.mp4' }]
-      f.has_update = true
+      f.videos = [...f.videos, { ...f.videos.at(-1), id: String(++id), title: '（新）刚更新的一集.mp4', ready_at: iso(Date.now()) }]
       note.textContent = `「${f.name}」多了一个视频。切到别的 tab 再切回「网盘」就能看到红点`
     }
     const note = document.createElement('p')

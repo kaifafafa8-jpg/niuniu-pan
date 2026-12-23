@@ -6,8 +6,8 @@ import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
 import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
 
-// has_update: a video became playable since this user last opened the folder.
-type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean }
+// has_update: a video became playable since this user last opened the folder, which was at seen_at.
+type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean; seen_at: string }
 
 const router = useRouter()
 const route = useRoute()
@@ -47,7 +47,7 @@ const shown = computed(() => {
 
 function open(f: SavedFolder) {
   f.has_update = false
-  router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name } })
+  router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name, seen: f.seen_at } })
 }
 
 // The row jumps to another place, often out of sight, so a line says what happened.
@@ -141,9 +141,7 @@ async function remove() {
 .rows { list-style: none; margin: 0; padding: 0 0 24px; border-top: 1px solid var(--line); }
 .rows li { display: flex; align-items: center; gap: 14px; padding: 0 8px 0 20px; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rows li:active { background: var(--hover); }
-/* Their own block above the others: its colour, and a gap under the last one. */
 .rows .pinned { background: #f3f0e6; }
-.rows .pinned + li:not(.pinned) { margin-top: 10px; border-top: 1px solid var(--line); }
 .pin { margin-right: 8px; color: var(--clay); }
 .fresh { margin-left: 8px; color: var(--danger); }
 .fresh::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }

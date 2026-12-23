@@ -94,7 +94,8 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
   }
 }
 
-export type Video = { id: string; title: string; duration_sec: number | null; cover_url: string | null }
+// ready_at: since when it can be played.
+export type Video = { id: string; title: string; duration_sec: number | null; cover_url: string | null; ready_at: string }
 
 export const errorText = (e: unknown, fallback: string) =>
   e instanceof ApiError && e.code === 'RATE_LIMITED' ? '操作太频繁，请稍后再试' : fallback
