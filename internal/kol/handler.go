@@ -710,7 +710,7 @@ func (h *Handler) EditPost(w http.ResponseWriter, r *http.Request) {
 	var p postRow
 	uploads := []upload{}
 	if err == nil {
-		if c.MediaType == cur.MediaType && len(req.Keep) == cur.MediaCount && len(req.Keep) == c.MediaCount {
+		if len(req.Keep) == cur.MediaCount && len(req.Keep) == c.MediaCount { // media unchanged (none: both are text)
 			var ended *uint64
 			p, ended, err = h.Store.RepublishPost(r.Context(), kolID(r), id, c.Text, h.Now().UTC().Truncate(time.Second))
 			if err == nil {
@@ -763,15 +763,18 @@ func (h *Handler) editMedia(ctx context.Context, kolID, postID uint64, c postCon
 	}
 	if len(uploads) > 0 {
 		p, err := h.Store.Post(ctx, kolID, postID)
+		if err != nil {
+			h.dropEdit(editID) // the answer has no tokens, so nothing can be uploaded
+		}
 		return p, uploads, err
 	}
 	old, err := posts.Replace(ctx, h.Store.DB, editID, discover.StatusUploading, h.Now().UTC().Truncate(time.Second))
-	if err == nil && old == 0 {
-		err = ErrNotFound // deleted or edited again meanwhile
-	}
 	if err != nil {
 		h.dropEdit(editID)
 		return postRow{}, nil, err
+	}
+	if old == 0 {
+		return postRow{}, nil, ErrNotFound // deleted or edited again meanwhile, and the edit row with it
 	}
 	h.deletePostObjects(&old)
 	p, err := h.Store.Post(ctx, kolID, editID)
