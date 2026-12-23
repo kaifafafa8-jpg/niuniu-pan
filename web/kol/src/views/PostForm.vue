@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, useId } from 'vue'
+import { computed, onUnmounted, ref, useId, watch } from 'vue'
 import { api, errorText, type Folder, type KolPost, type Upload } from '../api'
 import { cancel, send } from '../upload'
 
@@ -22,6 +22,7 @@ const video = ref(live(2, [post?.video_url ?? null]))
 const media = computed(() => [[], images.value, video.value][mediaType.value])
 const error = ref('')
 const busy = ref(false)
+watch([text, mediaType, images, video], () => (error.value = ''), { deep: true })
 
 const picked: string[] = []
 onUnmounted(() => picked.forEach(url => URL.revokeObjectURL(url)))
@@ -58,7 +59,7 @@ type Answer = { post: KolPost; uploads: Upload[] }
 async function submit() {
   error.value = check()
   if (error.value) return
-  const chosen = media.value
+  const chosen = [...media.value] // what the server is told now is what is sent, whatever is clicked meanwhile
   const body = { text: text.value, media_type: mediaType.value, media_count: chosen.length }
   busy.value = true
   try {
@@ -106,8 +107,10 @@ defineExpose({ dirty })
     <div v-if="mediaType" class="media">
       <figure v-for="(m, i) in media" :key="m.url">
         <video v-if="mediaType === 2" :src="m.url" muted playsinline preload="metadata" />
-        <img v-else :src="m.url" :alt="m.name" />
+        <img v-else :src="m.url" :alt="m.file ? '' : m.name" />
         <button type="button" :aria-label="`移除${m.name}`" @click="media.splice(i, 1)">✕</button>
+        <!-- The only sign of what was picked when the browser cannot show it (heic, mkv). -->
+        <figcaption v-if="m.file" class="muted">{{ m.name }}</figcaption>
       </figure>
       <label v-if="mediaType === 2 || media.length < 9" class="btn add">
         {{ mediaType === 1 ? '添加图片' : media.length ? '更换视频' : '选择视频' }}

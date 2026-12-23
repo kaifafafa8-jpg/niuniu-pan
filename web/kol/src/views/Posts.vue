@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { api, errorText, fetchAll, pager, poll, remove as del, run, type Folder, type KolPost } from '../api'
+import { api, errorText, fetchAll, pager, poll, run, type Folder, type KolPost } from '../api'
 import { postStatus, time } from '../format'
 import { active, cancel, uploads } from '../upload'
 import PostForm from './PostForm.vue'
@@ -40,18 +40,26 @@ async function edit(p: KolPost) {
   await nextTick()
   dialog.value!.showModal()
 }
-const mayClose = () => !form.value?.dirty() || confirm('放弃这次修改？')
-const close = () => mayClose() && dialog.value!.close()
+function close() {
+  if (!form.value?.dirty() || confirm('放弃这次修改？')) dialog.value!.close()
+}
+
+const sending = (p: KolPost) => [...uploads.entries()].filter(([k]) => k.startsWith(`post:${p.id}:`)).map(([, v]) => v)
+// Posts that wait for files this page is not sending: it was closed mid-upload. Judged as each list
+// arrives, because after an upload ends its post still looks unfinished until the list is read again.
+const lost = ref(new Set<string>())
+watch(posts, all => (lost.value = new Set(all.filter(p => !sending(p).length).map(p => p.id))))
 
 // state is the status column. While an edit is on its way the post itself is still the old version, so
 // its own status stays and the edit gets a second line.
 type State = { text: string; bad: boolean }
-function progress(p: KolPost, what: string, lost: string): State {
-  const mine = [...uploads.entries()].filter(([k]) => k.startsWith(`post:${p.id}:`)).map(([, v]) => v)
+function progress(p: KolPost, what: string, advice: string): State {
+  const mine = sending(p)
   const failed = mine.find(v => v.error)
-  if (failed) return { text: `${what}${failed.error}，${lost}`, bad: true }
-  if (!mine.length) return { text: `${what}上传未完成，${lost}`, bad: true } // the page was closed mid-upload
-  return { text: `${what}上传中 ${Math.floor(mine.reduce((s, v) => s + v.percent, 0) / mine.length)}%`, bad: false }
+  if (failed) return { text: `${what}${failed.error}，${advice}`, bad: true }
+  if (lost.value.has(p.id)) return { text: `${what}上传未完成，${advice}`, bad: true }
+  const percent = mine.length ? mine.reduce((s, v) => s + v.percent, 0) / mine.length : 100
+  return { text: `${what}上传中 ${Math.floor(percent)}%`, bad: false }
 }
 const state = (p: KolPost): State =>
   p.status === 1 ? progress(p, '', '请删除帖子后重新发布') : { text: postStatus[p.status], bad: p.status === 3 }
@@ -68,7 +76,8 @@ const setPinned = (p: KolPost, pinned: boolean) => run(error, load, () => api('P
 function remove(p: KolPost) {
   if (!confirm('删除这条帖子？文件夹和已保存它的用户不受影响。')) return
   run(error, load, async () => {
-    await del(`/posts/${p.id}`)
+    // Not api.remove: NOT_FOUND may also mean that an edit has just replaced the post under a new id.
+    await api('DELETE', `/posts/${p.id}`)
     cancel(`post:${p.id}:`)
   })
 }
@@ -94,15 +103,15 @@ function remove(p: KolPost) {
           </template>
         </td>
         <td class="wrap" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span>{{ p.text.length > 80 ? p.text.slice(0, 80) + '…' : p.text }}</td>
-        <td>{{ p.folder.name }}</td>
+        <td class="narrow">{{ p.folder.name }}</td>
         <td>
           <span :class="{ err: state(p).bad }">{{ state(p).text }}</span>
           <div v-if="editState(p)" class="note muted" :class="{ err: editState(p)!.bad }">{{ editState(p)!.text }}</div>
         </td>
-        <td class="muted">{{ time(p.published_at) }}</td>
-        <td class="actions">
+        <td class="muted narrow">{{ time(p.published_at) }}</td>
+        <td class="actions many">
           <template v-if="p.status >= 5">
-            <button @click="edit(p)">编辑</button>
+            <button :disabled="editState(p)?.bad === false" @click="edit(p)">编辑</button>
             <button v-if="p.pinned" @click="setPinned(p, false)">取消置顶</button>
             <button v-else-if="p.status === 5" @click="setPinned(p, true)">置顶</button>
           </template>
@@ -116,9 +125,9 @@ function remove(p: KolPost) {
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 
-  <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" @cancel.self="mayClose() || $event.preventDefault()" @close="editing = undefined">
+  <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="close" @cancel.self.prevent="close" @close="editing = undefined">
     <h3 id="edit-title">编辑帖子</h3>
-    <p v-if="editing.edit_status" class="muted">上一次修改没有完成，这里是线上的版本。重新发布会取代上一次修改。</p>
+    <p v-if="editing.edit_status" class="muted">上一次修改没有成功，这里是线上的版本。</p>
     <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close(), load()">
       <button type="button" @click="close">取消</button>
       <span class="muted">重新发布后，{{ editing.status === 6 ? '帖子恢复显示，' : '' }}发布时间变成现在。</span>

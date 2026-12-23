@@ -21,7 +21,7 @@
   const folder = (fid, name, days) => ({ id: String(fid), name, post_id: null, created_at: iso(now - days * day) })
   const post = (pid, fid, ago, text, media, more) => ({
     id: String(pid), text, media_type: media.length ? 1 : 0, image_urls: media, video_url: null, folder: { id: String(fid), name: '' },
-    published_at: iso(now - ago), pinned: false, status: 5, edit_status: null, ...more,
+    published_at: iso(now - ago), created_at: iso(now - ago), pinned: false, status: 5, edit_status: null, ...more,
   })
   const db = {
     me: { id: '5', account: 'chenxi', name: '晨曦的放映室', bio: '纪录片爱好者。每周更新两部，偏爱海洋、高原和老城。', avatar_url: window.__DEMO_AVATAR__, fans_base: 40000, fans: 45210 },
@@ -166,12 +166,15 @@
       found.list.splice(found.i, 1)
       return json(204)
     }
-    if (path === '/posts' && m === 'GET') return json(200, page(db.posts, query))
+    if (path === '/posts' && m === 'GET') {
+      const at = p => p.published_at ?? p.created_at
+      return json(200, page([...db.posts].sort((a, b) => at(b).localeCompare(at(a)) || b.id - a.id), query))
+    }
     if (path === '/posts' && m === 'POST') {
       const f = db.folders.find(f => f.id === body.folder_id)
       if (!f) return err(404, 'NOT_FOUND')
       if (f.post_id) return err(409, 'FOLDER_HAS_POST')
-      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, pinned: false, status: body.media_count ? 1 : 5, edit_status: null }
+      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, created_at: iso(Date.now()), pinned: false, status: body.media_count ? 1 : 5, edit_status: null }
       if (!body.media_count) p.published_at = iso(Date.now())
       f.post_id = p.id
       db.posts.unshift(p)
@@ -279,18 +282,16 @@
     if (version.urls.includes(null) || p.next !== version) return
     if (version.media_type === 1) return publish(p)
     progress(2)
-    setTimeout(() => p.next === version && publish(p), 5000)
+    setTimeout(() => p.next === version && db.posts.includes(p) && publish(p), 5000)
   }
 
-  // The new version replaces what readers see, in one step. Other files than before mean a new id, which
-  // also takes the post to the top of the KOL's own list.
+  // The new version replaces what readers see, in one step. Other files than before mean a new id.
   function publish(p) {
     const { text, media_type, urls } = p.next
     const live = p.media_type === 2 ? [p.video_url] : p.image_urls
     if (p.status >= 5 && (urls.length !== live.length || urls.some((u, i) => u !== live[i]))) {
       p.id = String(++id)
       db.folders.find(f => f.id === p.folder.id).post_id = p.id
-      db.posts = [p, ...db.posts.filter(q => q !== p)]
     }
     Object.assign(p, {
       text, media_type, image_urls: media_type === 1 ? urls : [], video_url: media_type === 2 ? urls[0] : null,

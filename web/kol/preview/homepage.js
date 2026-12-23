@@ -5,7 +5,7 @@ addEventListener('DOMContentLoaded', () => {
     #home-toggle { position: fixed; right: 16px; bottom: 16px; z-index: 9; font-size: 12px; padding: 4px 10px; }
     #home { position: fixed; top: 16px; right: 16px; bottom: 56px; width: 360px; z-index: 8; overflow-y: auto; border: 1px solid var(--line); border-radius: 20px; background: var(--paper); box-shadow: 0 6px 24px rgba(31, 30, 29, .12); font-size: 15px; line-height: 1.5; }
     #home[hidden] { display: none; }
-    @media (min-width: 1000px) { body.home { padding-right: 376px; } body.home .shell { zoom: .8; } } /* room for the table's buttons */
+    @media (min-width: 1200px) { body.home { padding-right: 376px; } body.home .shell { zoom: .8; } } /* room for the table's buttons */
     @media (max-width: 720px) { #home { left: 0; right: 0; top: 0; width: auto; border-radius: 0; } }
     #home p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
     #home .who { display: flex; gap: 12px; align-items: center; }
@@ -17,7 +17,7 @@ addEventListener('DOMContentLoaded', () => {
     #home .top .who b { font: 600 20px/1.3 var(--serif); }
     #home article { padding: 16px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
     #home article > * { min-width: 0; }
-    #home .strip { display: flex; gap: 8px; margin: 0 -16px; padding: 0 16px; overflow-x: auto; scrollbar-width: none; }
+    #home .strip { display: flex; gap: 8px; margin: 0 -16px; padding: 0 16px 6px; overflow-x: auto; scrollbar-width: thin; }
     #home .strip img { height: 200px; border-radius: 10px; }
     #home video { max-width: 100%; max-height: 260px; border-radius: 10px; }
     #home .wide { padding: 8px; border-radius: 8px; background: var(--ink); color: var(--paper); text-align: center; }
@@ -52,7 +52,7 @@ addEventListener('DOMContentLoaded', () => {
   function draw() {
     const { me, posts } = window.__DEMO_DB__
     const out = posts.filter(p => p.status === 5).sort((a, b) => b.pinned - a.pinned || b.published_at.localeCompare(a.published_at) || b.id - a.id)
-    const now = JSON.stringify([me, out.map(({ next, edit_status, ...p }) => p)])
+    const now = JSON.stringify([me.name, me.bio, me.avatar_url.length, out.map(p => [p.id, p.pinned, p.published_at])]) // every edit changes the time
     if (now === shown) return
     shown = now
     home.replaceChildren(

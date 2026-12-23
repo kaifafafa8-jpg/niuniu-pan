@@ -93,7 +93,8 @@ td.actions button { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
 .media { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .media figure { position: relative; margin: 0; }
 .media img, .media video, .media .add { width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 6px; }
-.media img, .media video { display: block; object-fit: cover; background: #f0eee6; font-size: 12px; overflow-wrap: anywhere; }
+.media img, .media video { display: block; object-fit: cover; background: #f0eee6; }
+.media figcaption { width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media figure button { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: none; border-radius: 50%; background: rgba(31, 30, 29, .7); color: #fff; font-size: 12px; line-height: 24px; }
 .media .add { display: grid; place-items: center; border-style: dashed; color: var(--muted); }
 dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 28px 32px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); }
@@ -119,6 +120,11 @@ progress::-moz-progress-bar { background: var(--ink); }
 
 .login { max-width: 340px; margin: 14vh auto 0; padding: 0 20px; }
 
+@media (max-width: 1300px) {
+  td.narrow { white-space: normal; min-width: 7em; } /* so that the buttons of a post stay on the screen down to 1024px */
+  td.many { white-space: normal; min-width: 11em; } /* four buttons, two by two */
+  td.many button { margin-bottom: 6px; }
+}
 @media (max-width: 720px) {
   .shell { display: block; }
   nav { width: auto; flex-direction: row; align-items: center; padding: 12px 16px; border-right: none; border-bottom: 1px solid var(--line); overflow-x: auto; }
