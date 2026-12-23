@@ -66,7 +66,7 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 - 监控数据盘余量：盘满时 ffmpeg 可能照常退出却写出残缺的输出，任务会被判失败（见契约“转码队列”）。
 - Nginx 反代 upload.域名2 时关闭请求缓冲、不限请求体大小（`proxy_request_buffering off; client_max_body_size 0;`），否则 4GB 的分片会先落到 Nginx 的临时目录。
 - 从契约 v1.8 升级到 v1.9，依次：
-  1. 查 `SELECT COUNT(*) FROM posts WHERE media_count > 0`，应该是 0。不是 0，就让 KOL 删掉这些帖子重发：它们没有图片尺寸，发现页画不出来，也不会报错。
+  1. 查 `SELECT COUNT(*) FROM posts WHERE media_count > 0`，应该是 0。不是 0，就让 KOL 先删掉这些帖子，第 2 步做完之后再重发：旧的转码机处理的帖子没有图片尺寸，发现页画不出来，也不会报错。
   2. 停转码机，上线 API（启动时迁移数据库），再启动新的转码机。旧的转码机在迁移之后转好的视频没有可播放时间，`GET /saves/{id}/videos` 和 `GET /folders/{id}` 会返回 500。
   3. 在域名1 部署 `web/discover` 和它的 CSP，再在域名2 换上新的 CSP（多了 `frame-src`）和新的 `web/shell`。不换 CSP，【发现】会一直显示加载失败。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。

@@ -430,7 +430,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 
 - `Post.id` 在媒体编辑完成后会改变，旧 id 从此返回 `NOT_FOUND`。`published_at` 是最近一次发布的时间。
 - `Post.pinned` 是布尔值：这条帖子是不是被它的 KOL 置顶了（`pinned_at` 大于 0）。所有 feed 里都如实返回，只有 KOL 主页按置顶排序，前端也只在 KOL 主页显示“置顶”标记。
-- `Post.media_sizes` 每项是 `{width, height}`，和 `image_urls` 一一对应；视频帖只有一项，是封面图的（比例和视频相同）；纯文字帖是 `[]`。发布了的帖子每一项都有值；只有 `KolPost` 在媒体处理完之前会有 `null`。v1.9 之前发布的图片帖和视频帖没有尺寸和封面图，页面画不出来，这一版不回填。部署前先查 `SELECT COUNT(*) FROM posts WHERE media_count > 0`：现在还没有上线，应该是 0；不是 0，就让 KOL 删掉这些帖子重发。
+- `Post.media_sizes` 每项是 `{width, height}`，和 `image_urls` 一一对应；视频帖只有一项，是封面图的（比例和视频相同）；纯文字帖是 `[]`。发布了的帖子每一项都有值；只有 `KolPost` 在媒体处理完之前会有 `null`。v1.9 之前发布的图片帖和视频帖没有尺寸和封面图，页面画不出来，这一版不回填。部署前先查 `SELECT COUNT(*) FROM posts WHERE media_count > 0`：现在还没有上线，应该是 0；不是 0，就让 KOL 先删掉这些帖子，部署后再重发。
 - `SavedFolder.has_update`：用户上次打开这个文件夹（`seen_at`）之后，有没有视频变为可播放。只看新的可播放视频：改名、换封面、调顺序、删除都不算。
 - `Video.ready_at` 是它变为可播放的时间。前端用它和进入文件夹时的 `seen_at` 比，标出新视频。
 - `KolPost.edit_status` 是这条帖子的编辑行的状态：`null` 没有进行中的编辑；1 新文件上传中；2 新视频处理中；3 上一次编辑失败或超过 24 小时没传完，帖子仍是原来的版本。3 会保留到下一次编辑或删除帖子为止。
