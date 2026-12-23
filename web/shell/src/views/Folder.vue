@@ -4,11 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, call, errorText, loader, type Video } from '../api'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
-import { back, notify, sorted, stored } from '../ui'
+import { back, notify, sorted, stored, tab } from '../ui'
 
 const props = defineProps<{ fid: string }>()
 const router = useRouter()
 const route = useRoute()
+// A folder lies over 网盘, also after a reload, when the shell would start with 发现.
+tab.value = 'drive'
 // These come with the history entry, so they survive a reload of this page or of the player.
 const { name = '', seen } = (history.state ?? {}) as { name?: string; seen?: string }
 // The server forgets the last visit as soon as this one asks for the videos, so the page goes by the time it

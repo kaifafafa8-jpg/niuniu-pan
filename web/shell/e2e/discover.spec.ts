@@ -79,7 +79,7 @@ test('Rule_浮窗滑出来的时候_点击不会关掉它_也不会落到下面�
   expect(await hit).toContain('discover') // its section, not the iframe in it
 })
 
-test('Rule_发现页被盖住就移出屏幕_里面的视频才会停', async ({ page, api }) => {
+test('Rule_发现页不在眼前就移出屏幕_里面的视频才会停', async ({ page, api }) => {
   const f = folder('家常菜合集', video('红烧肉.mp4'))
   api.folders = [f]
   const edge = () => page.locator('iframe').evaluate(e => e.getBoundingClientRect().right)
@@ -87,13 +87,23 @@ test('Rule_发现页被盖住就移出屏幕_里面的视频才会停', async ({
   expect(await edge()).toBe(390)
   await tab(page, '网盘')
   expect(await edge()).toBeLessThanOrEqual(0)
-  // Loaded anew inside a folder, the shell starts with 发现 below it.
+  await tab(page, '发现')
+  expect(await edge()).toBe(390)
+})
+
+test('Rule_在文件夹里重新载入_返回到网盘', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.folders = [f]
+  await openDiscover(page)
+  await tab(page, '网盘')
   await names(page).click()
   await page.reload()
   await expect(page.locator('.cards li')).toHaveCount(1)
-  expect(await edge()).toBeLessThanOrEqual(0)
+  // 发现 is not below the folder: a video there would play on, out of sight.
+  expect(await page.locator('iframe').evaluate(e => e.getBoundingClientRect().right)).toBeLessThanOrEqual(0)
   await page.goBack()
-  await expect.poll(edge).toBe(390)
+  await expect(names(page)).toHaveText(['家常菜合集'])
+  await expect(page.locator('.tabbar .on')).toHaveText('网盘')
 })
 
 test('AC51_浮窗写明谁分享了几个视频_视频横排_点了才保存', async ({ page, api }) => {
@@ -356,7 +366,10 @@ test('Rule_发现页10秒没有回应_显示加载失败_可以重试', async ({
   await page.clock.install()
   await page.goto('/')
   await expect(page.locator('.discover')).toContainText('加载中…')
-  await page.clock.fastForward(10000)
+  await page.clock.fastForward(5000)
+  await page.waitForTimeout(300)
+  await expect(page.locator('.discover')).toContainText('加载中…')
+  await page.clock.fastForward(5000)
   await expect(page.locator('.discover')).toContainText('加载失败')
   silent = false
   await page.locator('.discover').getByText('重试').click()
