@@ -183,6 +183,36 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 	}
 }
 
+// The poster is what the feed shows until the video plays: the change to its first frame must not be seen. HD
+// video has other colour numbers than a webp.
+func TestRule_PosterHasColoursOfVideo(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
+	green := makeVideo(t, "1280x720", "drawbox=c=0x00c000:t=fill,scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709", "0")
+	if w := we.upload(tokens[0], green); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	}
+	we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
+	colour := func(name string) []byte {
+		cmd := exec.Command("ffmpeg", "-loglevel", "error", "-i", filepath.Join(t.TempDir(), name), "-frames:v", "1", "-vf", "scale=64:64,format=rgb24", "-f", "rawvideo", "-")
+		if err := os.WriteFile(cmd.Args[4], we.public.Get(we.postPrefix(post["id"].(string))+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.Output()
+		if err != nil || len(out) != 3*64*64 {
+			t.Fatalf("ffmpeg: %v, %d bytes", err, len(out))
+		}
+		return out[:3]
+	}
+	video, poster := colour("video.mp4"), colour("poster.webp")
+	for i := range video {
+		if d := int(video[i]) - int(poster[i]); d < -6 || d > 6 {
+			t.Fatalf("the video is %v, its poster %v", video, poster)
+		}
+	}
+}
+
 // makeVideo writes a one-second video; rotation is what a phone held upright writes beside the frames.
 func makeVideo(t *testing.T, size, filter, rotation string) []byte {
 	t.Helper()

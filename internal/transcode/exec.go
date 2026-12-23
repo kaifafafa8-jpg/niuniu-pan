@@ -152,9 +152,10 @@ func (s sandbox) transcodeHLS(ctx context.Context, in, dir string, key []byte) e
 }
 
 // posterScale gives the poster square pixels, because an image file cannot say otherwise and the browser
-// shows the video in its display aspect ratio, and bounds it like a post image, never enlarging it.
+// shows the video in its display aspect ratio, and bounds it like a post image, never enlarging it. RGB in
+// between: a webp is read as BT.601, an HD video is BT.709, and its planes copied as they are change colour.
 const posterScale = "scale=w='max(1,round(iw*sar*min(1,min(2048/(iw*sar),2048/ih))))':" +
-	"h='max(1,round(ih*min(1,min(2048/(iw*sar),2048/ih))))',setsar=1"
+	"h='max(1,round(ih*min(1,min(2048/(iw*sar),2048/ih))))',setsar=1,format=bgra"
 
 // transcodeMP4 encodes a video post into dir: video.mp4, a public H.264 + AAC mp4 with the index in front
 // (faststart), so a browser starts playing before the whole file arrived, and poster.webp, its first frame,
