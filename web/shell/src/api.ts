@@ -43,7 +43,7 @@ function screenFor(e: unknown, on401: State): State {
   return 'network'
 }
 
-// What the 发现 page gets: it can only follow with it, and it never sees the session token.
+// What the 发现 page gets: good only for follows. It never sees the session token.
 export const discoverToken = ref('')
 type Me = { discover_token: string }
 

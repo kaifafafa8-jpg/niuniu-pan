@@ -5,8 +5,8 @@ import { discoverToken } from '../api'
 import { tab } from '../ui'
 
 // 发现 is a page of another domain in an iframe (contract: postMessage protocol). It is never taken down,
-// only moved away, so it keeps its place. What it may ask for: a token that can only follow, the save sheet
-// for a folder, and to have the tab bar out of its way.
+// only moved away, so it keeps its place. What it may ask for: a token good only for follows, the save
+// sheet for a folder, and to have the tab bar out of its way.
 const url: string = import.meta.env.VITE_DISCOVER_URL
 const origin = new URL(url).origin
 

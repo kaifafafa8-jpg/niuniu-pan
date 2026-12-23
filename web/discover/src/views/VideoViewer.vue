@@ -110,9 +110,9 @@ async function get() {
   position: absolute; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr auto; align-items: center;
   padding: 24px 12px calc(var(--bottom) + 8px); background: linear-gradient(transparent, rgba(0, 0, 0, .55));
 }
-/* 44px high for a finger. */
-/* Its lower edge is the room the bar leaves above itself. */
+/* Close to the bar on purpose: the bar's own upper room keeps them apart. */
 .controls .get-over { grid-column: 1 / -1; justify-self: center; }
+/* 44px high for a finger. */
 .bar { grid-column: 1 / -1; padding: 21px 12px 20px; cursor: pointer; touch-action: none; }
 .track { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, .35); }
 .done { position: relative; height: 100%; border-radius: 2px; background: #fff; }

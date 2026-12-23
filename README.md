@@ -91,7 +91,7 @@ Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3;
 
 - `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
 
-端到端测试（验收标准 2、28–37、40、41）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成：
+端到端测试（验收标准 2、28–37、40、41，以及 24、25、51–56 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成：
 
 ```sh
 npx playwright install --with-deps chromium
@@ -103,6 +103,19 @@ VITE_DISCOVER_URL=https://discover.test/ npm run build && npm test
 
 ## 发现网页（`web/discover`）
 
-外壳的 iframe 里的网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_SHELL_ORIGIN=https://域名2 npm run build`（先做类型检查），产物在 `web/discover/dist`。目前是演示阶段：它用到的部分接口和字段还没有写进契约，后端也没有。
+外壳的 iframe 里的网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_SHELL_ORIGIN=https://域名2 npm run build`（先做类型检查），产物在 `web/discover/dist`。
 
-- 依赖：`vue-router`（KOL 主页、大图、全屏视频各占一条浏览器历史，手机返回键能关掉它们），`photoswipe`（大图的左右滑、双指缩放、双击放大、下拉关闭）。
+部署在 `https://域名1/`：Nginx 把 `web/discover/dist` 放在根路径（hash 路由，不需要回退规则），`/api/` 反代到 API 服务。缓存规则和外壳相同。所有网页响应带上下面这个 CSP，其中 `frame-ancestors` 只允许外壳嵌入它。改了它，要同步改 `web/discover/vite.config.ts` 里测试用的那一份。
+
+```
+Content-Security-Policy: default-src 'self'; img-src 'self' https://static.域名1; media-src https://static.域名1; object-src 'none'; base-uri 'none'; frame-ancestors https://域名2
+```
+
+端到端测试（验收标准 48–50、56、57 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成：
+
+```sh
+npx playwright install --with-deps chromium
+VITE_SHELL_ORIGIN=https://shell.test npm run build && npm test
+```
+
+- 依赖：`vue-router`（KOL 主页、大图、全屏视频各占一条浏览器历史，手机返回键能关掉它们），`photoswipe`（大图的左右滑、双指缩放、双击放大、下拉关闭）。开发依赖 `@playwright/test`（端到端测试）。
