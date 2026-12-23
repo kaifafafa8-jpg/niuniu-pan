@@ -15,7 +15,7 @@ export const photos = JSON.parse(readFileSync(new URL('photos.json', import.meta
 
 // Avatar of a KOL: a photo, the centre of the square and its side, all three as parts of the photo.
 export const faces = {
-  show: ['theatre8', 0.5, 0.55, 0.9], fit: ['gym12', 0.5, 0.5, 1], excel: ['coffee4', 0.52, 0.55, 0.85], film: ['cine11', 0.5, 0.45, 1],
+  show: ['theatre8', 0.5, 0.55, 0.9], fit: ['gym12', 0.36, 0.27, 0.7], excel: ['coffee4', 0.52, 0.55, 0.85], film: ['cine11', 0.5, 0.45, 1],
   sea: ['jelly8', 0.55, 0.45, 0.85], anime: ['shiba2', 0.55, 0.5, 0.9], demo: ['cow14', 0.68, 0.3, 0.65], travel: ['back19', 0.45, 0.5, 0.9],
   cook: ['noodle1', 0.55, 0.55, 0.9], cat: ['cat11', 0.5, 0.5, 1], photo: ['camera5', 0.5, 0.5, 1], vinyl: ['vinyl10', 0.5, 0.5, 1],
 }
