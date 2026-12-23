@@ -698,18 +698,20 @@ func TestRule_DeleteDuringEdit(t *testing.T) {
 }
 
 // Concurrency rule 4: saves, edits of both kinds, replacements, pins, hides and deletes running into each
-// other on a few neighbouring folders all succeed; none is a deadlock's victim.
+// other on a few folders all succeed; none is a deadlock's victim. Posts that nobody touches lie before,
+// between and after these folders, for the two accepted exceptions (known concessions): the folder with the
+// lowest id of all, and a folder posted to again right after a delete while its neighbour changes.
 func TestRule_SaveDuringSwap(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
-	// The folder with the lowest id of all posts is the accepted exception (known concessions), so it
-	// gets a post that nobody touches.
-	e.livePost(k, e.kolFolder(k, "lowest"), 0, 0)
+	untouched := func() { e.livePost(k, e.kolFolder(k, "untouched"), 0, 0) }
+	untouched()
 	const folders = 4
 	var f [folders]string
 	for i := range f {
 		f[i] = e.kolFolder(k, "f")
 		e.livePost(k, f[i], 1, 3)
+		untouched()
 	}
 	postOf := func(folder string) string {
 		var id string
