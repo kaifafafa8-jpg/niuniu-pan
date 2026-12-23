@@ -1,0 +1,273 @@
+import type { Page } from '@playwright/test'
+import { expect, folder, gate, heard, newVideo, openDiscover, openDrive, openPlayer, openSheet, say, sortBy, tab, test, video } from './shell'
+
+const go = (page: Page) => page.locator('.go')
+const names = (page: Page) => page.locator('.rows .name')
+const onTab = (page: Page) => page.locator('.tabbar .on')
+const saves = (calls: string[]) => calls.filter(c => c === 'POST /saves')
+const menu = async (page: Page, name: string, item: string) => {
+  await page.locator('.rows li').filter({ hasText: name }).getByRole('button', { name: '更多' }).click()
+  await page.locator('.menu').getByText(item, { exact: true }).click()
+}
+
+test('AC24_保存中_保存成功_立即查看_到网盘_发现页不重新加载', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  await openSheet(page, f)
+  await go(page).click()
+  await expect(go(page)).toHaveText('保存中')
+  await expect(go(page)).toHaveText('保存成功')
+  await expect(onTab(page)).toHaveText('发现')
+  await go(page).getByText('立即查看').click()
+  await expect(onTab(page)).toHaveText('网盘')
+  await expect(names(page)).toHaveText(['家常菜合集'])
+  await expect(page.locator('.sheet')).toHaveCount(0)
+
+  // A page loaded anew would have heard auth once more, and nothing before it.
+  await tab(page, '发现')
+  expect((await heard(page)).map(m => m.type)).toEqual(['auth', 'home'])
+})
+
+test('AC25_只理会发现页自己发来的消息', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  await openDiscover(page)
+  const save = { type: 'save', folder_id: f.id }
+  // From the right window of the wrong origin, and from the right origin in the wrong window.
+  await page.evaluate(m => window.postMessage(m, '*'), save)
+  await page.evaluate(() => document.body.append(Object.assign(document.createElement('iframe'), { src: 'https://discover.test/', name: 'other' })))
+  await expect.poll(() => page.frame('other')?.locator('h1').count()).toBe(1)
+  await page.frame('other')!.evaluate(m => parent.postMessage(m, '*'), save)
+  for (const folder_id of ['', 'abc', `${f.id}/../../videos/1`, null]) await say(page, { type: 'save', folder_id })
+  // A page the user is not looking at opens nothing.
+  await tab(page, '网盘')
+  await say(page, save)
+  await tab(page, '发现')
+  await expect(page.locator('.sheet')).toHaveCount(0)
+  expect(api.calls.filter(c => c.includes('/folders/'))).toEqual([])
+  expect(await page.frame('other')!.evaluate(() => (window as any).heard)).toEqual([])
+
+  await say(page, save)
+  await expect(page.locator('.sheet h2')).toBeVisible()
+})
+
+test('AC51_浮窗写明谁分享了几个视频_视频横排_点了才保存', async ({ page, api }) => {
+  const f = folder('家常菜合集', ...Array.from({ length: 23 }, (_, i) => video(`第${i + 1}集.mp4`)))
+  api.published = [f]
+  await openSheet(page, f)
+  await expect(page.locator('.sheet h2')).toHaveText('山野厨房 给你分享了 23 个视频')
+  await expect(page.locator('.sheet')).toContainText('保存后，即可观看')
+  await expect(page.locator('.shelf .title')).toHaveCount(20)
+  await expect(page.locator('.shelf .rest')).toHaveText('还有 3 个')
+  // Measured at one moment: the sheet may still be sliding in.
+  const [first, second] = await page.locator('.shelf li').evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(({ top, left, right }) => ({ top, left, right })))
+  expect(second.top).toBe(first.top)
+  expect(second.left).toBeGreaterThan(first.right)
+
+  await expect(go(page)).toHaveText('立即保存')
+  await page.getByRole('button', { name: '关闭' }).click()
+  await expect(page.locator('.sheet')).toHaveCount(0)
+  expect(saves(api.calls)).toEqual([])
+})
+
+test('AC51_加载失败可以重试', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  api.fail = call => (call.includes('/folders/') ? 'offline' : undefined)
+  await openDiscover(page)
+  await say(page, { type: 'save', folder_id: f.id })
+  await expect(page.locator('.sheet')).toContainText('加载失败')
+  await expect(go(page)).toBeDisabled()
+  api.fail = () => undefined
+  await page.locator('.sheet').getByText('重试').click()
+  await expect(page.locator('.sheet h2')).toContainText('1 个视频')
+})
+
+test('Rule_内容已下架_浮窗里不能保存', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  await openDiscover(page)
+  await say(page, { type: 'save', folder_id: f.id })
+  await expect(page.locator('.sheet')).toContainText('内容已下架，无法保存')
+  await expect(go(page)).toBeDisabled()
+  await page.getByRole('button', { name: '关闭' }).click()
+
+  // Taken down while the sheet was open.
+  api.published = [f]
+  await say(page, { type: 'save', folder_id: f.id })
+  await expect(go(page)).toBeEnabled()
+  api.fail = call => (call === 'POST /saves' ? [409, 'NOT_SAVABLE'] : undefined)
+  await go(page).click()
+  await expect(page.locator('.sheet')).toContainText('内容已下架，无法保存')
+  await expect(go(page)).toBeDisabled()
+})
+
+test('AC52_立即查看_排序变为最近保存_高亮_不打开文件夹', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.folders = [folder('B'), folder('A')]
+  api.published = [f]
+  await openDrive(page)
+  await sortBy(page, '.pane:not(.off)', '名字顺序')
+  await expect(names(page)).toHaveText(['A', 'B'])
+  await tab(page, '发现')
+
+  // The second round is a repeated save, of a folder that has moved down since.
+  for (const others of [['B', 'A'], ['C', 'B', 'A']]) {
+    if (others.length === 3) api.folders = [folder('C'), ...api.folders]
+    await say(page, { type: 'save', folder_id: f.id })
+    await go(page).click()
+    await go(page).getByText('立即查看').click()
+    await expect(page.getByRole('button', { name: '排序：最近保存' })).toBeVisible()
+    await expect(names(page)).toHaveText(['家常菜合集', ...others])
+    await expect(page.locator('.rows .marked .name')).toHaveText('家常菜合集')
+    await expect(page.locator('.notice')).toHaveCount(0)
+    await expect(page).toHaveURL(/#\/$/)
+    await tab(page, '发现')
+  }
+})
+
+test('AC52_置顶的文件夹很多_刚保存的滚动到眼前', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.folders = Array.from({ length: 20 }, (_, i) => ({ ...folder(`置顶 ${i}`), pinned: true }))
+  api.published = [f]
+  await openSheet(page, f)
+  await go(page).click()
+  await go(page).getByText('立即查看').click()
+  await expect(names(page).last()).toHaveText('家常菜合集')
+  await expect(page.locator('.rows .marked')).toBeInViewport()
+})
+
+test('AC53_置顶在最前_有标识和底色_列表不断开_四种排序都一样', async ({ page, api }) => {
+  api.folders = ['d', 'b', 'c', 'a'].map(name => folder(name))
+  await openDrive(page)
+  await menu(page, 'a', '置顶')
+  await expect(names(page)).toHaveText(['a', 'd', 'b', 'c'])
+  await menu(page, 'b', '置顶')
+  await expect(names(page)).toHaveText(['b', 'a', 'd', 'c'])
+
+  const rows = page.locator('.rows li')
+  await expect(rows.filter({ hasText: '置顶' }).locator('.name')).toHaveText(['b', 'a'])
+  const ground = (n: number) => rows.nth(n).evaluate(e => getComputedStyle(e).backgroundColor)
+  expect(await ground(0)).toBe(await ground(1))
+  expect(await ground(1)).not.toBe(await ground(2))
+  // One list: every row starts where the one above it ends.
+  const boxes = await rows.evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(r => [r.top, r.bottom]))
+  for (let i = 1; i < boxes.length; i++) expect(boxes[i][0]).toBe(boxes[i - 1][1])
+
+  for (const [order, expected] of [
+    ['最早保存', ['a', 'b', 'c', 'd']], ['名字顺序', ['a', 'b', 'c', 'd']], ['名字倒序', ['b', 'a', 'd', 'c']], ['最近保存', ['b', 'a', 'd', 'c']],
+  ] as const) {
+    await sortBy(page, '.pane:not(.off)', order)
+    await expect(names(page)).toHaveText(expected)
+  }
+
+  await menu(page, 'a', '取消置顶')
+  await expect(names(page)).toHaveText(['b', 'd', 'c', 'a'])
+  await page.reload()
+  await tab(page, '网盘')
+  await expect(names(page)).toHaveText(['b', 'd', 'c', 'a'])
+})
+
+test('Rule_置顶失败有提示_列表不变', async ({ page, api }) => {
+  api.folders = [folder('a'), folder('b')]
+  api.fail = call => (call.endsWith('/pin') ? 'offline' : undefined)
+  await openDrive(page)
+  await menu(page, 'b', '置顶')
+  await expect(page.locator('.notice')).toHaveText('操作失败，请重试')
+  await expect(names(page)).toHaveText(['a', 'b'])
+})
+
+test('AC54_有更新的文件夹有提示_打开之后消失', async ({ page, api }) => {
+  api.folders = [folder('健身入门', video('第1天.mp4'), newVideo('第2天.mp4')), folder('没有新的', video('旧.mp4'))]
+  await openDrive(page)
+  const rows = page.locator('.rows .muted')
+  await expect(rows).toHaveText(['2 个视频有更新', '1 个视频'])
+  await names(page).first().click()
+  await expect(page.locator('.cards li')).toHaveCount(2)
+  await page.goBack()
+  await expect(rows).toHaveText(['2 个视频', '1 个视频'])
+  await page.reload()
+  await tab(page, '网盘')
+  await expect(rows).toHaveText(['2 个视频', '1 个视频'])
+})
+
+test('AC55_新视频有红点_播放页也有_回来还在_下次打开就没有', async ({ page, api }) => {
+  const f = folder('健身入门', video('第1天.mp4'), newVideo('第2天.mp4'), newVideo('第3天.mp4'))
+  api.folders = [f]
+  await openPlayer(page, f)
+  await expect(page.locator('.queue .new')).toHaveText(['第2天.mp4', '第3天.mp4'])
+  await page.goBack()
+  await expect(page.locator('.cards .new')).toHaveText(['第2天.mp4', '第3天.mp4'])
+  await page.reload()
+  await expect(page.locator('.cards .new')).toHaveText(['第2天.mp4', '第3天.mp4'])
+  await page.goBack()
+  await tab(page, '网盘')
+  await names(page).click()
+  await expect(page.locator('.cards li')).toHaveCount(3)
+  await expect(page.locator('.cards .new')).toHaveCount(0)
+})
+
+test('AC56_关掉浮窗_告诉发现页接着播_返回键也能关', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  await openSheet(page, f)
+  await page.goBack()
+  await expect(page.locator('.sheet')).toHaveCount(0)
+  await expect(onTab(page)).toHaveText('发现')
+  await expect.poll(async () => (await heard(page)).map(m => m.type)).toEqual(['auth', 'resume'])
+})
+
+test('AC56_大图和视频打开时收起底部的tab', async ({ page, api: _ }) => {
+  await openDiscover(page)
+  await say(page, { type: 'cover', on: true })
+  await expect(page.locator('.tabbar')).toBeHidden()
+  await say(page, { type: 'cover', on: false })
+  await expect(page.locator('.tabbar')).toBeVisible()
+})
+
+test('Rule_保存途中关掉浮窗_保存照常完成_人不被带走', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  const [answered, answer] = gate()
+  api.hold = call => (call === 'POST /saves' ? answered : undefined)
+  await openSheet(page, f)
+  await go(page).click()
+  await expect(go(page)).toHaveText('保存中')
+  await go(page).click() // a second tap is not a second save
+  await page.getByRole('button', { name: '关闭' }).click()
+  answer()
+  await expect(page.locator('.sheet')).toHaveCount(0)
+  // Longer than the two steps the sheet would still have shown.
+  await page.waitForTimeout(2000)
+  await expect(onTab(page)).toHaveText('发现')
+  expect(saves(api.calls)).toHaveLength(1)
+  await tab(page, '网盘')
+  await expect(names(page)).toHaveText(['家常菜合集'])
+  await expect(page.locator('.marked')).toHaveCount(0)
+})
+
+test('Rule_保存失败可以再点一次', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  api.fail = call => (call === 'POST /saves' ? 'offline' : undefined)
+  await openSheet(page, f)
+  await go(page).click()
+  await expect(page.locator('.sheet .err')).toHaveText('保存失败，请重试')
+  api.fail = () => undefined
+  await go(page).click()
+  await expect(go(page)).toHaveText('立即查看')
+  await expect(page.locator('.sheet .err')).toHaveCount(0)
+})
+
+test('Rule_发现页10秒没有回应_显示加载失败_可以重试', async ({ page, context, api: _ }) => {
+  let silent = true
+  await context.route('https://discover.test/', r => (silent ? r.fulfill({ contentType: 'text/html', body: '' }) : r.fallback()))
+  await page.clock.install()
+  await page.goto('/')
+  await expect(page.locator('.discover')).toContainText('加载中…')
+  await page.clock.fastForward(10000)
+  await expect(page.locator('.discover')).toContainText('加载失败')
+  silent = false
+  await page.locator('.discover').getByText('重试').click()
+  await expect(page.frameLocator('iframe').getByRole('heading', { name: '发现' })).toBeVisible()
+  await expect(page.locator('.discover p')).toHaveCount(0)
+})
