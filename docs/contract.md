@@ -813,7 +813,7 @@ API 服务只用 COS 凭证删除已删视频的分片和封面、已删或被�
 | 字段和 JSON | snake\_case；时间字段以 `_at` 结尾 | `member_expires_at` |
 | URL | 小写复数名词，动作用 HTTP 方法表达 | `DELETE /saves/{folder_id}` |
 | 错误码 | 大写 snake\_case | `NOT_SAVABLE` |
-| 测试 | `TestAC编号_行为` 或 `TestRule_名称`；外壳网页和发现网页的端到端测试是 `AC编号_行为` 或 `Rule_名称` | `TestAC07_SaveTwiceIsIdempotent` |
+| 测试 | `TestAC编号_行为` 或 `TestRule_名称`；外壳网页和发现网页的端到端测试是 `AC编号_行为` 或 `Rule_名称` | `TestAC07_RepeatedSaveMovesToTop` |
 
 ### 错误处理与日志
 
