@@ -120,7 +120,7 @@ progress::-moz-progress-bar { background: var(--ink); }
 
 .login { max-width: 340px; margin: 14vh auto 0; padding: 0 20px; }
 
-@media (max-width: 1300px) {
+@media (max-width: 1360px) {
   td.narrow { white-space: normal; min-width: 7em; } /* so that the buttons of a post stay on the screen down to 1024px */
   td.many { white-space: normal; min-width: 11em; } /* four buttons, two by two */
   td.many button { margin-bottom: 6px; }

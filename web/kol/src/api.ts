@@ -99,7 +99,7 @@ const messages: Record<string, string> = {
   KOL_LOGIN_FAILED: '账号或密码错误',
   UNAUTHENTICATED: '登录已失效，请重新登录',
   RATE_LIMITED: '操作太频繁，请稍后再试（如果一直这样，请退出后重新登录）',
-  NOT_FOUND: '内容已删除或刚刚更新过，请重新操作',
+  NOT_FOUND: '内容已删除或已更新，请刷新页面',
   FOLDER_HAS_POST: '该文件夹已挂了帖子',
   INVALID_STATE: '当前状态不允许这个操作',
   FORBIDDEN_ORIGIN: '请从正式地址打开后台',
