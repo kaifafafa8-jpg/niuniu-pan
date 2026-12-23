@@ -385,19 +385,7 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	prefix := w.postPrefix(j.id)
-	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(prefix), root, "video.mp4", "video/mp4"); err != nil {
-		return err
-	}
-	if err := w.putOutput(ctx, w.Public, media.PostPosterObject(prefix), root, "poster.webp", "image/webp"); err != nil {
-		return err
-	}
-	if err := w.st.setVideoSize(ctx, j.id, size); err != nil {
+	if err := w.storePostVideo(ctx, j.id, dir, size); err != nil {
 		return err
 	}
 	p, err := w.st.post(ctx, j.id)
@@ -418,6 +406,23 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 		w.removeUnlessLive(ctx, j)
 	}
 	return nil
+}
+
+// storePostVideo stores everything a reader needs of the post, so it comes before the post is published.
+func (w *Worker) storePostVideo(ctx context.Context, id uint64, dir string, size mediaSize) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	prefix := w.postPrefix(id)
+	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(prefix), root, "video.mp4", "video/mp4"); err != nil {
+		return err
+	}
+	if err := w.putOutput(ctx, w.Public, media.PostPosterObject(prefix), root, "poster.webp", "image/webp"); err != nil {
+		return err
+	}
+	return w.st.setVideoSize(ctx, id, size)
 }
 
 // replacePost publishes an edit row whose files are all stored in place of its post and deletes that post's
