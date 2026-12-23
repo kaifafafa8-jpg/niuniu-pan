@@ -236,6 +236,7 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 	if st := we.videoStatus(vid); st != 2 {
 		t.Fatalf("after upload status %d, want 2", st)
 	}
+	we.now = we.now.Add(2 * time.Hour) // spent in the queue
 	we.w.Process(context.Background(), we.parseUint(vid))
 	videos := we.list(k.token, "/api/v1/kol/folders/"+f+"/videos")
 	if videos[0]["status"] != 3.0 || videos[0]["duration_sec"] != 14.0 || videos[0]["size_bytes"] != float64(len(mp4)) {
@@ -249,8 +250,11 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 	we.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at) VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, we.now)
 	u := we.createUser()
 	we.setExpiry(u.id, we.now.Add(48*time.Hour))
-	if st, out := we.save(u.token, f); st != http.StatusOK {
+	if st, out := we.save(u.token, f); st != http.StatusNoContent {
 		t.Fatalf("save %d %v", st, out)
+	}
+	if v := we.list(u.token, "/api/v1/saves/"+f+"/videos")[0]; v["ready_at"] != rfc(we.now) || videos[0]["ready_at"] != nil {
+		t.Fatalf("ready_at = %v for savers, %v for the KOL; want %s and none", v["ready_at"], videos[0]["ready_at"], rfc(we.now))
 	}
 	m3u8 := expectM3u8(t, we.fetch(we.playURL(u.token, vid)), 7)
 	key := we.fetch(keyURLOf(t, m3u8)).Body.Bytes()
@@ -711,7 +715,7 @@ func TestRule_SettledJobSurvivesRerun(t *testing.T) {
 	we.w.ProcessPost(context.Background(), we.parseUint(pid))
 	stored = objects(we.public, we.postPrefix(pid))
 	we.w.ProcessPost(context.Background(), we.parseUint(pid))
-	if st := we.postStatus(pid); st != 5 || len(stored) != 1 || fmt.Sprint(objects(we.public, we.postPrefix(pid))) != fmt.Sprint(stored) {
+	if st := we.postStatus(pid); st != 5 || len(stored) != 2 || fmt.Sprint(objects(we.public, we.postPrefix(pid))) != fmt.Sprint(stored) {
 		t.Fatalf("after a second start: post status %d, %d objects before, %d now or changed", st, len(stored), len(we.public.Keys(we.postPrefix(pid))))
 	}
 	we.expectLocalEmpty("originals", "work", "starts")
@@ -778,7 +782,7 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 		change string
 		left   int
 	}{
-		{"UPDATE posts SET status = 6 WHERE id = ?", 1},
+		{"UPDATE posts SET status = 6 WHERE id = ?", 2},
 		{"DELETE FROM posts WHERE id = ?", 0},
 	} {
 		post, tokens := we.kolPost(k, we.kolFolder(k, "p"+c.change[:6]), "看视频", 2, 1)

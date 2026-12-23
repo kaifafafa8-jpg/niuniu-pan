@@ -19,7 +19,8 @@ import (
 
 // Contract v1.8: editing and pinning posts.
 
-// livePost makes a published post whose media are seeded, each file's content being "<post id>:<n>".
+// livePost makes a published post whose media are seeded, each file's content being "<post id>:<n>" and its
+// size (100+n)x10.
 func (e *env) livePost(k kolAccount, folderID string, mediaType, count int) string {
 	e.t.Helper()
 	text := ""
@@ -34,6 +35,11 @@ func (e *env) livePost(k kolAccount, folderID string, mediaType, count int) stri
 			key = e.postPrefix(id) + "img/" + strconv.Itoa(n) + ".webp"
 		}
 		e.public.Seed(key, []byte(id+":"+strconv.Itoa(n)), e.now)
+		e.exec(`UPDATE posts SET media_sizes = JSON_SET(media_sizes, ?, JSON_OBJECT('width', ?, 'height', 10)) WHERE id = ?`,
+			fmt.Sprintf("$[%d]", n), 100+n, id)
+	}
+	if mediaType == 2 {
+		e.public.Seed(e.postPrefix(id)+"poster.webp", []byte("poster"), e.now)
 	}
 	e.exec(`UPDATE posts SET status = 5, published_at = ? WHERE id = ?`, e.now, id)
 	return id
@@ -85,7 +91,7 @@ func (e *env) media(p map[string]any) string {
 	urls := []any{}
 	urls = append(urls, p["image_urls"].([]any)...)
 	if p["video_url"] != nil {
-		urls = append(urls, p["video_url"])
+		urls = append(urls, p["video_url"], p["video_poster_url"])
 	}
 	var out []string
 	for _, u := range urls {
@@ -169,7 +175,7 @@ func TestAC42_EditKeepingMediaIsInPlace(t *testing.T) {
 		t.Fatalf("edited while hidden = %v", p)
 	}
 	video := e.livePost(k, e.kolFolder(k, "v"), 2, 1)
-	if p, tokens = e.edit(k, video, "v2", 2, 1, 0); p["id"] != video || len(tokens) != 0 || e.media(p) != video+":0" {
+	if p, tokens = e.edit(k, video, "v2", 2, 1, 0); p["id"] != video || len(tokens) != 0 || e.media(p) != video+":0 poster" || sizesOf(p) != "100x10" {
 		t.Fatalf("video post = %v", p)
 	}
 	text := e.livePost(k, e.kolFolder(k, "t"), 0, 0)
@@ -250,7 +256,7 @@ func TestAC43_ReadersSeeOldVersionUntilSwap(t *testing.T) {
 		if got := we.feedIDs("?kol_id=" + k.id); got != id {
 			t.Fatalf("feed = %s, want %s", got, id)
 		}
-		if st, out := we.save(we.createUser().token, f); st != http.StatusOK {
+		if st, out := we.save(we.createUser().token, f); st != http.StatusNoContent {
 			t.Fatalf("save during the edit = %d %v", st, out)
 		}
 	}
@@ -311,15 +317,16 @@ func TestAC44_EveryMediaChange(t *testing.T) {
 		newTyp, n  int // after
 		keep       []int
 		want       string // contents after, "%" for the post's old id, "new" for an uploaded file
+		sizes      string
 	}{
-		{"drop one image", 1, 3, 1, 2, []int{0, 2}, "%:0 %:2"},
-		{"drop and add", 1, 3, 1, 3, []int{1}, "%:1 new new"},
-		{"add", 1, 1, 1, 2, []int{0}, "%:0 new"},
-		{"replace all", 1, 2, 1, 1, nil, "new"},
-		{"another video", 2, 1, 2, 1, nil, "new"},
-		{"images to text", 1, 2, 0, 0, nil, ""},
-		{"video to images", 2, 1, 1, 2, nil, "new new"},
-		{"text to video", 0, 0, 2, 1, nil, "new"},
+		{"drop one image", 1, 3, 1, 2, []int{0, 2}, "%:0 %:2", "100x10 102x10"},
+		{"drop and add", 1, 3, 1, 3, []int{1}, "%:1 new new", "101x10 64x48 64x48"},
+		{"add", 1, 1, 1, 2, []int{0}, "%:0 new", "100x10 64x48"},
+		{"replace all", 1, 2, 1, 1, nil, "new", "64x48"},
+		{"another video", 2, 1, 2, 1, nil, "new", "320x240"},
+		{"images to text", 1, 2, 0, 0, nil, "", ""},
+		{"video to images", 2, 1, 1, 2, nil, "new new", "64x48 64x48"},
+		{"text to video", 0, 0, 2, 1, nil, "new", "320x240"},
 	} {
 		f := we.kolFolder(k, c.name)
 		id := we.livePost(k, f, c.typ, c.count)
@@ -355,6 +362,9 @@ func TestAC44_EveryMediaChange(t *testing.T) {
 			if w != "new" && got[i] != strings.ReplaceAll(w, "%", id) {
 				t.Fatalf("%s: media %d = %q, want %q", c.name, i, got[i], w)
 			}
+		}
+		if got := sizesOf(p); got != c.sizes {
+			t.Fatalf("%s: sizes %q, want %q", c.name, got, c.sizes)
 		}
 		if n := len(p["image_urls"].([]any)); c.newTyp == 1 && n != c.n || c.newTyp != 1 && n != 0 {
 			t.Fatalf("%s: %d images", c.name, n)
@@ -755,7 +765,7 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 				if w < 6 {
 					// A save finds the post published, hidden, or the folder between two posts.
 					u := users[r.IntN(len(users))]
-					run("save", call{method: "POST", path: "/api/v1/saves", token: u.token, body: map[string]string{"folder_id": folder}}, 200, 409)
+					run("save", call{method: "POST", path: "/api/v1/saves", token: u.token, body: map[string]string{"folder_id": folder}}, 204, 409)
 					run("unsave", call{method: "DELETE", path: "/api/v1/saves/" + folder, token: u.token}, 204)
 					continue
 				}
@@ -869,10 +879,22 @@ func TestRule_LostSwapAnswer(t *testing.T) {
 		we.media(p)
 		return p
 	}
+	// secondCommit loses the answer of the replacement's commit; the first one is the edit row's own.
+	secondCommit := func() sqlFault {
+		commits := 0
+		return func(q string, args []driver.NamedValue) (bool, error) {
+			if commit(q, args) {
+				if commits++; commits == 2 {
+					return true, errConnLost
+				}
+			}
+			return true, nil
+		}
+	}
 	id := we.livePost(k, f, 1, 1)
 	_, tokens := we.edit(k, id, "", 1, 2, 0)
 	edit := we.editRow(id)
-	we.db.setFault(failOnce(commit, true))
+	we.db.setFault(secondCommit())
 	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
 	we.db.setFault(nil)
 	check(edit, 2)
@@ -888,24 +910,16 @@ func TestRule_LostSwapAnswer(t *testing.T) {
 	we.db.setFault(failOnce(commit, true))
 	we.w.ProcessPost(context.Background(), we.parseUint(edit))
 	we.db.setFault(nil)
-	check(edit, 1)
+	check(edit, 2)
 	we.w.ProcessPost(context.Background(), we.parseUint(edit))
-	check(edit, 1)
+	check(edit, 2)
 	we.expectLocalEmpty("originals", "work", "starts")
 
 	// The API's own replacement: the request answers 500, the new version is out.
 	we.serve(we.db.DB)
 	we.kolDo(k, "DELETE", "/posts/"+edit, nil, http.StatusNoContent)
 	id = we.livePost(k, f, 1, 3)
-	commits := 0
-	we.db.setFault(func(q string, args []driver.NamedValue) (bool, error) {
-		if commit(q, args) {
-			if commits++; commits == 2 { // the first commit is the edit row's
-				return true, errConnLost
-			}
-		}
-		return true, nil
-	})
+	we.db.setFault(secondCommit())
 	st, out := we.tryEdit(k, id, "", 1, 2, []int{0, 1})
 	we.db.setFault(nil)
 	expectErr(t, st, out, http.StatusInternalServerError, "INTERNAL")

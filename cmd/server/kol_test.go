@@ -347,7 +347,7 @@ func TestAC11_DeletedFolderDisappearsForSavers(t *testing.T) {
 	e.videos.Seed(media.SegmentObject(e.parseUint(v), 0), []byte("ts"), e.now)
 	u := e.createUser()
 	st, out := e.save(u.token, f)
-	expectSaved(t, st, out, f, false)
+	expectSaved(t, st, out)
 	// D1: the post blocks the delete until the KOL deletes the post (D8, M5); simulated here.
 	st, out = e.do(call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token})
 	expectErr(t, st, out, http.StatusConflict, "FOLDER_HAS_POST")

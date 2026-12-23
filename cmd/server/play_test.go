@@ -26,8 +26,8 @@ func (e *env) addPlayableVideo(folderID string, segs int) string {
 		pl += fmt.Sprintf("#EXTINF:2.000000,\n%d.ts\n", i)
 	}
 	pl += "#EXT-X-ENDLIST\n"
-	id := e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, playlist, created_at)
-		VALUES (?, 'v', 3, 1, ?, ?, ?)`, folderID, segs*2, pl, e.now)
+	id := e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, playlist, created_at, ready_at)
+		VALUES (?, 'v', 3, 1, ?, ?, ?, ?)`, folderID, segs*2, pl, e.now, e.now)
 	sealed, err := media.SealContentKey(testContentKey, id, testHLSKey)
 	if err != nil {
 		e.t.Fatal(err)
@@ -48,7 +48,7 @@ func (e *env) savedVideo(segs int) (account, string) {
 	e.setExpiry(u.id, e.now.Add(24*time.Hour))
 	_, folder := e.folderWithPost(5)
 	v := e.addPlayableVideo(folder, segs)
-	if st, out := e.save(u.token, folder); st != http.StatusOK {
+	if st, out := e.save(u.token, folder); st != http.StatusNoContent {
 		e.t.Fatalf("save %d %v", st, out)
 	}
 	return u, v
@@ -190,7 +190,7 @@ func TestAC14_NonMemberIsRefused(t *testing.T) {
 	st, out := e.play(u.token, v)
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 
-	if st, out := e.save(u.token, fmt.Sprint(e.folderOf(v))); st != http.StatusOK {
+	if st, out := e.save(u.token, fmt.Sprint(e.folderOf(v))); st != http.StatusNoContent {
 		t.Fatalf("save %d %v", st, out)
 	}
 	st, out = e.play(u.token, v)
@@ -245,7 +245,7 @@ func TestRule_PlayRequiresSavedPlayableVideo(t *testing.T) {
 	_, folder := e.folderWithPost(5)
 	unsaved := e.addPlayableVideo(folder, 3)
 	transcoding := e.addVideo(folder, "t", 2)
-	if st, _ := e.save(other.token, folder); st != http.StatusOK {
+	if st, _ := e.save(other.token, folder); st != http.StatusNoContent {
 		t.Fatal("save")
 	}
 
