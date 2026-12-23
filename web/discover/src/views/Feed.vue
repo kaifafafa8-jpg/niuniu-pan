@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { followChanges } from '../api'
+import Following from '../Following.vue'
 import PostList from '../PostList.vue'
 import { token } from '../shell'
 
@@ -36,8 +37,9 @@ function pick(t: Tab) {
       <button class="plain" role="tab" :aria-selected="tab === 'following'" @click="pick('following')">关注</button>
     </header>
     <div class="lists">
-      <PostList ref="all" :class="{ off: tab !== 'all' }" path="/feed" :active="inFront && tab === 'all'" />
+      <PostList ref="all" :class="{ off: tab !== 'all' }" path="/feed" :active="inFront && tab === 'all'"><Following /></PostList>
       <PostList v-if="visited && token" ref="following" :class="{ off: tab !== 'following' }" path="/feed?following=1" :active="inFront && tab === 'following'">
+        <Following />
         <template #empty>
           <div class="blank">
             <p class="blank-title">这里还没有帖子</p>

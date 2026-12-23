@@ -1,7 +1,8 @@
 // Preview only: the discover API for the page in the iframe, and the border between the two domains, which
 // one HTML file does not have. Runs in the iframe before the app.
 (function () {
-  const { kols, posts } = parent.__DEMO_POSTS__
+  const { kols, posts, followed } = parent.__DEMO_POSTS__
+  const brief = ({ id, name, avatar_url }) => ({ id, name, avatar_url })
   const flags = parent.__DEMO_FLAGS__
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   window.fetch = async (input, init = {}) => {
@@ -10,20 +11,22 @@
     await new Promise(r => setTimeout(r, 300))
     if (flags.offline) throw new TypeError('Failed to fetch')
     let x
-    if (path === '/follows') return json(200, { kol_ids: kols.filter(k => k.followed).map(k => k.id) })
+    if (path === '/follows') return json(200, { items: followed.map(brief) })
     if (path === '/feed') {
       const id = url.searchParams.get('kol_id')
       const from = Number(url.searchParams.get('cursor') || 0)
       const all = posts.filter(p => {
         const kol = kols.find(k => k.id === p.json.kol.id)
-        return id ? kol.id === id : url.searchParams.has('following') ? kol.followed : true
+        return id ? kol.id === id : url.searchParams.has('following') ? followed.includes(kol) : true
       })
+      if (id) all.sort((a, b) => b.json.pinned - a.json.pinned)
       return json(200, { items: all.slice(from, from + 20).map(p => p.json), next_cursor: from + 20 < all.length ? String(from + 20) : null })
     }
     const kol = (x = path.match(/^\/kols\/(\d+)(\/follow)?$/)) && kols.find(k => k.id === x[1])
     if (!kol) return json(404, { error: { code: 'NOT_FOUND', message: '' } })
-    if (!x[2]) return json(200, { ...kol, fans: kol.fans + Number(kol.followed) })
-    kol.followed = init.method === 'PUT'
+    if (!x[2]) return json(200, { ...brief(kol), bio: kol.bio, fans: kol.fans + Number(followed.includes(kol)), followed: followed.includes(kol) })
+    if (followed.includes(kol)) followed.splice(followed.indexOf(kol), 1)
+    if (init.method === 'PUT') followed.unshift(kol)
     return json(204)
   }
 

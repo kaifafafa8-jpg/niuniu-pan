@@ -3,6 +3,7 @@ import 'photoswipe/style.css'
 import { shallowRef, watch } from 'vue'
 import { router } from './router'
 import type { Post } from './api'
+import { getFolder } from './shell'
 
 // A picture or a video over the whole screen. Each is one history entry: the phone's back key, the
 // swipe back and ✕ all close it and leave the feed where it was.
@@ -26,12 +27,18 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
     bgOpacity: 1,
     zoom: false,
     tapAction: 'close',
+    // The ground under 获得资源, kept free of the picture. Not on a phone held sideways, where it would take a quarter of
+    // the height.
+    paddingFn: ({ y }) => ({ top: 0, bottom: y > 480 ? 92 : 0, left: 0, right: 0 }),
     // A long screenshot opens at the width of the screen and scrolls; whole, it would be a thin line.
     initialZoomLevel: z => (z.elementSize!.y / z.elementSize!.x > 2.6 ? z.fill : z.fit),
     closeSVG: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>',
     closeTitle: '关闭', arrowPrevTitle: '上一张', arrowNextTitle: '下一张', errorMsg: '图片加载失败',
   }))
   p.addFilter('thumbEl', (_, __, i) => thumb(i))
+  p.on('uiRegister', () => p.ui!.registerElement({
+    name: 'get', appendTo: 'root', isButton: true, html: '获得资源', onClick: () => getFolder(post.folder.id),
+  }))
   p.on('initialZoomPan', ({ slide }) => {
     if (slide.bounds.center.y < 0) slide.pan.y = slide.bounds.min.y
   })

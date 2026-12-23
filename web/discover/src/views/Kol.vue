@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { followed, request, type KolPage } from '../api'
+import { follows, request, type KolPage } from '../api'
 import Avatar from '../Avatar.vue'
 import Clamp from '../Clamp.vue'
 import FollowButton from '../FollowButton.vue'
@@ -19,7 +19,7 @@ const load = () => request<KolPage>('GET', `/kols/${props.id}`).then(k => (kol.v
 const face = computed(() => kol.value ?? { id: props.id, name, avatar_url })
 
 // The count already has this user in it if they followed before the page asked.
-const fans = computed(() => kol.value && kol.value.fans + Number(!!followed.value?.has(props.id)) - Number(kol.value.followed))
+const fans = computed(() => kol.value && kol.value.fans + Number(follows(props.id)) - Number(kol.value.followed))
 </script>
 
 <template>
@@ -29,10 +29,15 @@ const fans = computed(() => kol.value && kol.value.fans + Number(!!followed.valu
     </header>
     <PostList :path="`/feed?kol_id=${id}`" :active="!route.query.view" own @fresh="load">
       <div class="profile">
-        <div class="top"><Avatar :kol="face" /><FollowButton :id="id" /></div>
-        <h1>{{ face.name }}</h1>
-        <p class="fans"><template v-if="fans !== undefined"><b>{{ count(fans) }}</b> 粉丝</template></p>
+        <div class="top">
+          <Avatar :kol="face" />
+          <div>
+            <h1>{{ face.name }}</h1>
+            <p class="fans"><template v-if="fans !== undefined"><b>{{ count(fans) }}</b> 粉丝</template></p>
+          </div>
+        </div>
         <Clamp v-if="kol?.bio" :text="kol.bio" />
+        <FollowButton :kol="face" />
       </div>
     </PostList>
   </section>
@@ -46,11 +51,13 @@ const fans = computed(() => kol.value && kol.value.fans + Number(!!followed.valu
 .back svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 .profile { padding: 4px 16px 18px; border-bottom: 1px solid var(--line); }
-.profile .avatar { --size: 72px; }
-.profile .top { display: flex; align-items: center; justify-content: space-between; }
-.profile .follow { height: 36px; padding: 0 20px; border-radius: 18px; font-size: 15px; }
+.profile .top { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.profile .avatar { --size: 72px; flex: none; }
+.profile .top > div { min-width: 0; }
+.profile h1 { overflow-wrap: break-word; }
+.fans { min-height: 22px; margin-top: 2px; color: var(--muted); font-size: 14px; }
+/* As wide and high as 获得资源 below it. */
+.profile .follow { display: block; width: 100%; height: 44px; margin-top: 14px; border-radius: 8px; font-size: 15px; }
 .profile .follow:not(.on) { background: var(--ink); color: var(--paper); }
-.profile h1 { margin-top: 12px; overflow-wrap: break-word; }
-.fans { min-height: 22px; margin: 2px 0 8px; color: var(--muted); font-size: 14px; }
 .fans b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 </style>

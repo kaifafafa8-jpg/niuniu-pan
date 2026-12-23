@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { follow, followed } from './api'
+import { follow, followed, follows, type Kol } from './api'
 
-const props = defineProps<{ id: string }>()
-const on = computed(() => !!followed.value?.has(props.id))
+const props = defineProps<{ kol: Kol }>()
+const on = computed(() => follows(props.kol.id))
 </script>
 
 <template>
-  <button v-if="followed" class="follow" :class="{ on }" @click="follow(id, !on)">{{ on ? '已关注' : '关注' }}</button>
+  <button v-if="followed" class="follow" :class="{ on }" @click="follow(kol, !on)">{{ on ? '已关注' : '关注' }}</button>
 </template>
 
 <style>

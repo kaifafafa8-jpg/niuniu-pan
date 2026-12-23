@@ -1,4 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import type { Kol as Author } from './api'
+import { receive } from './shell'
 import Feed from './views/Feed.vue'
 import Kol from './views/Kol.vue'
 
@@ -10,6 +12,17 @@ export const router = createRouter({
     { path: '/', name: 'feed', component: Feed, children: [{ path: 'kols/:id(\\d+)', name: 'kol', component: Kol, props: true }] },
     { path: '/:rest(.*)*', redirect: '/' },
   ],
+})
+
+// The name and the face go along, so the page has them at once.
+export const openKol = ({ id, name, avatar_url }: Author) => router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
+
+// 立即查看 has taken the user to 网盘. What is open here closes: its entries in the history would swallow the
+// next presses of the back key there, with nothing to be seen.
+receive('home', () => {
+  const { name, query } = router.currentRoute.value
+  const open = Number(name === 'kol') + Number(query.view !== undefined)
+  if (open) router.go(-open)
 })
 
 // The second half of a double tap must not hit what the first one uncovered: under 返回 lies 推荐, which

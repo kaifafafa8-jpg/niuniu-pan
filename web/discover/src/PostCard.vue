@@ -1,35 +1,34 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
 import type { Post } from './api'
 import Avatar from './Avatar.vue'
 import Clamp from './Clamp.vue'
 import FeedVideo from './FeedVideo.vue'
 import FollowButton from './FollowButton.vue'
-import { send } from './shell'
-import { ago } from './ui'
+import { openKol } from './router'
+import { getFolder } from './shell'
+import { when } from './ui'
 import { openImages, openVideo } from './viewer'
 
-// own: on the KOL's own page, which has one 关注 at its top and is where the avatar would lead.
+// own: on the KOL's own page, which has one 关注 at its top and is where the avatar would lead. Only there
+// does a pinned post stand out of the order of time, so only there it says why.
 const props = defineProps<{ post: Post; active: boolean; own?: boolean }>()
-const router = useRouter()
 const strip = ref<HTMLElement>()
 
-const openKol = () => {
-  const { id, name, avatar_url } = props.post.kol
-  if (!props.own) router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
-}
 const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_sizes[i].height
 </script>
 
 <template>
   <article class="post">
-    <button class="plain face" :disabled="own" :aria-label="post.kol.name" @click="openKol"><Avatar :kol="post.kol" /></button>
+    <button class="plain face" :disabled="own" :aria-label="post.kol.name" @click="openKol(post.kol)"><Avatar :kol="post.kol" /></button>
     <div class="col">
       <header class="by">
-        <button class="plain name" :disabled="own" @click="openKol">{{ post.kol.name }}</button>
-        <time class="muted">{{ ago(post.published_at) }}</time>
-        <FollowButton v-if="!own" :id="post.kol.id" />
+        <div class="who">
+          <button class="plain name" :disabled="own" @click="openKol(post.kol)">{{ post.kol.name }}</button>
+          <time class="muted">{{ when(post.published_at) }}</time>
+        </div>
+        <FollowButton v-if="!own" :kol="post.kol" />
+        <span v-else-if="post.pinned" class="pinned">置顶</span>
       </header>
       <Clamp v-if="post.text" :text="post.text" />
     </div>
@@ -43,7 +42,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     </div>
     <FeedVideo v-else-if="post.media_type === 2" class="film" :style="{ '--ratio': ratio(0) }" :post="post" :active="active" @open="openVideo(post, $event)" />
 
-    <button class="primary get" @click="send({ type: 'save', folder_id: post.folder.id })">获得资源</button>
+    <button class="primary get" @click="getFolder(post.folder.id)">获得资源</button>
   </article>
 </template>
 
@@ -56,10 +55,13 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 }
 .face { justify-self: center; align-self: start; border-radius: 50%; }
 .col { min-width: 0; padding-right: var(--side); }
-.by { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 2px; }
-.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.by time { flex: none; }
-.by .follow { margin-left: auto; }
+/* As high as the avatar, which stands beside these two lines. */
+.by { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.by + * { margin-top: 10px; }
+.who { flex: 1; min-width: 0; }
+.name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 22px; text-align: left; }
+.by time { display: block; line-height: 18px; font-variant-numeric: tabular-nums; }
+.pinned { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 6px; color: var(--clay); font-size: 12px; }
 .face:disabled, .name:disabled { opacity: 1; cursor: default; }
 
 .strip {

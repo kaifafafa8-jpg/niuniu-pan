@@ -17,6 +17,7 @@ export type Post = {
   media_sizes: Size[]
   folder: { id: string; name: string }
   published_at: string
+  pinned: boolean // at most one per KOL, and only their own page puts it first
 }
 export type Page<T> = { items: T[]; next_cursor: string | null }
 
@@ -33,38 +34,45 @@ export async function request<T>(method: string, path: string): Promise<T> {
   }
 }
 
-// Whom this user follows, in one place: the same KOL has a button on every post and on the KOL page.
-// null until known, and then no button shows: a wrong 关注 would be tapped.
-export const followed = ref<ReadonlySet<string> | null>(null)
-// Every list that loads anew asks too, so a failure is made good by the same 重试 or pull.
+// Whom this user follows, the latest first, in one place: for the row at the top of the feed and for the button
+// of a KOL on every post and on the KOL page. null until known, and then no button shows: a wrong 关注 would
+// be tapped.
+export const followed = ref<readonly Kol[] | null>(null)
+export const follows = (id: string) => !!followed.value?.some(k => k.id === id)
+// Every list that loads anew asks too: a failure is made good by the same 重试 or pull, and a KOL's new name
+// or face arrives with the posts.
 export async function loadFollowed() {
-  if (!token.value || followed.value) return
-  const { kol_ids } = await request<{ kol_ids: string[] }>('GET', '/follows').catch(() => ({ kol_ids: null }))
-  if (kol_ids && !followed.value) followed.value = new Set(kol_ids)
+  if (!token.value) return
+  await followsSent()
+  const before = followChanges.value
+  const list = await request<{ items: Kol[] }>('GET', '/follows').catch(() => null)
+  // Not over a change made meanwhile: the answer may be from before it.
+  if (list && before === followChanges.value) followed.value = list.items
 }
 watch(token, loadFollowed)
 
 // Counts the changes made here, so the 关注 feed knows it is out of date.
 export const followChanges = ref(0)
 
-function mark(id: string, on: boolean) {
-  const next = new Set(followed.value)
-  if (on) next.add(id)
-  else next.delete(id)
-  followed.value = next
+function mark(kol: Kol, on: boolean, at = 0) {
+  const rest = followed.value!.filter(k => k.id !== kol.id)
+  if (on) rest.splice(at, 0, kol)
+  followed.value = rest
 }
 
 // The button answers at once and goes back if the server refuses. One request at a time for a KOL: two
 // could arrive in the wrong order.
 const waiting = new Map<string, Promise<unknown>>()
 export const followsSent = () => Promise.all(waiting.values())
-export function follow(id: string, on: boolean) {
+export function follow(kol: Kol, on: boolean) {
+  const { id } = kol
   if (waiting.has(id)) return
-  mark(id, on)
+  const at = followed.value!.findIndex(k => k.id === id)
+  mark(kol, on)
   followChanges.value++
   waiting.set(id, request(on ? 'PUT' : 'DELETE', `/kols/${id}/follow`)
     .catch(() => {
-      mark(id, !on)
+      mark(kol, !on, at)
       notify(on ? '关注失败，请重试' : '取消关注失败，请重试')
     })
     .finally(() => waiting.delete(id)))

@@ -12,20 +12,11 @@
   const broken = blobUrl('', 'video/mp2t')
   URL.revokeObjectURL(broken) // a link that fails like an expired CDN signature
 
-  const cover = (a, b, k) =>
-    'data:image/svg+xml,' +
-    encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="160" height="90" fill="url(#g)"/><circle cx="${30 + ((k * 37) % 100)}" cy="${25 + ((k * 23) % 40)}" r="${14 + (k % 4) * 6}" fill="#fff" fill-opacity=".18"/></svg>`,
-    )
-  const palettes = [['#5b3a29', '#c08a5b'], ['#20384a', '#6f9bb3'], ['#3e4a2f', '#a3b07a'], ['#4a2f43', '#b98aa6']]
-
   let id = 1000
   const kol = (name) => ({ id: String(++id), name, avatar_url: null })
-  const video = (title, sec, withCover) => {
-    const k = ++id
-    const p = palettes[k % palettes.length]
-    return { id: String(k), title, duration_sec: sec, cover_url: withCover ? cover(p[0], p[1], k) : null }
-  }
+  // Whether it has a cover; which photo that is, its folder decides.
+  const video = (title, duration_sec, covered) => ({ id: String(++id), title, duration_sec, cover_url: covered })
+  const illustrate = (videos, photos) => videos.map((v, i) => ({ ...v, cover_url: v.cover_url ? photos[i % photos.length] : null }))
   const range = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1))
 
   const folders = [
@@ -45,9 +36,9 @@
         video('（演示）作者已删除这个视频.mp4', 720, false),
       ],
     },
-    { name: '健身入门 30 天', kol: kol('阿杰健身'), days: 3, videos: range(30, i => video(`Day ${i} ${['热身与拉伸', '核心训练', '有氧燃脂', '上肢力量', '下肢力量'][i % 5]}.mp4`, 600 + i * 17, false)) },
+    { name: '健身入门 30 天', kol: kol('阿杰健身'), days: 3, pinned: true, videos: range(30, i => video(`Day ${i} ${['热身与拉伸', '核心训练', '有氧燃脂', '上肢力量', '下肢力量'][i % 5]}.mp4`, 600 + i * 17, false)) },
     { name: 'Excel 实战技巧', kol: kol('表格老王'), days: 6, videos: range(8, i => video(`第${i}课 ${['快捷键', '数据透视表', 'VLOOKUP', '条件格式', '图表', '宏', '函数嵌套', '打印设置'][i - 1]}.mp4`, 900 + i * 60, i < 4)) },
-    { name: '100 部经典电影解说', kol: kol('深夜影院'), days: 9, videos: [video('《肖申克的救赎》解说.mp4', 3725, true), video('《活着》解说.mp4', 2280, true), video('《海上钢琴师》解说.mp4', 1985, false), video('《教父》三部曲合集解说.mp4', 7322, true)] },
+    { name: '100 部经典电影解说', kol: kol('深夜影院'), days: 9, updated: true, videos: [video('《肖申克的救赎》解说.mp4', 3725, true), video('《活着》解说.mp4', 2280, true), video('《海上钢琴师》解说.mp4', 1985, false), video('《教父》三部曲合集解说.mp4', 7322, true)] },
     { name: '深海纪录片解说', kol: kol('晨曦的放映室'), days: 14, videos: range(4, i => video(`第${'一二三四'[i - 1]}集 ${['光照不到的地方', '发光的鱼', '鲸落', '热泉'][i - 1]}.mp4`, 1700 + i * 40, true)) },
     {
       name: '一个名字特别特别长的文件夹，用来看一行放不下时末尾的省略效果', kol: kol('测试作者'), days: 20,
@@ -56,10 +47,16 @@
     { name: '新番预告（作者还没上传视频）', kol: kol('番剧君'), days: 25, videos: [] },
     { name: '（演示）作者已删除的文件夹', kol: kol('已注销作者'), days: 30, videos: range(6, i => video(`第${i}集.mp4`, 1200, false)), gone: true },
   ]
+  const { kols, posts } = window.__DEMO_POSTS__
   const db = {
-    saves: folders.map((f, i) => ({
-      folder_id: String(500 + i), name: f.name, kol: f.kol, saved_at: iso(now - f.days * 864e5), videos: f.videos, gone: f.gone,
-    })),
+    saves: folders.map((f, i) => {
+      const { covers = ['cow12'] } = kols.find(k => k.name === f.kol.name) || {}
+      return {
+        folder_id: String(500 + i), name: f.name, kol: f.kol, saved_at: iso(now - f.days * 864e5), gone: f.gone,
+        pinned_at: f.pinned ? iso(now - 864e5) : null, has_update: !!f.updated,
+        videos: illustrate(f.videos, covers.map(key => media.photos[key].url)),
+      }
+    }),
     playedFlaky: false,
   }
   const cases = db.saves[1]
@@ -70,21 +67,20 @@
 
   // The folders behind the posts of 发现: the ones in the drive already, and the rest made up here.
   const drive = db.saves.slice()
-  const shared = new Map(window.__DEMO_POSTS__.posts.map(({ raw, json }) => {
+  const shared = new Map(posts.map(({ raw, json }) => {
     const kept = raw.saved !== undefined && drive[raw.saved]
     if (kept) kept.kol = json.kol
-    const unit = { fit: '天', film: '段', excel: '课' }[raw.kol] || '集'
     const { n, sec, covered } = raw.folder
     return [json.folder.id, kept || {
-      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky,
-      videos: range(n, i => video(`第${i}${unit}.mp4`, sec + ((i * 97) % 400), covered)),
+      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned_at: null, has_update: false,
+      videos: illustrate(range(n, i => video(`第${i}${raw.unit}.mp4`, sec + ((i * 97) % 400), covered)), raw.covers),
     }]
   }))
 
   const me = () => ({ id: '10086', is_member: flags.member, member_expires_at: flags.member ? iso(now + 23 * 864e5) : null, member_days_left: flags.member ? 23 : 0, discover_token: 'mock' })
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const err = (status, code) => json(status, { error: { code, message: code } })
-  const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length })
+  const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length, pinned_at: f.pinned_at, has_update: f.has_update })
 
   // Plays the same 12 min clip for every video. hls.js gets a playlist of blob segments; the iPhone player
   // (no MediaSource) gets an mp4 instead.
@@ -138,12 +134,19 @@
       db.saves = db.saves.filter(f => f.folder_id !== x[1])
       return json(204)
     }
+    if ((x = path.match(/^\/saves\/(\d+)\/pin$/))) {
+      const f = db.saves.find(f => f.folder_id === x[1])
+      if (!f) return err(404, 'NOT_FOUND')
+      f.pinned_at = m === 'PUT' ? new Date().toISOString() : null
+      return json(204)
+    }
     if ((x = path.match(/^\/saves\/(\d+)\/videos$/))) {
       const f = db.saves.find(f => f.folder_id === x[1])
       if (!f || f.gone) {
         db.saves = db.saves.filter(g => g !== f) // the author's delete reaches the list on its next load
         return err(404, 'NOT_FOUND')
       }
+      f.has_update = false // the server notes when the user looked; anything playable since then is new
       return json(200, { items: f.videos, next_cursor: null })
     }
     if ((x = path.match(/^\/videos\/(\d+)\/play$/))) {
@@ -183,7 +186,7 @@
   window.__DEMO_DRAG__ = win => {
     let row = null, x = 0, from = 0, moved = false
     win.addEventListener('pointerdown', e => {
-      row = e.pointerType === 'mouse' ? e.target.closest('.strip, .shelf') : null
+      row = e.pointerType === 'mouse' ? e.target.closest('.strip, .shelf, .following') : null
       if (row) [x, from, moved] = [e.clientX, row.scrollLeft, false]
     })
     win.addEventListener('pointermove', e => {
@@ -225,7 +228,20 @@
     if (!open) return
     const body = document.createElement('div')
     body.className = 'demo-body'
-    body.innerHTML = '<p class="demo-note">只在演示版里有。图片和视频都是占位素材，网盘里所有视频播的是同一段 12 分钟的片段。数据在内存里，刷新页面会恢复。</p>'
+    body.innerHTML = '<p class="demo-note">只在演示版里有。头像、照片和短片都是可以免费使用的真实素材，和内容无关。网盘里所有视频播的是同一段 12 分钟的片段。数据在内存里，刷新页面会恢复。</p>'
+    const update = document.createElement('button')
+    update.textContent = '作者更新了一个你保存的文件夹'
+    update.onclick = () => {
+      const f = db.saves.find(f => f.videos.length && !f.has_update && !f.gone)
+      if (!f) return
+      f.videos = [...f.videos, { ...f.videos.at(-1), id: String(++id), title: '（新）刚更新的一集.mp4' }]
+      f.has_update = true
+      note.textContent = `「${f.name}」多了一个视频。切到别的 tab 再切回「网盘」就能看到红点`
+    }
+    const note = document.createElement('p')
+    note.className = 'demo-hint'
+    note.textContent = '网盘里会有一个文件夹出现红点和“有更新”，点进去后消失'
+    body.append(update, note)
     for (const [k, label, hint] of toggles) {
       const b = document.createElement('button')
       b.textContent = `${label}：${flags[k] ? '开' : '关'}`
@@ -251,6 +267,11 @@
       location.replace(location.pathname)
     }
     body.append(reset)
+    const from = document.createElement('details')
+    from.className = 'demo-hint'
+    from.innerHTML = '<summary>照片和短片的出处</summary>'
+    from.append(media.credits)
+    body.append(from)
     panel.append(body)
   }
   const style = document.createElement('style')

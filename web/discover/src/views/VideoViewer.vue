@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import type { Post } from '../api'
+import { getFolder } from '../shell'
 import { clock } from '../ui'
 import { close } from '../viewer'
 
@@ -54,6 +55,14 @@ function drag(e: PointerEvent) {
 }
 
 onMounted(start)
+
+// It would talk on under the sheet.
+async function get() {
+  const playing = !video.value!.paused
+  video.value!.pause()
+  await getFolder(props.post.folder.id)
+  if (playing && video.value) start()
+}
 </script>
 
 <template>
@@ -68,7 +77,10 @@ onMounted(start)
     <template v-else>
       <i v-if="waiting && !paused" class="spin centre" />
       <span v-else-if="paused" class="disc" aria-hidden="true"><i class="tri" /></span>
-      <div class="controls" @click.stop>
+    </template>
+    <div class="controls" @click.stop>
+      <button class="get-over" @click="get">获得资源</button>
+      <template v-if="!failed">
         <!-- Its own click handler is for Chrome on Android, which gives a touch here to the nearest thing that has one. -->
         <div class="bar" @click.stop @pointerdown="drag" @pointermove="drag" @pointerup="drag" @pointercancel="drag">
           <div class="track"><div class="done" :style="{ width: `${total ? (at / total) * 100 : 0}%` }" /></div>
@@ -77,8 +89,8 @@ onMounted(start)
         <button class="plain" :aria-label="muted ? '打开声音' : '关闭声音'" @click="muted = !muted">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path v-if="muted" d="m16 9.5 5 5m0-5-5 5" /><path v-else d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" /></svg>
         </button>
-      </div>
-    </template>
+      </template>
+    </div>
   </section>
 </template>
 
@@ -99,6 +111,8 @@ onMounted(start)
   padding: 24px 12px calc(var(--bottom) + 8px); background: linear-gradient(transparent, rgba(0, 0, 0, .55));
 }
 /* 44px high for a finger. */
+/* Its lower edge is the room the bar leaves above itself. */
+.controls .get-over { grid-column: 1 / -1; justify-self: center; }
 .bar { grid-column: 1 / -1; padding: 21px 12px 20px; cursor: pointer; touch-action: none; }
 .track { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, .35); }
 .done { position: relative; height: 100%; border-radius: 2px; background: #fff; }

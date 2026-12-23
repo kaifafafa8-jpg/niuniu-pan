@@ -8,15 +8,14 @@ export function notify(text: string) {
   timer = window.setTimeout(() => (notice.value = ''), 3000)
 }
 
-export function ago(iso: string): string {
-  const then = new Date(iso)
-  const min = Math.floor((Date.now() - then.getTime()) / 60000)
-  if (min < 1) return '刚刚'
-  if (min < 60) return `${min}分钟`
-  if (min < 24 * 60) return `${Math.floor(min / 60)}小时`
-  if (min < 7 * 24 * 60) return `${Math.floor(min / 60 / 24)}天`
-  const day = `${then.getMonth() + 1}月${then.getDate()}日`
-  return then.getFullYear() === new Date().getFullYear() ? day : `${then.getFullYear()}年${day}`
+// 今天 14:30, 昨天 14:30, 2025/09/10 14:30, by the clock of this phone.
+export function when(iso: string): string {
+  const t = new Date(iso)
+  const now = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  const back = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - days).toDateString() === t.toDateString()
+  const day = back(0) ? '今天' : back(1) ? '昨天' : `${t.getFullYear()}/${two(t.getMonth() + 1)}/${two(t.getDate())}`
+  return `${day} ${two(t.getHours())}:${two(t.getMinutes())}`
 }
 
 // 9999, 1.2万, 23万: cut, never rounded up.

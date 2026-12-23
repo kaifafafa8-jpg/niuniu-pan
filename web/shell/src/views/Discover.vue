@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { discoverToken } from '../api'
 import { tab } from '../ui'
@@ -38,6 +38,12 @@ function receive(e: MessageEvent) {
   } else if (type === 'cover') covered.value = on === true
   else if (type === 'save' && /^\d+$/.test(folder_id) && tab.value === 'discover' && route.path === '/') router.push(`/save/${folder_id}`)
 }
+
+// The save sheet has closed. Still here: a film that stopped for it goes on. After 立即查看 the page goes back to
+// its first view, or what is open there would take the next presses of the back key in 网盘.
+watch(() => route.name, (_, before) => {
+  if (before === 'save') frame.value?.contentWindow?.postMessage({ type: tab.value === 'discover' ? 'resume' : 'home' }, origin)
+})
 
 onMounted(() => {
   addEventListener('message', receive)

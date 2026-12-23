@@ -4,7 +4,7 @@ import { ref } from 'vue'
 // A button that opens a small list next to itself. Used for sorting (current is ticked) and for the ⋯
 // of a folder. The system's own picker looks different on every phone and dims the page.
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ items: Record<string, string>; label: string; current?: string; danger?: boolean }>()
+const props = defineProps<{ items: Record<string, string>; label: string; current?: string; danger?: string }>()
 const emit = defineEmits<{ pick: [key: string] }>()
 
 // Placed under the button, or above it when the screen has no room left below.
@@ -30,7 +30,7 @@ function pick(key: string) {
       <div class="menu-away" @click="style = null" />
       <ul class="menu" :style="style">
         <li v-for="(text, key) in items" :key="key">
-          <button class="plain" :class="{ danger, on: key === current }" @click="pick(String(key))">
+          <button class="plain" :class="{ danger: key === danger, on: key === current }" @click="pick(String(key))">
             {{ text }}
             <svg v-if="key === current" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>
           </button>

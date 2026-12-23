@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { call, errorText, loader } from '../api'
 import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
-import { folderIcon, justSaved, sorted, stored, tab } from '../ui'
+import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
 
-type SavedFolder = { folder_id: string; name: string; video_count: number }
+// has_update: a video became playable since this user last opened the folder.
+type SavedFolder = { folder_id: string; name: string; video_count: number; pinned_at: string | null; has_update: boolean }
 
 const router = useRouter()
 const route = useRoute()
@@ -31,11 +32,35 @@ watch(() => tab.value === 'drive' && route.path === '/', async on => {
   }
   // Marked only once it is in its place: the old list may not have it, or have it further down.
   await load()
-  if (id) marked.value = id
+  if (!id) return
+  marked.value = id
+  await nextTick()
+  // Not always the first one: the pinned folders are above it.
+  pane.value!.querySelector('.marked')?.scrollIntoView({ block: 'center' })
 }, { immediate: true })
-const shown = computed(() => sorted(folders.value ?? [], sort.value, f => f.name))
 
-const open = (f: SavedFolder) => router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name } })
+// Pinned folders are on top whatever the sort, the last one pinned first.
+const shown = computed(() => {
+  const all = sorted(folders.value ?? [], sort.value, f => f.name)
+  const pinned = all.filter(f => f.pinned_at).sort((a, b) => Date.parse(b.pinned_at!) - Date.parse(a.pinned_at!))
+  return [...pinned, ...all.filter(f => !f.pinned_at)]
+})
+
+function open(f: SavedFolder) {
+  f.has_update = false
+  router.push({ path: `/folders/${f.folder_id}`, state: { name: f.name } })
+}
+
+// The row jumps to another place, often out of sight, so a line says what happened.
+async function pin(f: SavedFolder) {
+  try {
+    await call(f.pinned_at ? 'DELETE' : 'PUT', `/saves/${f.folder_id}/pin`)
+    notify(f.pinned_at ? '已取消置顶' : '已置顶')
+  } catch (e) {
+    notify(errorText(e, '操作失败，请重试'))
+  }
+  load()
+}
 
 // Deleting is one folder at a time, after a confirm: once the author hides the post it cannot be saved
 // again (AC 9). Only this user's save goes; the KOL's folder and other users are untouched (AC 8).
@@ -80,13 +105,15 @@ async function remove() {
         <SortMenu v-model="sort" :items="sorts" />
       </div>
       <ul class="rows">
-        <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked }" @click="open(f)">
+        <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked, pinned: f.pinned_at }" @click="open(f)">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
           <div class="text">
             <p class="name">{{ f.name }}</p>
-            <p class="muted">{{ f.video_count }} 个视频</p>
+            <p class="muted">
+              <span v-if="f.pinned_at" class="pin">置顶</span>{{ f.video_count }} 个视频<span v-if="f.has_update" class="fresh">有更新</span>
+            </p>
           </div>
-          <Menu class="more" label="更多" :items="{ remove: '删除' }" danger @pick="askDelete(f)">
+          <Menu class="more" label="更多" :items="{ pin: f.pinned_at ? '取消置顶' : '置顶', remove: '删除' }" danger="remove" @pick="$event === 'pin' ? pin(f) : askDelete(f)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
           </Menu>
         </li>
@@ -115,7 +142,13 @@ async function remove() {
 .rows { list-style: none; margin: 0; padding: 0 0 24px; border-top: 1px solid var(--line); }
 .rows li { display: flex; align-items: center; gap: 14px; padding: 0 8px 0 20px; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rows li:active { background: var(--hover); }
-/* 立即查看 lands here. It fades by itself: the row is the first one, and stays that. */
+/* Their own block above the others: its colour, and a gap under the last one. */
+.rows .pinned { background: #f3f0e6; }
+.rows .pinned + li:not(.pinned) { margin-top: 10px; border-top: 1px solid var(--line); }
+.pin { margin-right: 8px; color: var(--clay); }
+.fresh { margin-left: 8px; color: var(--danger); }
+.fresh::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
+/* 立即查看 lands here, and it fades by itself. */
 .rows li.marked { animation: marked 4s ease-out; }
 @keyframes marked { 0%, 60% { background: #f6e3d8; box-shadow: inset 3px 0 var(--clay); } }
 .rows .text { flex: 1; min-width: 0; padding: 10px 0; }

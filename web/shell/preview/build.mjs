@@ -1,12 +1,13 @@
 // Builds the acceptance preview: the real shell and the real 发现 page (web/discover), in-memory stand-ins
-// for their APIs and demo clips, inlined into one HTML file that opens straight from disk. Needs `npm ci` in
-// both, ffmpeg with libx264 and the WenQuanYi font.
+// for their APIs, photos and clips, inlined into one HTML file that opens straight from disk. Needs `npm ci` in
+// both, ffmpeg with libx264 and libwebp, the WenQuanYi font, and the network at the first run (media.mjs).
 // Usage: node preview/build.mjs <output.html>
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'vite'
+import { media as pictures, photos } from './media.mjs'
 
 const out = process.argv[2]
 if (!out) throw new Error('usage: node preview/build.mjs <output.html>')
@@ -29,16 +30,10 @@ ff([...enc, '-movflags', '+faststart', 'full.mp4'])
 ff(['-i', 'full.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '10', '-hls_playlist_type', 'vod', '-hls_segment_filename', 'seg%d.ts', 'index.m3u8'])
 const b64 = f => readFileSync(join(tmp, f)).toString('base64')
 const segs = readdirSync(tmp).filter(f => /^seg\d+\.ts$/.test(f)).sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)))
-const media = { segments: segs.map(b64), full: b64('full.mp4') }
-
-// The two videos of the posts: drifting colours, a clock to see where they go on, a tick to hear the sound.
-for (const [name, size, c0, c1] of [['wide', '640x360', '0x21485a', '0xe8a87c'], ['tall', '360x640', '0x432a4a', '0x8fb9c4']]) {
-  ff(['-f', 'lavfi', '-i', `gradients=s=${size}:c0=${c0}:c1=${c1}:n=2:speed=0.03:seed=7:r=24:d=16`,
-    '-f', 'lavfi', '-i', "aevalsrc='0.15*sin(2*PI*660*t)*lt(mod(t,1),0.06)':s=16000:d=16",
-    '-vf', [text('帖子视频', 24, 'h/2-52'), text('%{eif\\:trunc(t)+1\\:d\\:2} / 16', 40, 'h/2-14')].join(','),
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '30', '-c:a', 'aac', '-b:a', '24k', '-movflags', '+faststart', `${name}.mp4`])
-  ff(['-i', `${name}.mp4`, '-frames:v', '1', '-q:v', '5', `${name}.jpg`])
-  media[name] = { video: b64(`${name}.mp4`), poster: `data:image/jpeg;base64,${b64(`${name}.jpg`)}` }
+const authors = [...new Set(Object.values(photos).map(p => p[2]))].join('、')
+const media = {
+  segments: segs.map(b64), full: b64('full.mp4'), ...(await pictures()),
+  credits: `照片来自 Open Images 数据集（Flickr，CC BY 2.0），有裁切和缩小，作者：${authors}。短片取自 Tears of Steel 和 Sintel（(CC) Blender Foundation，CC BY 3.0）。`,
 }
 
 // Builds one app and returns its page as one HTML text, with these scripts ahead of the app.
