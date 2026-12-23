@@ -15,10 +15,10 @@ onBeforeUnmount(() => unwatchVideo(el.value!))
 
 <template>
   <button class="plain clip" aria-label="播放视频" @click="emit('open', el!.currentTime)">
-    <!-- Nothing of the video loads before its turn comes; until then there is its cover. -->
+    <!-- autoplay.ts gives it its src when its turn comes, and takes it away; without, there is its cover. -->
     <video
-      ref="el" muted loop playsinline preload="none" :src="post.video_url!" :poster="post.video_poster_url ?? undefined"
-      @playing="playing = true" @pause="playing = false"
+      ref="el" muted loop playsinline preload="none" :data-src="post.video_url" :poster="post.video_poster_url ?? undefined"
+      @playing="playing = true" @pause="playing = false" @emptied="playing = false"
     />
     <span v-if="!playing" class="disc" aria-hidden="true"><i class="tri" /></span>
   </button>

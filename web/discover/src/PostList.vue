@@ -15,9 +15,12 @@ const failed = ref(false)
 const refreshing = ref(false)
 let seq = 0
 
-// The first page replaces the list, any other goes under it. Only the newest answer counts.
+// The first page replaces the list, any other goes under it. Only the newest answer counts, so no next page
+// is asked for during a refresh: the refresh would be the one thrown away.
+let busy = false
 async function load(cursor = '') {
   const n = ++seq
+  busy = true
   failed.value = false
   if (!cursor) {
     loadFollowed()
@@ -38,11 +41,8 @@ async function load(cursor = '') {
   }
   busy = false
 }
-let busy = false
 function more() {
-  if (busy || !next.value) return
-  busy = true
-  load(next.value)
+  if (!busy && next.value) load(next.value)
 }
 
 // The installed web page and the Android app have no reload button, so the list has to offer one: pull

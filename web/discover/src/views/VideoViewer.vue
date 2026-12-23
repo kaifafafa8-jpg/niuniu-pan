@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Post } from '../api'
+import { release } from '../autoplay'
 import { getFolder } from '../shell'
 import { clock } from '../ui'
 import { close } from '../viewer'
@@ -55,6 +56,7 @@ function drag(e: PointerEvent) {
 }
 
 onMounted(start)
+onBeforeUnmount(() => release(video.value!))
 
 // It would talk on under the sheet.
 async function get() {

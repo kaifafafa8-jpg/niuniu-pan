@@ -61,19 +61,20 @@ function mark(kol: Kol, on: boolean, at = 0) {
 }
 
 // The button answers at once and goes back if the server refuses. One request at a time for a KOL: two
-// could arrive in the wrong order.
-const waiting = new Map<string, Promise<unknown>>()
+// could arrive in the wrong order. A tap meanwhile is sent after it.
+const waiting = new Map<string, Promise<void>>()
 export const followsSent = () => Promise.all(waiting.values())
 export function follow(kol: Kol, on: boolean) {
   const { id } = kol
-  if (waiting.has(id)) return
   const at = followed.value!.findIndex(k => k.id === id)
   mark(kol, on)
   followChanges.value++
-  waiting.set(id, request(on ? 'PUT' : 'DELETE', `/kols/${id}/follow`)
-    .catch(() => {
-      mark(kol, !on, at)
-      notify(on ? '关注失败，请重试' : '取消关注失败，请重试')
-    })
-    .finally(() => waiting.delete(id)))
+  if (!waiting.has(id)) waiting.set(id, sendFollow(kol, on, at).finally(() => waiting.delete(id)))
+}
+async function sendFollow(kol: Kol, on: boolean, at: number): Promise<void> {
+  const sent = await request(on ? 'PUT' : 'DELETE', `/kols/${kol.id}/follow`).then(() => true, () => false)
+  if (follows(kol.id) !== on) return sent ? sendFollow(kol, !on, 0) : undefined
+  if (sent) return
+  mark(kol, !on, at)
+  notify(on ? '关注失败，请重试' : '取消关注失败，请重试')
 }

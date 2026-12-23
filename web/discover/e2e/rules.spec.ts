@@ -51,24 +51,38 @@ test('Rule_关注失败_按钮和名单都改回去并提示', async ({ page, ap
   await expect(row).toHaveText([/老周纪录片/, /猫片研究所/])
 })
 
-test('Rule_连点关注_等上一个请求回来才发下一个', async ({ page, app, api }) => {
+test('Rule_连点关注_等上一个请求回来才发下一个_最后一次点的算数', async ({ page, app, api }) => {
   const a = kol('山野厨房')
   api.posts = [words(a, '饺子')]
-  const [answered, answer] = gate()
+  const sent = () => api.calls.filter(c => c.endsWith('/follow'))
+  const put = `PUT /kols/${a.id}/follow`, del = `DELETE /kols/${a.id}/follow`
   await open(page)
   const button = posts(app).locator('.follow')
   await expect(button).toHaveText('关注')
+  let [answered, answer] = gate()
   api.hold = call => (call.endsWith('/follow') ? answered : undefined)
   await button.click()
   await expect(button).toHaveText('已关注')
   await button.click()
-  await expect(button).toHaveText('已关注')
+  await expect(button).toHaveText('关注')
+  await page.waitForTimeout(200)
+  expect(sent()).toEqual([put])
   answer()
-  await expect(async () => {
-    await button.click()
-    await expect(button).toHaveText('关注', { timeout: 100 })
-  }).toPass()
-  await expect.poll(() => api.calls.filter(c => c.includes('/follow') && !c.startsWith('GET'))).toEqual([`PUT /kols/${a.id}/follow`, `DELETE /kols/${a.id}/follow`])
+  await expect.poll(sent).toEqual([put, del])
+  await page.waitForTimeout(200)
+  expect(sent()).toHaveLength(2)
+  await expect(button).toHaveText('关注')
+
+  // The first one fails after it was taken back: all is as the user wants it, and there is nothing to say.
+  ;[answered, answer] = gate()
+  api.fail = call => (call.endsWith('/follow') ? 500 : undefined)
+  await button.click()
+  await button.click()
+  answer()
+  await page.waitForTimeout(200)
+  expect(sent()).toEqual([put, del, put])
+  await expect(button).toHaveText('关注')
+  await expect(app.locator('.notice')).toHaveCount(0)
 })
 
 test('Rule_名单没拿到时不显示关注按钮', async ({ page, app, api }) => {
@@ -124,6 +138,56 @@ test('Rule_加载失败可以重试_刷新失败保留旧列表', async ({ page,
   api.fail = () => undefined
   await app.getByRole('tab', { name: '推荐' }).click()
   await expect(texts(app)).toHaveText(['包子', '饺子'])
+})
+
+test('Rule_刷新时滑到底_刷新的结果不会丢', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = Array.from({ length: 40 }, (_, i) => words(a, `第 ${i} 条`))
+  await open(page)
+  await expect(posts(app)).toHaveCount(20)
+  api.posts = [words(a, '新的'), ...api.posts]
+  const [answered, answer] = gate()
+  api.hold = call => (call === 'GET /feed' ? answered : undefined)
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await app.locator('.posts').evaluate(e => e.scrollTo(0, e.scrollHeight))
+  await page.waitForTimeout(300)
+  answer()
+  await expect(texts(app).first()).toHaveText('新的')
+})
+
+test('Rule_滑出屏幕的视频和关掉的全屏视频_不再下载', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [clip(a, '视频'), ...Array.from({ length: 12 }, (_, i) => words(a, `第 ${i} 条`))]
+  await open(page)
+  const v = posts(app).first().locator('video')
+  const state = () => v.evaluate((v: HTMLVideoElement) => ({ src: v.getAttribute('src'), paused: v.paused, empty: v.networkState === v.NETWORK_EMPTY }))
+  await expect.poll(async () => (await state()).paused).toBe(false)
+  await app.locator('.posts').evaluate(e => e.scrollTo(0, 2000))
+  await expect.poll(state).toEqual({ src: null, paused: true, empty: true })
+  await app.locator('.posts').evaluate(e => e.scrollTo(0, 0))
+  await expect.poll(async () => (await state()).paused).toBe(false)
+  await expect(posts(app).locator('.disc')).toHaveCount(0)
+
+  // Under the full screen the one in the list rests too, with its play mark.
+  await posts(app).getByRole('button', { name: '播放视频' }).click()
+  await expect.poll(state).toEqual({ src: null, paused: true, empty: true })
+  await expect(posts(app).locator('.disc')).toHaveCount(1)
+  const full = await app.locator('.viewer video').elementHandle()
+  await back(page)
+  await expect(app.locator('.viewer')).toHaveCount(0)
+  expect(await full!.evaluate((v: HTMLVideoElement) => [v.networkState, v.paused])).toEqual([0, true])
+})
+
+test('Rule_两个视频都完整露出时播上面那个_刷新后也是', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  const film = (text: string) => ({ ...clip(a, text), media_sizes: [{ width: 640, height: 300 }] })
+  api.posts = [film('一'), film('二')]
+  const paused = () => posts(app).locator('video').evaluateAll(all => all.map(v => (v as HTMLVideoElement).paused))
+  await open(page)
+  await expect.poll(paused).toEqual([false, true])
+  api.posts = [film('新的'), ...api.posts]
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await expect.poll(paused).toEqual([false, true, true])
 })
 
 test('Rule_顶部下拉刷新_横着滑图片不算', async ({ page, app, api }) => {
