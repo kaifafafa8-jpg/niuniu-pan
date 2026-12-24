@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect, folder, gate, heard, newVideo, openDiscover, openDrive, openPlayer, openSheet, say, sortBy, tab, test, video } from './shell'
 
-const go = (page: Page) => page.locator('.go')
+const go = (page: Page) => page.locator('.sheet .go')
 const names = (page: Page) => page.locator('.rows .name')
 const onTab = (page: Page) => page.locator('.tabbar .on')
 const ground = (row: Locator) => row.evaluate(e => getComputedStyle(e).backgroundColor)

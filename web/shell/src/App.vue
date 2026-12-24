@@ -1,31 +1,63 @@
 <script setup lang="ts">
-import { boot, relogin, state, type State } from './api'
-import { notice } from './ui'
+import { computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ask, boot, me, order, relogin, result, state, type State } from './api'
+import { notice, openSheet } from './ui'
+import Account from './views/Account.vue'
+import Purchase from './views/Purchase.vue'
+import Switch from './views/Switch.vue'
 
-// Each state other than "ready" and "boot" is one sentence and at most one way out. The two without
-// one wait for 「我的」 (switch user); until then the admin identifies the tester in person.
-const screens: Partial<Record<State, { text: string; action?: [string, () => void] }>> = {
+const router = useRouter()
+const route = useRoute()
+
+// Each state other than "ready" and "boot" is one sentence and one way out. After an admin's reset, 切换账号
+// is where the new recovery code goes in. It lies on the first page, not on a folder of the account that is left.
+const toSwitch = () => router.replace({ path: '/', query: { sheet: 'switch' } })
+const screens: Partial<Record<State, { text: string; action: [string, () => void] }>> = {
   network: { text: '网络异常', action: ['重试', boot] },
   busy: { text: '操作太频繁，请稍后再试', action: ['重试', boot] },
   kicked: { text: '账号已在其他设备登录', action: ['重新登录', relogin] },
-  reset: { text: '登录已失效，请联系管理员' },
-  banned: { text: '账号不可用，请联系管理员' },
+  reset: { text: '登录已失效，请联系管理员', action: ['切换账号', toSwitch] },
+  banned: { text: '账号不可用，请联系管理员', action: ['切换账号', toSwitch] },
 }
+
+// The sheets lie over whatever is open, and stay up while a switch of account builds the pages below anew.
+const sheet = computed(() =>
+  state.value === 'ready' ? { buy: Purchase, account: Account, switch: Switch }[String(route.query.sheet)]
+  : state.value !== 'boot' && route.query.sheet === 'switch' ? Switch : undefined)
+
+// The app was stopped, or thrown out, in the middle of a payment: go on waiting for it.
+watch(state, async s => {
+  await router.isReady()
+  if (s === 'ready' && order.value && !order.value.left && route.query.sheet !== 'buy') openSheet(router, { sheet: 'buy' })
+  look()
+})
+
+// An order is asked about until there is an answer, whether or not its sheet is still open, and the sheet
+// comes up again for the answer. Not over another sheet or a film, though (.covered: one in 发现): then at a
+// later look.
+async function look() {
+  if (state.value !== 'ready' || document.visibilityState !== 'visible') return
+  if (!result.value) await ask().catch(() => {})
+  if (result.value && !document.querySelector('[aria-modal], video, .covered')) openSheet(router, { sheet: 'buy' })
+}
+setInterval(look, 3000)
+document.addEventListener('visibilitychange', look) // back from paying
 
 boot()
 </script>
 
 <template>
-  <RouterView v-if="state === 'ready'" />
+  <!-- Another account: everything anew. -->
+  <RouterView v-if="state === 'ready'" :key="me!.id" />
   <div v-else class="screen">
     <p v-if="state === 'boot'" class="brand">牛牛网盘</p>
     <template v-else>
       <p>{{ screens[state]!.text }}</p>
-      <button v-if="screens[state]!.action" class="primary" @click="screens[state]!.action![1]">
-        {{ screens[state]!.action![0] }}
-      </button>
+      <button class="primary" @click="screens[state]!.action[1]">{{ screens[state]!.action[0] }}</button>
     </template>
   </div>
+  <Transition name="sheet"><component :is="sheet" v-if="sheet" /></Transition>
   <p v-if="notice && state === 'ready'" class="notice" role="status">{{ notice }}</p>
 </template>
 
@@ -102,7 +134,7 @@ button:disabled { opacity: .4; }
 
 .notice {
   position: fixed; left: 50%; bottom: calc(var(--tabbar) + var(--bottom) + 16px); transform: translateX(-50%);
-  z-index: 100; max-width: calc(100% - 48px); padding: 8px 16px; border-radius: 8px;
+  z-index: 100; width: max-content; max-width: calc(100% - 48px); padding: 8px 16px; border-radius: 8px;
   background: var(--ink); color: var(--paper); font-size: 14px; text-align: center;
 }
 </style>

@@ -16,7 +16,7 @@ export const newVideo = (title: string) => video(title, { ready_at: NEW })
 export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: SEEN })
 
 const key = Buffer.from('an AES-128 key !')
-const me = { discover_token: '1.signature' }
+const discover_token = '1.signature'
 const cdnHeaders = { 'Access-Control-Allow-Origin': '*' }
 
 // The drive API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
@@ -48,8 +48,12 @@ export class Api {
     </script>` }))
   }
 
+  private get me() {
+    return { id: '1', name: '云朵牛牛', is_member: this.member, member_days_left: this.member ? 30 : 0, discover_token }
+  }
+
   private login() {
-    return { session_token: (this.session = `session-${++lastId}`), me }
+    return { session_token: (this.session = `session-${++lastId}`), me: this.me }
   }
 
   private api(r: Route) {
@@ -87,7 +91,7 @@ export class Api {
     }
     const [, resource, id, sub] = path.split('/')
     const f = this.folders.find(f => f.id === id)
-    if (call === 'GET /me') return ok(me)
+    if (call === 'GET /me') return ok(this.me)
     if (call === 'GET /saves')
       return page(this.folders.map(f => ({
         folder_id: f.id, name: f.name, video_count: f.videos.length, pinned: f.pinned,
@@ -165,7 +169,7 @@ export const say = (page: Page, message: object) => discover(page).evaluate(m =>
 export const heard = (page: Page) => discover(page).evaluate(() => (window as any).heard as { type: string }[])
 export async function openDiscover(page: Page) {
   await page.goto('/')
-  await expect.poll(() => discover(page) && heard(page)).toEqual([{ type: 'auth', ...me }])
+  await expect.poll(() => discover(page) && heard(page)).toEqual([{ type: 'auth', discover_token }])
 }
 export async function openSheet(page: Page, f: Folder) {
   await openDiscover(page)

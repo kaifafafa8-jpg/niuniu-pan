@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { folderIcon, tab, type Tab } from '../ui'
 import Discover from './Discover.vue'
 import Drive from './Drive.vue'
+import Me from './Me.vue'
 
 // 发现 is showing a page that covers the tab bar, like a folder does here.
 const covered = ref(false)
@@ -16,12 +17,9 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
 
 <template>
   <!-- The three tabs stay mounted; a hidden one keeps its state and scroll position. -->
-  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover' }" />
+  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover', covered }" />
   <Drive class="layer pane" :class="{ off: tab !== 'drive' }" />
-  <section class="layer pane" :class="{ off: tab !== 'me' }">
-    <header class="head"><h1>我的</h1></header>
-    <p class="wip">建设中</p>
-  </section>
+  <Me class="layer pane" :class="{ off: tab !== 'me' }" />
 
   <nav v-show="tab !== 'discover' || !covered" class="tabbar">
     <button v-for="t in tabs" :key="t.id" class="plain" :class="{ on: tab === t.id }" @click="tab = t.id">
@@ -42,7 +40,6 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
 /* Off the screen, not only invisible: a video in the iframe cannot tell that it is invisible. */
 .away { visibility: hidden; transform: translateX(-200vw); }
 .head { padding: calc(var(--top) + 20px) 20px 12px; }
-.wip { padding: 30vh 20px 0; text-align: center; color: var(--muted); }
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 480px; z-index: 5;

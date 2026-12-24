@@ -56,3 +56,12 @@ export function back(router: Router, parent: string) {
   if (history.state?.back === parent) router.back()
   else router.replace(parent)
 }
+
+// The sheets that may lie over any page: buy, account, switch. The address says which one is open (?sheet=…),
+// so each is one history entry of the page below it, and the phone's back key closes it. name and seen
+// belong to that page (Folder.vue) and must be on this entry too, for a reload.
+export function openSheet(router: Router, query: { sheet: string; vid?: string }) {
+  const { name, seen } = history.state ?? {}
+  router.push({ path: router.currentRoute.value.path, query, state: { name, seen } })
+}
+export const closeSheet = (router: Router) => back(router, router.currentRoute.value.path)

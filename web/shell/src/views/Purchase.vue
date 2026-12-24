@@ -1,0 +1,194 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ask, call, errorText, me, order, refreshMe, result, state, type Order } from '../api'
+import Credential from '../Credential.vue'
+import Sheet from '../Sheet.vue'
+import { closeSheet, notify } from '../ui'
+
+// Buying a membership, in one sheet over the page the user is on. Whether it was paid is only ever the
+// server's word (ask), never a guess from here.
+const router = useRouter()
+const route = useRoute()
+const close = () => closeSheet(router)
+
+// The server has its own prices and charges those; these are for show.
+const plans = [{ months: 6, price: 300 }, { months: 3, price: 200 }, { months: 1, price: 100 }]
+const perMonth = (p: { months: number; price: number }) => `${p.price % p.months ? '约' : ''}¥${Math.round(p.price / p.months)}/月`
+const methods = { wechat: '微信支付', alipay: '支付宝' }
+
+// The app was stopped, or logged out, in the middle of this payment. One whose sheet the user has closed is
+// followed in the background only; here the user starts anew.
+const resumed = order.value?.left ? null : order.value
+const step = ref<'plan' | 'pay' | 'wait'>(resumed ? 'wait' : 'plan')
+const view = computed(() => (result.value ? (result.value.paid ? 'paid' : 'mismatch') : step.value))
+const plan = shallowRef(plans.find(p => p.months === resumed?.months) ?? plans[0])
+const method = ref<keyof typeof methods>('wechat')
+// The video that led here, with what its folder page needs: that page may be gone by the time it is paid.
+const { name = '', seen = '' } = (history.state ?? {}) as { name?: string; seen?: string }
+const to: Order['to'] = resumed ? resumed.to
+  : route.query.vid ? { path: `/folders/${route.params.fid}/videos/${route.query.vid}`, name, seen } : undefined
+
+// The page behind may show a membership from before a payment that came in late: buying again then has to
+// say 续费 and how many days there are.
+refreshMe().catch(() => {})
+
+let shown = 0 // when the present view came up
+watch(view, () => (shown = Date.now()))
+
+let gone = false
+const busy = ref(false)
+const error = ref('')
+async function pay() {
+  // The second half of a double tap on 继续: this button has come up under the finger, still unread.
+  if (Date.now() - shown < 400) return
+  busy.value = true
+  error.value = ''
+  try {
+    // The money for an earlier order may have come in just now. Then a second payment must not start.
+    await ask()
+    if (gone || view.value !== 'pay') return
+    const { id, pay_url } = await call<{ id: string; pay_url: string }>('POST', '/orders', { months: plan.value.months, method: method.value })
+    if (gone || view.value !== 'pay') return
+    order.value = { ids: [...(order.value?.ids ?? []), id], months: plan.value.months, to }
+    step.value = 'wait'
+    answer.value = ''
+    location.href = pay_url
+  } catch (e) {
+    error.value = errorText(e, '下单失败，请重试或换一种支付方式')
+  } finally {
+    busy.value = false
+  }
+}
+
+// App.vue asks by itself every 3 seconds. This is the same by a tap, but it also says "not yet".
+const asking = ref(false)
+const answer = ref('')
+async function refresh() {
+  asking.value = true
+  answer.value = ''
+  try {
+    await ask()
+    answer.value = '还没有收到付款'
+  } catch (e) {
+    answer.value = errorText(e, '网络异常，请重试')
+  }
+  asking.value = false
+}
+
+watch(order, o => {
+  if (o || view.value !== 'wait') return
+  notify('订单已超时，没有收到付款')
+  close()
+})
+
+// On to the video, in the place of this sheet: its page asks /play by itself.
+function finish() {
+  if (gone) return // a second tap
+  const to = result.value!.to
+  if (to) router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
+  else close()
+}
+
+onBeforeUnmount(() => {
+  gone = true
+  if (state.value !== 'ready') return // thrown out by a login elsewhere: the sheet comes back after the next one
+  result.value = null
+  if (order.value) order.value = { ...order.value, left: true }
+})
+</script>
+
+<template>
+  <Sheet @close="view === 'paid' ? finish() : close()">
+    <template v-if="view === 'plan'">
+      <h2>{{ me!.is_member ? '续费大会员' : '开通大会员' }}</h2>
+      <p v-if="me!.is_member" class="muted">剩余的 {{ me!.member_days_left }} 天会保留，新买的天数接在后面</p>
+      <p v-if="order" class="muted">上一笔付款还没有结果。付过款就不用再付</p>
+      <p class="benefit"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>完整观看网盘里的全部视频</p>
+      <div class="plans" role="radiogroup" aria-label="时长">
+        <button v-for="p in plans" :key="p.months" role="radio" :aria-checked="p === plan" @click="plan = p">
+          <span v-if="p === plans[0]" class="best">最划算</span>
+          {{ p.months }} 个月<b>¥{{ p.price }}</b><span class="muted">{{ perMonth(p) }}</span>
+        </button>
+      </div>
+      <button class="primary go" @click="step = 'pay'">继续</button>
+    </template>
+
+    <template v-else-if="view === 'pay'">
+      <header class="step">
+        <button class="plain back" aria-label="返回" @click="busy || (step = 'plan')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
+        <h2>请选择支付方式</h2>
+      </header>
+      <div class="box bill">
+        <div><p>网盘大会员</p><p class="muted">{{ plan.months }} 个月（{{ plan.months * 30 }} 天）</p></div>
+        <b>¥{{ plan.price }}</b>
+      </div>
+      <div class="box" role="radiogroup" aria-label="支付方式">
+        <button v-for="(text, key) in methods" :key="key" class="plain method" role="radio" :aria-checked="key === method" @click="busy || (method = key)">
+          <svg v-if="key === 'wechat'" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#07c160" /><path fill="#fff" d="M10 5.5c-3.3 0-6 2.1-6 4.8 0 1.5.9 2.8 2.2 3.7l-.5 1.7 2-1c.6.2 1.2.3 1.9.3-.7-3.2 2.2-5.7 5.9-5.7C14.9 7 12.7 5.5 10 5.5Z" /><path fill="#fff" d="M20 14c0-2.2-2.2-4-4.9-4s-4.9 1.8-4.9 4 2.2 4 4.9 4c.6 0 1.1-.1 1.6-.2l1.6.8-.4-1.4c1.3-.7 2.1-1.9 2.1-3.2Z" /></svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#1677ff" /><path fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" d="M6 7.5h12M12 4.8v5.7M7.5 10.5H16c-1 3.5-4 6.8-9.5 8M8.5 12.5c2 3 5 5 9.5 6" /></svg>
+          {{ text }}<i class="dot" />
+        </button>
+      </div>
+      <p v-if="error" class="err" role="alert">{{ error }}</p>
+      <button class="primary go" :disabled="busy" @click="pay">{{ busy ? '正在下单…' : '确认支付' }}</button>
+    </template>
+
+    <template v-else-if="view === 'wait'">
+      <h2>等待支付结果</h2>
+      <div class="waiting">
+        <i class="spin" />
+        <p>付过款就不用再付，到账后自动开通</p>
+        <p class="muted" role="status">{{ answer }}</p>
+      </div>
+      <button class="go" :disabled="asking" @click="refresh">{{ asking ? '查询中…' : '刷新支付结果' }}</button>
+      <p class="muted retry">没付成功？<button class="plain" @click="step = 'pay'">重新支付</button></p>
+    </template>
+
+    <template v-else-if="view === 'paid'">
+      <h2>支付成功</h2>
+      <p class="total">大会员剩余 {{ me!.member_days_left }} 天</p>
+      <Credential />
+      <p class="muted keep">请截屏保存。换手机或重装后，用恢复码或这张二维码找回账号和会员。</p>
+      <button class="primary go" @click="finish">我知道了</button>
+    </template>
+
+    <template v-else>
+      <h2>没有开通</h2>
+      <p class="wrong">收到的金额和订单不符，所以没有开通大会员。请不要再次付款，联系管理员处理，报上用户 ID {{ me!.id }}。</p>
+      <button class="primary go" @click="close">我知道了</button>
+    </template>
+  </Sheet>
+</template>
+
+<style>
+.benefit { display: flex; align-items: center; gap: 8px; margin: 14px 20px 0; }
+.benefit svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--clay); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.plans { display: flex; gap: 10px; margin: 30px 20px 0; }
+/* The ring is a shadow: a thicker border would move what is inside. */
+.plans button { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 18px 4px 12px; border-radius: 12px; background: none; }
+.plans button[aria-checked=true] { border-color: var(--ink); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ink); }
+.plans b { margin: 4px 0 2px; font-size: 24px; line-height: 1.3; font-weight: 600; }
+.best { position: absolute; top: -11px; padding: 1px 10px; border-radius: 6px; background: var(--ink); color: var(--paper); font-size: 12px; line-height: 20px; }
+
+.step { display: flex; align-items: center; margin-top: -10px; }
+.sheet .step h2 { margin: 0 52px 0 0; }
+.box { margin: 14px 20px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.bill { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
+.bill b { font-size: 22px; font-weight: 600; }
+.box .method { display: flex; align-items: center; gap: 12px; width: 100%; height: 56px; padding: 0 16px; }
+.method + .method { border-top: 1px solid var(--line); border-radius: 0; }
+.method svg { width: 26px; height: 26px; }
+.dot { width: 20px; height: 20px; margin-left: auto; border: 1px solid var(--muted); border-radius: 50%; }
+.method[aria-checked=true] .dot { border: 6px solid var(--ink); }
+
+.waiting { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 20px 4px; text-align: center; }
+.waiting .spin { margin-bottom: 12px; border-color: var(--line); border-top-color: var(--ink); }
+/* Its line is kept free, so the button does not move under the finger. */
+.waiting .muted { min-height: 20px; }
+.sheet > .retry { margin-top: 4px; text-align: center; }
+.retry button { padding: 12px 8px; color: var(--ink); text-decoration: underline; }
+.total { margin: 4px 20px 0; }
+.wrong { margin: 12px 20px 0; line-height: 1.7; }
+</style>

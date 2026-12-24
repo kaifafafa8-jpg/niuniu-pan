@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { discoverToken } from '../api'
+import { me } from '../api'
 import { tab } from '../ui'
 
 // 发现 is a page of another domain in an iframe (contract: postMessage protocol). It is never taken down,
@@ -34,9 +34,9 @@ function receive(e: MessageEvent) {
   if (type === 'ready') {
     clearTimeout(timer)
     state.value = 'ready'
-    page.postMessage({ type: 'auth', discover_token: discoverToken.value }, origin)
+    page.postMessage({ type: 'auth', discover_token: me.value!.discover_token }, origin)
   } else if (type === 'cover') covered.value = on === true
-  else if (type === 'save' && /^\d+$/.test(folder_id) && tab.value === 'discover' && route.path === '/') router.push(`/save/${folder_id}`)
+  else if (type === 'save' && /^\d+$/.test(folder_id) && tab.value === 'discover' && route.path === '/' && !route.query.sheet) router.push(`/save/${folder_id}`)
 }
 
 // The save sheet has closed. Still here: a film that stopped for it goes on. After 立即查看 the page goes back to

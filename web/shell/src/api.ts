@@ -1,10 +1,11 @@
-import { ref, type Ref } from 'vue'
+import { ref, shallowRef, watch, type Ref } from 'vue'
 
-// The shell keeps three things in localStorage on 域名2: the recovery code, the session token and the
-// two sort choices. The recovery code is the account itself, so this page must never render HTML that a
-// KOL wrote (CI checks).
+// The shell keeps four things in localStorage on 域名2: the recovery code, the session token, the two sort
+// choices and the order being paid. The recovery code is the account itself, so this page must never render
+// HTML that a KOL wrote (CI checks).
 const RECOVERY = 'recovery_code'
 const TOKEN = 'session_token'
+const ORDER = 'order'
 
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status: number) {
@@ -43,9 +44,22 @@ function screenFor(e: unknown, on401: State): State {
   return 'network'
 }
 
-// What the 发现 page gets: good only for follows. It never sees the session token.
-export const discoverToken = ref('')
-type Me = { discover_token: string }
+// Who this is, as the server last said; set whenever state is "ready". discover_token is what the 发现 page
+// gets: good only for follows. That page never sees the session token.
+export type Me = { id: string; name: string; is_member: boolean; member_days_left: number; discover_token: string }
+export const me = ref<Me>()
+export async function refreshMe() {
+  const token = localStorage.getItem(TOKEN)
+  const answer = await call<Me>('GET', '/me')
+  if (token === localStorage.getItem(TOKEN)) me.value = answer // or it is about the account before a switch
+}
+
+type Login = { session_token: string; me: Me }
+function enter(r: Login) {
+  localStorage.setItem(TOKEN, r.session_token)
+  me.value = r.me
+  state.value = 'ready'
+}
 
 // boot creates an account only when this device has no recovery code. With one, any failure keeps it:
 // creating a new user then would silently drop the old account and its membership (contract M1).
@@ -53,14 +67,13 @@ export async function boot() {
   state.value = 'boot'
   try {
     if (localStorage.getItem(RECOVERY)) {
-      discoverToken.value = (await request<Me>('GET', '/me')).discover_token
+      me.value = await request<Me>('GET', '/me')
+      state.value = 'ready'
     } else {
-      const r = await request<{ recovery_code: string; session_token: string; me: Me }>('POST', '/users')
+      const r = await request<Login & { recovery_code: string }>('POST', '/users')
       localStorage.setItem(RECOVERY, r.recovery_code)
-      localStorage.setItem(TOKEN, r.session_token)
-      discoverToken.value = r.me.discover_token
+      enter(r)
     }
-    state.value = 'ready'
   } catch (e) {
     state.value = screenFor(e, 'kicked')
   }
@@ -71,13 +84,53 @@ export async function relogin() {
   if (!code) return void (state.value = 'reset')
   state.value = 'boot'
   try {
-    const r = await request<{ session_token: string; me: Me }>('POST', '/sessions', { recovery_code: code })
-    localStorage.setItem(TOKEN, r.session_token)
-    discoverToken.value = r.me.discover_token
-    state.value = 'ready'
+    enter(await request<Login>('POST', '/sessions', { recovery_code: code }))
   } catch (e) {
     state.value = screenFor(e, 'reset')
   }
+}
+
+// People type I, L and O for the digits they look like, and the server reads them so too.
+export const plainCode = (code: string) => code.toUpperCase().replace(/[\s-]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0')
+export const ownCode = () => plainCode(localStorage.getItem(RECOVERY) ?? '')
+
+// Into another account. This device forgets the one it had, but only once the server knows the new one, and
+// only if the user is still waiting for it. Not through call: a wrong code is a 401 too, and says nothing
+// about the account in use.
+export async function switchTo(code: string, given: () => boolean) {
+  const r = await request<Login>('POST', '/sessions', { recovery_code: code })
+  if (given()) return
+  localStorage.setItem(RECOVERY, code)
+  order.value = result.value = null
+  enter(r)
+}
+
+// What the user is paying for and the server has not answered yet. It is kept on the device: a phone often
+// kills this app while the user pays in another. ids: 重新支付 adds one, and the money for the one before may
+// still come in. left: the user has closed the purchase sheet. to: the video that led to the purchase.
+export type Order = { ids: string[]; months: number; left?: boolean; to?: { path: string; name: string; seen: string } }
+export const order = shallowRef<Order | null>(JSON.parse(localStorage.getItem(ORDER) ?? 'null'))
+watch(order, o => (o ? localStorage.setItem(ORDER, JSON.stringify(o)) : localStorage.removeItem(ORDER)), { flush: 'sync' })
+
+// The answer the user has not seen yet; the purchase sheet shows it. Money that does not match the order opens
+// nothing. An order that ran out has no answer here: it is only gone.
+export const result = shallowRef<{ paid: boolean; to: Order['to'] } | null>(null)
+
+// Asks the server, which asks the payment company if it does not know yet. Only its answer ends the waiting;
+// a failed request never does.
+export async function ask() {
+  const mine = order.value
+  if (!mine) return
+  const all = await Promise.all(mine.ids.map(async id =>
+    ({ id, ...(await call<{ status: 'pending' | 'paid' | 'closed' | 'mismatch' }>('GET', `/orders/${id}`)) })))
+  const paid = all.some(o => o.status === 'paid')
+  if (paid) await refreshMe()
+  if (order.value !== mine) return // another order has joined, or another account
+  // One answer at a time: a mismatch next to a paid one has its turn after that.
+  const ids = all.filter(o => o.status === 'pending' || (paid && o.status === 'mismatch')).map(o => o.id)
+  if (ids.length === all.length) return
+  order.value = ids.length ? { ...mine, ids } : null
+  if (paid || all.some(o => o.status === 'mismatch')) result.value = { paid, to: mine.to }
 }
 
 // call is every request made while the app runs. A 401 or a ban leaves the app for the matching
