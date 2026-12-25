@@ -98,6 +98,22 @@ for (const stopped of [false, true])
     await expect(page.locator('.sub')).toHaveCount(0)
   })
 
+test('Rule_看到一半到期_付款时App被关掉_不付了_返回到列表', async ({ page, api }) => {
+  api.folders = [folder('古装剧', video('第1集.mp4'), video('第2集.mp4'))]
+  await openPlayer(page, api.folders[0])
+  api.member = false
+  await page.locator('.player').getByText('第2集.mp4').click()
+  await pay(page)
+  await page.reload()
+  await expect(page).toHaveURL(/\/folders\/\d+\?/)
+  await button(page, '关闭').click()
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(page).toHaveURL(new RegExp(`/folders/${api.folders[0].id}$`))
+  await page.goBack()
+  await expect(page.locator('.rows')).toBeVisible()
+  await expect(sheet(page)).toHaveCount(0)
+})
+
 test('AC61_续费时说明剩余的天数会保留', async ({ page, api }) => {
   await openMe(page, api)
   api.member = true // since the page behind was drawn

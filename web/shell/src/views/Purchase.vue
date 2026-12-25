@@ -4,13 +4,26 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, ask, call, errorText, me, order, refreshMe, result, state, type Order } from '../api'
 import Credential from '../Credential.vue'
 import Sheet from '../Sheet.vue'
-import { closeSheet, notify } from '../ui'
+import { back, closeSheet, notify } from '../ui'
 
 // Buying a membership, in one sheet over the page the user is on. Whether it was paid is only ever the
 // server's word (ask), never a guess from here.
 const router = useRouter()
 const route = useRoute()
-const close = () => closeSheet(router)
+
+// The player of another film below this sheet. Leaving for elsewhere takes its place in the history too, or the
+// back key would lead to it from there. route.name says whether that film may still be watched: after a restart
+// it is asked for anew, and once it is refused, Folder.vue puts this sheet over the folder instead.
+const filmBelow = () => /\/videos\/\d+$/.test(history.state.back)
+function dropFilm(then: () => void) {
+  const off = router.afterEach(() => (off(), then()))
+  router.back()
+}
+function close() {
+  const { name, path } = route
+  if (name === 'player' || !filmBelow()) closeSheet(router)
+  else dropFilm(() => back(router, path))
+}
 
 // The server has its own prices and charges those; these are for show.
 const plans = [{ months: 6, price: 300 }, { months: 3, price: 200 }, { months: 1, price: 100 }]
@@ -90,10 +103,8 @@ function finish() {
   const to = result.value!.to
   if (!to) return close()
   const go = () => router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
-  // With the player of another video below, that one's place: 返回 leads from any video to the folder (Folder.vue).
-  if (!/\/videos\/\d+$/.test(history.state.back)) return go()
-  const off = router.afterEach(() => (off(), go()))
-  router.back()
+  if (filmBelow()) dropFilm(go)
+  else go()
 }
 
 onBeforeUnmount(() => {
