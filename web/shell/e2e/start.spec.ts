@@ -28,12 +28,12 @@ test('Rule_首次打开失败可以重试', async ({ page, api }) => {
 })
 
 // With credentials on the device nothing may create a new user: it would silently drop the membership.
-const refusals: [string, ReturnType<Api['fail']>, string, string | null][] = [
+const refusals: [string, ReturnType<Api['fail']>, string, string][] = [
   ['断网', 'offline', '网络异常', '重试'],
   ['服务器出错', [500, 'INTERNAL'], '网络异常', '重试'],
   ['限流', [429, 'RATE_LIMITED'], '操作太频繁，请稍后再试', '重试'],
   ['在其他设备登录', [401, 'UNAUTHENTICATED'], '账号已在其他设备登录', '重新登录'],
-  ['封禁', [403, 'USER_BANNED'], '账号不可用，请联系管理员', null],
+  ['封禁', [403, 'USER_BANNED'], '账号不可用，请联系管理员', '切换账号'],
 ]
 for (const [name, failure, text, action] of refusals) {
   test(`Rule_有凭证时绝不新建用户_${name}`, async ({ page, api }) => {
@@ -43,12 +43,19 @@ for (const [name, failure, text, action] of refusals) {
     await page.reload()
     await expect(page.locator('.screen')).toContainText(text)
     await expect(page.locator('.tabbar')).toHaveCount(0)
-    if (action) {
-      api.fail = () => undefined
-      await page.getByRole('button', { name: action }).click()
-      await expect(page.locator('.tabbar')).toBeVisible()
-    } else {
-      await expect(page.getByRole('button')).toHaveCount(0)
+    await expect(page.getByRole('button')).toHaveText([action])
+    api.fail = () => undefined
+    const place = () => page.evaluate(() => history.state.position)
+    const before = await place()
+    const at = (await page.getByRole('button').boundingBox())!
+    await page.getByRole('button').click()
+    await expect(page.locator(action === '切换账号' ? '.sheet' : '.tabbar')).toBeVisible()
+    if (action === '切换账号') {
+      await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2) // a double tap opens it once
+      await page.goBack() // the phone's back key closes the sheet, not the app
+      await expect(page.locator('.sheet')).toHaveCount(0)
+      await expect(page.locator('.screen')).toContainText(text)
+      expect(await place()).toBe(before)
     }
     expect(await page.evaluate(stored, 'recovery_code')).toBe(api.recovery)
     expect(api.usersCreated).toBe(1)
@@ -66,14 +73,14 @@ test('Rule_有恢复码时绝不新建用户_即使登录凭证没了', async ({
   expect(api.usersCreated).toBe(1)
 })
 
-test('Rule_恢复码被重置后没有出口也不新建用户', async ({ page, api }) => {
+test('Rule_恢复码被重置后只能切换账号_不新建用户', async ({ page, api }) => {
   await page.goto('/')
   await expect(page.locator('.tabbar')).toBeVisible()
   api.session = api.recovery = 'replaced by an admin'
   await page.reload()
   await page.getByRole('button', { name: '重新登录' }).click()
   await expect(page.getByText('登录已失效，请联系管理员')).toBeVisible()
-  await expect(page.getByRole('button')).toHaveCount(0)
+  await expect(page.getByRole('button')).toHaveText(['切换账号'])
   expect(api.usersCreated).toBe(1)
 })
 
@@ -82,7 +89,7 @@ test('Rule_使用中被踢下线_重新登录后回到网盘', async ({ page, ap
   await openDrive(page)
   await expect(page.locator('.rows li')).toHaveCount(1)
   api.session = 'taken by another device'
-  await tab(page, '我的')
+  await tab(page, '发现')
   await tab(page, '网盘')
   await page.getByRole('button', { name: '重新登录' }).click()
   await expect(page.locator('.rows li')).toHaveCount(1)
@@ -97,7 +104,7 @@ async function kickedTwice(page: Page, api: Api) {
   api.hold = call => (call === 'GET /saves' && asked() === 2 ? late : undefined)
   api.session = 'taken by another device'
   for (const n of [2, 3]) {
-    await tab(page, '我的')
+    await tab(page, '发现')
     await tab(page, '网盘')
     await expect.poll(asked).toBe(n)
   }

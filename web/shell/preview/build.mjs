@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import encodeQR from 'qr'
 import { build } from 'vite'
 import { media as pictures, photos } from './media.mjs'
 
@@ -31,7 +32,9 @@ ff(['-i', 'full.mp4', '-c', 'copy', '-f', 'hls', '-hls_time', '10', '-hls_playli
 const b64 = f => readFileSync(join(tmp, f)).toString('base64')
 const segs = readdirSync(tmp).filter(f => /^seg\d+\.ts$/.test(f)).sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)))
 const authors = [...new Set(Object.values(photos).map(p => p[2]))].join('、')
+const other = 'W4TN8P2K5XRCJ9HD' // the recovery code of a second account, to switch to
 const media = {
+  other: { code: other, qr: encodeQR(other, 'data-url', { scale: 12, border: 4 }) },
   segments: segs.map(b64), full: b64('full.mp4'), ...(await pictures()),
   credits: `照片来自 Open Images 数据集（Flickr，CC BY 2.0），有裁切和缩小，作者：${authors}。短片取自 Tears of Steel 和 Sintel（(CC) Blender Foundation，CC BY 3.0）。`,
 }
@@ -56,7 +59,7 @@ process.env.VITE_DISCOVER_URL = 'https://discover.demo/'
 const discover = await page(join(root, '../discover'), '发现', script('discover.js'))
 // As data inside a script: no "<" may stand in it, or the page around it would end there.
 const data = value => JSON.stringify(value).replaceAll('<', '\\u003c')
-const html = await page(root, '牛牛网盘 发现 tab（验收预览）',
+const html = await page(root, '牛牛网盘 我的 tab 和会员购买（验收预览）',
   `<script>window.__DEMO_MEDIA__ = ${data(media)}\nwindow.__DEMO_DISCOVER__ = ${data(discover)}</script>\n` + script('posts.js') + script('mock.js'))
 writeFileSync(out, html)
 console.log(`${out}: ${(html.length / 1024).toFixed(0)} KB`)

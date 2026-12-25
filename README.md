@@ -95,14 +95,14 @@ Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3;
 
 - `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
 
-端到端测试（验收标准 2、28–37、40、41，以及 24、25、51–56 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，发现页的地址换成测试用的，不碰 `dist`：
+端到端测试（验收标准 2–4、28–37、40、41、58–63，以及 24、25、51–56、66 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，发现页的地址换成测试用的，不碰 `dist`：
 
 ```sh
 npx playwright install --with-deps chromium
 npm test
 ```
 
-- 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定）。开发依赖 `@playwright/test`（端到端测试）。
+- 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定），`qr`（画恢复码的二维码，也从相册图片里读它）。开发依赖 `@playwright/test`（端到端测试）。
 - `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体；照片和短片不在仓库里，第一次构建时联网下载（来源见 `preview/media.mjs`）。
 
 ## 发现网页（`web/discover`）

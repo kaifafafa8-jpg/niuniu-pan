@@ -44,6 +44,14 @@ export function sorted<T>(list: T[], order: string, name: (item: T) => string): 
   return list
 }
 
+// A user has no name of their own yet: everyone goes by one of these, chosen by user id.
+const names = [
+  '云朵', '星星', '月亮', '太阳', '彩虹', '微风', '雪花', '露珠', '海浪', '山谷',
+  '森林', '草地', '溪水', '晴天', '春天', '夏天', '秋天', '冬天', '橘子', '菠萝',
+  '葡萄', '西瓜', '栗子', '花生', '芝麻', '饼干', '布丁', '汤圆', '年糕', '麻薯',
+]
+export const nameOf = (id: string) => `${names[Number(id) % names.length]}牛牛`
+
 export function duration(sec: number): string {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60
   const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0')
@@ -56,3 +64,12 @@ export function back(router: Router, parent: string) {
   if (history.state?.back === parent) router.back()
   else router.replace(parent)
 }
+
+// The sheets that may lie over any page: buy, account, switch. The address says which one is open (?sheet=…),
+// so each is one history entry of the page below it, and the phone's back key closes it. name and seen
+// belong to that page (Folder.vue) and must be on this entry too, for a reload.
+export function openSheet(router: Router, query: { sheet: string; vid?: string }) {
+  const { name, seen } = history.state ?? {}
+  router.push({ path: router.currentRoute.value.path, query, state: { name, seen } })
+}
+export const closeSheet = (router: Router) => back(router, router.currentRoute.value.path)

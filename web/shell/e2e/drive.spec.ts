@@ -149,18 +149,18 @@ test('Rule_先发后到的旧列表不覆盖新列表', async ({ page, api }) =>
   await expect(page.locator('.rows li')).toHaveCount(1)
   const [late, release] = gate()
   api.hold = () => late
-  await tab(page, '我的')
+  await tab(page, '发现')
   await tab(page, '网盘')
   await expect.poll(() => api.calls.filter(c => c === 'GET /saves').length).toBe(2)
   api.hold = () => undefined
   api.folders[0].name = '新名字'
-  await tab(page, '我的')
+  await tab(page, '发现')
   await tab(page, '网盘')
   await expect(page.locator('.rows .name')).toHaveText(['新名字'])
   const answered = page.waitForResponse(/\/saves\?/)
   release()
   await answered
-  await tab(page, '我的') // two frames later the late answer would have been drawn
+  await tab(page, '发现') // two frames later the late answer would have been drawn
   await expect(page.locator('.rows .name')).toHaveText(['新名字'])
 })
 
