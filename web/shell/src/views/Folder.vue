@@ -42,7 +42,6 @@ const shown = computed(() => sorted(videos.value ?? [], sort.value, v => v.title
 // be wrong right after it was bought or ran out (AC 15). The player opens only once there is a link.
 const link = ref<{ vid: string; url: string } | null>(null)
 const pending = ref('')
-const askMember = ref('') // the video a non-member tapped
 const player = (vid: string) => `/folders/${props.fid}/videos/${vid}`
 const closePlayer = () => back(router, `/folders/${props.fid}`)
 
@@ -69,10 +68,14 @@ async function play(vid: string) {
     return
   }
   const code = failure instanceof ApiError ? failure.code : ''
-  if (code === 'MEMBER_REQUIRED') askMember.value = vid
-  else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(failure, '播放失败，请重试'))
   // The open player has nothing to show: refused, deleted, or it never got a link.
-  if (route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)) return closePlayer()
+  const dead = route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)
+  if (code === 'MEMBER_REQUIRED') {
+    // Buying lies over the page the user is on, and a player with nothing to show gives its place to it.
+    if (dead) return void router.replace({ path: `/folders/${props.fid}`, query: { sheet: 'buy', vid }, state: { name, seen } })
+    openSheet(router, { sheet: 'buy', vid })
+  } else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(failure, '播放失败，请重试'))
+  if (dead) return closePlayer()
   if (code === 'NOT_FOUND') load()
   // Left and come back while waiting, the player lost the link it had.
   needLink()
@@ -90,12 +93,6 @@ function needLink() {
   if (vid && link.value?.vid !== vid) play(vid)
 }
 watch(() => route.params.vid, needLink, { immediate: true })
-
-function buy() {
-  const vid = askMember.value
-  askMember.value = ''
-  openSheet(router, { sheet: 'buy', vid })
-}
 </script>
 
 <template>
@@ -129,19 +126,6 @@ function buy() {
       @play="play" @close="closePlayer"
     />
   </RouterView>
-
-  <Teleport to="body">
-    <div v-if="askMember" class="backdrop" @click.self="askMember = ''">
-      <div class="dialog" role="dialog" aria-modal="true">
-        <p class="dialog-title">开通会员即可观看</p>
-        <p class="muted">开通后可以观看网盘里的全部视频。</p>
-        <div class="actions">
-          <button @click="askMember = ''">取消</button>
-          <button class="primary" @click="buy">开通会员</button>
-        </div>
-      </div>
-    </div>
-  </Teleport>
 </template>
 
 <style>

@@ -17,14 +17,14 @@ test('AC34_会员点视频进入播放页并开始播放', async ({ page, api })
   expect(api.calls).toContain(`GET /videos/${api.folders[0].videos[1].id}/play`)
 })
 
-test('AC34_非会员点视频弹出开通会员_不进入播放页', async ({ page, api }) => {
+test('AC34_非会员点视频直接选套餐_不进入播放页', async ({ page, api }) => {
   api.folders = [series()]
   api.member = false
   await openFolder(page, '古装剧')
   await page.locator('.cards').getByText('第1集.mp4').click()
-  await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
+  await expect(page.getByRole('dialog')).toContainText('开通大会员')
   await expect(page.locator('.player')).toHaveCount(0)
-  await page.getByRole('button', { name: '取消' }).click()
+  await page.getByRole('button', { name: '关闭' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   // Bought meanwhile: the next tap asks the server again.
@@ -38,7 +38,7 @@ test('AC34_看的时候会员到期_换视频时弹窗_当前视频继续', asyn
   await openPlayer(page, api.folders[0])
   api.member = false
   await page.locator('.queue').getByText('第2集.mp4').click()
-  await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
+  await expect(page.getByRole('dialog')).toContainText('开通大会员')
   await expect(page.locator('.player-title')).toHaveText('第1集.mp4')
   await playing(page)
 })
@@ -91,7 +91,7 @@ test('AC34_看到一半会员到期_重试时弹窗并退回列表', async ({ pa
   api.member = false
   await page.locator('video').dispatchEvent('error')
   await page.getByRole('button', { name: '重试' }).click()
-  await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
+  await expect(page.getByRole('dialog')).toContainText('开通大会员')
   await expect(page.locator('.player')).toHaveCount(0)
 })
 
@@ -138,7 +138,7 @@ test('Rule_浏览器前进回到播放页_重新问服务器', async ({ page, ap
   await page.goBack()
   api.member = false
   await page.goForward()
-  await expect(page.getByRole('dialog')).toContainText('开通会员即可观看')
+  await expect(page.getByRole('dialog')).toContainText('开通大会员')
   await expect(page.locator('.player')).toHaveCount(0)
 })
 
