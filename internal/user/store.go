@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -100,14 +102,65 @@ func (s *Store) scan(row *sql.Row) (*User, error) {
 	return &u, nil
 }
 
-// Extend adds days to membership from max(now, current expiry) in one UPDATE, so concurrent renewals
-// both count. The payment module will call this same function. now comes from the injected clock,
-// the same one /me judges membership with.
+// extendSQL is the one statement that adds membership days, for an admin and for a paid order alike: from
+// max(now, current expiry), in one UPDATE, so concurrent renewals both count. now comes from the injected
+// clock, the same one /me judges membership with.
+const extendSQL = `UPDATE users SET member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL ? DAY WHERE id = ?`
+
 func (s *Store) Extend(ctx context.Context, id uint64, days int, now time.Time) error {
 	now = now.UTC().Truncate(time.Second)
-	return s.updateOne(ctx, id,
-		`UPDATE users SET member_expires_at = GREATEST(COALESCE(member_expires_at, ?), ?) + INTERVAL ? DAY WHERE id = ?`,
-		now, now, days, id)
+	return s.updateOne(ctx, id, extendSQL, now, now, days, id)
+}
+
+const (
+	orderPending  = 1
+	orderPaid     = 2
+	orderMismatch = 3
+)
+
+// Settle records that paidFen came in for an order. The full price adds the order's days to whoever ordered,
+// banned or not and however late; any other amount adds nothing and is left to an operator. A payment is
+// reported many times and in parallel: the row lock lets one report at a time through, and only the first
+// finds the order pending. An error means "not recorded, as far as known": call again, it cannot add twice.
+// No other code may add the days of an order (contract, concurrency rule 5).
+func (s *Store) Settle(ctx context.Context, orderID uint64, paidFen int, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var userID uint64
+	var fen, days, status int
+	if err := tx.QueryRowContext(ctx, `SELECT user_id, fen, days, status FROM orders WHERE id = ? FOR UPDATE`,
+		orderID).Scan(&userID, &fen, &days, &status); err != nil {
+		return err
+	}
+	if status != orderPending {
+		return nil
+	}
+	status = orderPaid
+	if paidFen != fen {
+		status = orderMismatch
+		// Before the commit: after one whose answer is lost, nothing would come back here to say it.
+		slog.Error("ALERT order paid with a wrong amount, no days added",
+			"user_id", userID, "order_id", orderID, "fen", fen, "paid_fen", paidFen)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET status = ? WHERE id = ?`, status, orderID); err != nil {
+		return err
+	}
+	if status == orderPaid {
+		now = now.UTC().Truncate(time.Second)
+		res, err := tx.ExecContext(ctx, extendSQL, now, now, days, userID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return fmt.Errorf("order %d: its user %d is gone", orderID, userID)
+		}
+	}
+	return tx.Commit()
 }
 
 // SetExpiry overwrites the expiry; it exists to correct mistakes.
