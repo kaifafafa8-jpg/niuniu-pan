@@ -90,10 +90,10 @@ function finish() {
   const to = result.value!.to
   if (!to) return close()
   const go = () => router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
-  if (route.name !== 'player') return go()
-  // Over the player of another video, that one's place: 返回 leads from any video to the folder (Folder.vue).
+  // With the player of another video below, that one's place: 返回 leads from any video to the folder (Folder.vue).
+  if (!/\/videos\/\d+$/.test(history.state.back)) return go()
   const off = router.afterEach(() => (off(), go()))
-  close()
+  router.back()
 }
 
 onBeforeUnmount(() => {

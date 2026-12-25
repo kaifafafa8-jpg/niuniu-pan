@@ -44,11 +44,15 @@ test('AC58_我的显示名字和会员状态', async ({ page, api }) => {
   await expect(page.getByRole('button', { name: '开通大会员' })).toBeVisible()
 })
 
-test('AC3_账号信息是用户ID和本地存的恢复码', async ({ page, api }) => {
+test('AC3_账号信息是用户ID和本地存的恢复码_可以复制', async ({ page, api, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await openMe(page)
   await page.getByRole('button', { name: '查看账号信息' }).click()
   await expect(sheet(page).locator('.value')).toContainText(['1', api.recovery])
   await expect(sheet(page).getByRole('img', { name: '恢复码的二维码' })).toBeVisible()
+  await sheet(page).getByRole('button', { name: '复制' }).last().click()
+  await expect(sheet(page).getByRole('button', { name: '已复制' })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(api.recovery)
   // The phone's back key closes the sheet and nothing else.
   await page.goBack()
   await expect(sheet(page)).toHaveCount(0)

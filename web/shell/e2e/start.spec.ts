@@ -47,6 +47,11 @@ for (const [name, failure, text, action] of refusals) {
     api.fail = () => undefined
     await page.getByRole('button').click()
     await expect(page.locator(action === '切换账号' ? '.sheet' : '.tabbar')).toBeVisible()
+    if (action === '切换账号') {
+      await page.goBack() // the phone's back key closes the sheet, not the app
+      await expect(page.locator('.sheet')).toHaveCount(0)
+      await expect(page.locator('.screen')).toContainText(text)
+    }
     expect(await page.evaluate(stored, 'recovery_code')).toBe(api.recovery)
     expect(api.usersCreated).toBe(1)
   })

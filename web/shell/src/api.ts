@@ -129,7 +129,8 @@ export async function ask() {
   if (order.value !== mine) return // another order has joined, or another account
   const ids = all.filter(o => o !== done && o.status !== 'closed').map(o => o.id)
   if (ids.length === all.length) return
-  order.value = ids.length ? { ...mine, ids } : null
+  // Back to the video once: after the good news for the first order there is no more need to.
+  order.value = ids.length ? { ...mine, ids, to: done?.status === 'paid' ? undefined : mine.to } : null
   if (done) result.value = { paid: done.status === 'paid', to: mine.to }
 }
 

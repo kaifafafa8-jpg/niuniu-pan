@@ -12,7 +12,7 @@ const route = useRoute()
 
 // Each state other than "ready" and "boot" is one sentence and one way out. After an admin's reset, 切换账号
 // is where the new recovery code goes in. It lies on the first page, not on a folder of the account that is left.
-const toSwitch = () => router.replace({ path: '/', query: { sheet: 'switch' } })
+const toSwitch = () => router.replace('/').then(() => openSheet(router, { sheet: 'switch' }))
 const screens: Partial<Record<State, { text: string; action: [string, () => void] }>> = {
   network: { text: '网络异常', action: ['重试', boot] },
   busy: { text: '操作太频繁，请稍后再试', action: ['重试', boot] },
