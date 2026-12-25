@@ -3,7 +3,7 @@ import { watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { me, refreshMe } from '../api'
 import { credentialSeen } from '../Credential.vue'
-import { openSheet, tab } from '../ui'
+import { nameOf, openSheet, tab } from '../ui'
 
 const router = useRouter()
 
@@ -19,7 +19,7 @@ watch(tab, t => {
   <section>
     <header class="head"><h1>我的</h1></header>
     <div class="who">
-      <p class="who-name">{{ me!.name }}</p>
+      <p class="who-name">{{ nameOf(me!.id) }}</p>
       <p>{{ me!.is_member ? `大会员剩余 ${me!.member_days_left} 天` : '你还不是网盘大会员' }}</p>
     </div>
     <button class="primary go" @click="openSheet(router, { sheet: 'buy' })">{{ me!.is_member ? '续费大会员' : '开通大会员' }}</button>

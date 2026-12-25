@@ -74,7 +74,6 @@
   const flags = window.__DEMO_FLAGS__ = { empty: false, offline: false, limited: false }
 
   // Accounts and orders outlive a restart of the app, as they do on the server. The panel can start all over.
-  const names = '云朵 星星 月亮 太阳 彩虹 微风 雪花 露珠 海浪 山谷 森林 草地 溪水 晴天 春天 夏天 秋天 冬天 橘子 菠萝 葡萄 西瓜 栗子 花生 芝麻 饼干 布丁 汤圆 年糕 麻薯'.split(' ').map(n => `${n}牛牛`)
   const BANK = 'demo_bank'
   if (!localStorage.getItem(BANK)) localStorage.clear() // left by an older demo
   const bank = JSON.parse(localStorage.getItem(BANK)) || {
@@ -124,7 +123,7 @@
 
   const me = () => {
     const left = Math.max(0, mine().until - Date.now())
-    return { id: bank.user, name: names[bank.user % names.length], is_member: left > 0, member_expires_at: left ? iso(mine().until) : null, member_days_left: Math.ceil(left / DAY), discover_token: 'mock' }
+    return { id: bank.user, is_member: left > 0, member_expires_at: left ? iso(mine().until) : null, member_days_left: Math.ceil(left / DAY), discover_token: 'mock' }
   }
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const err = (status, code) => json(status, { error: { code, message: code } })
@@ -170,7 +169,7 @@
       const order = { id: String(bank.orders.length + 1), user: bank.user, ...JSON.parse(init.body), ends: Date.now() + 30 * 60e3 }
       bank.orders.push(order)
       keep()
-      return json(200, { id: order.id, pay_url: `javascript:void __DEMO_PAY__('${order.id}')` })
+      return json(201, { id: order.id, pay_url: `javascript:void __DEMO_PAY__('${order.id}')` })
     }
     if ((x = path.match(/^\/orders\/(\d+)$/))) {
       const order = bank.orders.find(o => o.id === x[1] && o.user === bank.user)
@@ -377,7 +376,6 @@
       news = `「${f.name}」多了一个视频。切到别的 tab 再切回「网盘」就能看到红点`
     })
 
-    group('30 个默认名字').insertAdjacentHTML('beforeend', `<p class="demo-hint">${names.join('、')}</p>`)
     const reset = document.createElement('button')
     reset.textContent = '重置演示（清除本地数据，像第一次打开）'
     reset.onclick = () => {

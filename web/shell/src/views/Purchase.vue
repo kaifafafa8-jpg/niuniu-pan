@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ask, call, errorText, me, order, refreshMe, result, state, type Order } from '../api'
+import { ApiError, ask, call, errorText, me, order, refreshMe, result, state, type Order } from '../api'
 import Credential from '../Credential.vue'
 import Sheet from '../Sheet.vue'
 import { closeSheet, notify } from '../ui'
@@ -55,7 +55,9 @@ async function pay() {
     answer.value = ''
     location.href = pay_url
   } catch (e) {
-    error.value = errorText(e, '下单失败，请重试或换一种支付方式')
+    // The server has no orders until the payment company is connected (contract M6).
+    error.value = e instanceof ApiError && e.code === 'NOT_FOUND' ? '支付还没有开放，请联系管理员开通'
+      : errorText(e, '下单失败，请重试或换一种支付方式')
   } finally {
     busy.value = false
   }

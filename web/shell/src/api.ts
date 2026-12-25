@@ -1,6 +1,6 @@
 import { ref, shallowRef, watch, type Ref } from 'vue'
 
-// The shell keeps four things in localStorage on 域名2: the recovery code, the session token, the two sort
+// The shell keeps five things in localStorage on 域名2: the recovery code, the session token, the two sort
 // choices and the order being paid. The recovery code is the account itself, so this page must never render
 // HTML that a KOL wrote (CI checks).
 const RECOVERY = 'recovery_code'
@@ -46,7 +46,7 @@ function screenFor(e: unknown, on401: State): State {
 
 // Who this is, as the server last said; set whenever state is "ready". discover_token is what the 发现 page
 // gets: good only for follows. That page never sees the session token.
-export type Me = { id: string; name: string; is_member: boolean; member_days_left: number; discover_token: string }
+export type Me = { id: string; is_member: boolean; member_days_left: number; discover_token: string }
 export const me = ref<Me>()
 export async function refreshMe() {
   const token = localStorage.getItem(TOKEN)

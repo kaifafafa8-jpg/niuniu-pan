@@ -5,7 +5,7 @@ import { ApiError, errorText, me, plainCode, state, switchTo } from '../api'
 import Credential from '../Credential.vue'
 import { readQr } from '../qr'
 import Sheet from '../Sheet.vue'
-import { back, closeSheet, notify } from '../ui'
+import { back, closeSheet, nameOf, notify } from '../ui'
 
 const router = useRouter()
 const close = () => closeSheet(router)
@@ -30,7 +30,7 @@ async function submit() {
   try {
     await switchTo(wanted, () => gone)
     if (gone) return
-    notify(`已切换到「${me.value!.name}」，用户 ID ${me.value!.id}`)
+    notify(`已切换到「${nameOf(me.value!.id)}」，用户 ID ${me.value!.id}`)
     // To the first page: the folder this may lie on belongs to the other account.
     back(router, '/')
   } catch (e) {
