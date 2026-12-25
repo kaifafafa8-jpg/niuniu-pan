@@ -72,6 +72,24 @@ test('AC60_从视频进来_付完回到那个视频', async ({ page, api }) => {
   expect(await kept(page)).toBe(null)
 })
 
+test('AC60_看到一半到期_点下一集买完_返回仍是文件夹', async ({ page, api }) => {
+  api.folders = [folder('古装剧', video('第1集.mp4'), video('第2集.mp4'))]
+  await openPlayer(page, api.folders[0])
+  api.member = false
+  await page.locator('.player').getByText('第2集.mp4').click()
+  await pay(page)
+  api.pay()
+  await comeBack(page)
+  await button(page, '我知道了').click()
+  await expect(page).toHaveURL(new RegExp(`/videos/${api.folders[0].videos[1].id}$`))
+  await playing(page)
+  await page.locator('.player .back').click()
+  await expect(page).toHaveURL(new RegExp(`/folders/${api.folders[0].id}$`))
+  await page.goBack()
+  await expect(page.locator('.rows')).toBeVisible()
+  await expect(page.locator('.sub')).toHaveCount(0)
+})
+
 test('AC61_续费时说明剩余的天数会保留', async ({ page, api }) => {
   await openMe(page, api)
   api.member = true // since the page behind was drawn
@@ -118,12 +136,14 @@ test('AC62_到账时正在看视频_不打断_退出后再弹出', async ({ page
   await page.locator('.cards').getByText('第1集.mp4').click()
   await playing(page)
   api.pay()
-  const before = asked(api)
-  await comeBack(page)
-  await expect.poll(() => asked(api)).toBeGreaterThan(before)
-  await expect.poll(() => kept(page)).toBe(null) // the answer is in
   await comeBack(page)
   await playing(page)
+  await expect(sheet(page)).toHaveCount(0)
+  // Stopped in the middle of the film, the app still knows what it has to tell.
+  await page.reload()
+  await expect(page.locator('video')).toBeVisible()
+  await comeBack(page)
+  expect((await kept(page)).ids).toHaveLength(1)
   await expect(sheet(page)).toHaveCount(0)
   await page.locator('.player .back').click()
   await expect(sheet(page)).toContainText('支付成功')
@@ -188,6 +208,25 @@ test('AC63_重新支付_两单都付了_都会告诉用户', async ({ page, api 
     await expect(sheet(page)).toHaveCount(0)
   }
   expect(await kept(page)).toBe(null)
+})
+
+test('AC63_两单同时到账_也告诉用户两次', async ({ page, api }) => {
+  await buy(page, api)
+  await button(page, '重新支付').click()
+  await page.waitForTimeout(450)
+  await button(page, '确认支付').click()
+  await expect(sheet(page)).toContainText('等待支付结果')
+  api.orders.forEach(o => api.pay(o))
+  await comeBack(page)
+  await expect(sheet(page)).toContainText('支付成功')
+  expect((await kept(page)).ids).toHaveLength(1)
+  await button(page, '我知道了').click()
+  await expect.poll(() => kept(page)).toBe(null)
+  await expect(sheet(page)).toContainText('支付成功')
+  await button(page, '我知道了').click()
+  await expect(sheet(page)).toHaveCount(0)
+  await comeBack(page)
+  await expect(sheet(page)).toHaveCount(0)
 })
 
 test('Rule_上一单刚到账_不会再下一单', async ({ page, api }) => {

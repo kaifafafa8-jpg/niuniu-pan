@@ -123,14 +123,14 @@ export async function ask() {
   if (!mine) return
   const all = await Promise.all(mine.ids.map(async id =>
     ({ id, ...(await call<{ status: 'pending' | 'paid' | 'closed' | 'mismatch' }>('GET', `/orders/${id}`)) })))
-  const paid = all.some(o => o.status === 'paid')
-  if (paid) await refreshMe()
+  // One answer at a time, the good news first; the others have their turn after that.
+  const done = all.find(o => o.status === 'paid') ?? all.find(o => o.status === 'mismatch')
+  if (done?.status === 'paid') await refreshMe()
   if (order.value !== mine) return // another order has joined, or another account
-  // One answer at a time: a mismatch next to a paid one has its turn after that.
-  const ids = all.filter(o => o.status === 'pending' || (paid && o.status === 'mismatch')).map(o => o.id)
+  const ids = all.filter(o => o !== done && o.status !== 'closed').map(o => o.id)
   if (ids.length === all.length) return
   order.value = ids.length ? { ...mine, ids } : null
-  if (paid || all.some(o => o.status === 'mismatch')) result.value = { paid, to: mine.to }
+  if (done) result.value = { paid: done.status === 'paid', to: mine.to }
 }
 
 // call is every request made while the app runs. A 401 or a ban leaves the app for the matching

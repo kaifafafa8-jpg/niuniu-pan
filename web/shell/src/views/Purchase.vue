@@ -88,8 +88,12 @@ watch(order, o => {
 function finish() {
   if (gone) return // a second tap
   const to = result.value!.to
-  if (to) router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
-  else close()
+  if (!to) return close()
+  const go = () => router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
+  if (route.name !== 'player') return go()
+  // Over the player of another video, that one's place: 返回 leads from any video to the folder (Folder.vue).
+  const off = router.afterEach(() => (off(), go()))
+  close()
 }
 
 onBeforeUnmount(() => {
