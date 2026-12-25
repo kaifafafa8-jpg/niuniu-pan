@@ -18,7 +18,9 @@ async function openMe(page: Page, api: Api) {
 async function pay(page: Page) {
   await button(page, '继续').click()
   await page.waitForTimeout(450)
+  const away = page.waitForResponse('https://pay.test/**')
   await button(page, '确认支付').click()
+  await away
   await expect(sheet(page)).toContainText('等待支付结果')
 }
 async function buy(page: Page, api: Api) {
@@ -79,7 +81,11 @@ for (const stopped of [false, true])
     api.member = false
     await page.locator('.player').getByText('第2集.mp4').click()
     await pay(page)
-    if (stopped) await page.reload()
+    if (stopped) {
+      await page.reload()
+      // The first film is refused now too, and its page gives its place to the folder, under the sheet.
+      await expect(page).toHaveURL(/\/folders\/\d+\?/)
+    }
     api.pay()
     await comeBack(page)
     await button(page, '我知道了').click()
