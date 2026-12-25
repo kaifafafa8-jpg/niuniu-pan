@@ -95,7 +95,7 @@ Content-Security-Policy: default-src 'self'; connect-src 'self' https://域名3;
 
 - `index.html` 返回 `Cache-Control: no-cache`；`/assets/` 下的文件名带哈希，返回 `Cache-Control: public, max-age=31536000, immutable`。
 
-端到端测试（验收标准 2、28–37、40、41，以及 24、25、51–56 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，发现页的地址换成测试用的，不碰 `dist`：
+端到端测试（验收标准 2–4、28–37、40、41、58–63，以及 24、25、51–56、66 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，发现页的地址换成测试用的，不碰 `dist`：
 
 ```sh
 npx playwright install --with-deps chromium

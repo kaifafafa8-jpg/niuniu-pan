@@ -16,13 +16,17 @@ export const newVideo = (title: string) => video(title, { ready_at: NEW })
 export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: SEEN })
 
 const key = Buffer.from('an AES-128 key !')
-const discover_token = '1.signature'
+const plain = (code: string) => code.toUpperCase().replace(/[\s-]/g, '')
 const cdnHeaders = { 'Access-Control-Allow-Origin': '*' }
 
 // The drive API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
 export class Api {
+  user = { id: '1' }
+  // Another account; logging in to it makes it the user, with a drive of its own.
+  other = { id: '32', recovery: 'H6ZV-0QJ8-M3SA-7YEG', banned: false }
   folders: Folder[] = [] // newest save first, as GET /saves returns them
   published: Folder[] = [] // what a post offers, saved or not
+  orders: { id: string; months: number; method: string; status: 'pending' | 'paid' | 'closed' | 'mismatch' }[] = []
   member = true
   usersCreated = 0
   recovery = ''
@@ -40,6 +44,8 @@ export class Api {
     await context.route('https://cdn.test/**', r => this.segment(r))
     await context.route('https://static.test/**', r =>
       r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"/>' }))
+    // The payment app opens over the shell, and the shell's page stays.
+    await context.route('https://pay.test/**', r => r.fulfill({ status: 204 }))
     // Stands for web/discover: it says ready and keeps what it hears.
     await context.route('https://discover.test/', r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><h1>发现</h1><script>
       heard = []
@@ -49,7 +55,13 @@ export class Api {
   }
 
   private get me() {
-    return { id: '1', name: '云朵牛牛', is_member: this.member, member_days_left: this.member ? 30 : 0, discover_token }
+    return { ...this.user, is_member: this.member, member_days_left: this.member ? 30 : 0, discover_token: `${this.user.id}.signature` }
+  }
+
+  // The money for an order is in: the server adds its days.
+  pay(order = this.orders.at(-1)!) {
+    order.status = 'paid'
+    this.member = true
   }
 
   private login() {
@@ -76,10 +88,20 @@ export class Api {
 
     if (call === 'POST /users') {
       this.usersCreated++
-      return ok({ recovery_code: (this.recovery = `RECOVERY-${++lastId}`), ...this.login() }, 201)
+      return ok({ recovery_code: (this.recovery = `7K3Q-M9XD-2HTW-${1000 + ++lastId}`), ...this.login() }, 201)
     }
-    if (call === 'POST /sessions')
-      return r.request().postDataJSON().recovery_code === this.recovery ? ok(this.login()) : err(401, 'UNAUTHENTICATED')
+    if (call === 'POST /sessions') {
+      const code = plain(r.request().postDataJSON().recovery_code)
+      if (code === plain(this.other.recovery)) {
+        if (this.other.banned) return err(403, 'USER_BANNED')
+        const { recovery, banned, ...user } = this.other
+        this.other = { ...this.user, recovery: this.recovery, banned }
+        this.user = user
+        this.recovery = recovery
+        this.folders = []
+      }
+      return code === plain(this.recovery) ? ok(this.login()) : err(401, 'UNAUTHENTICATED')
+    }
     // The player fetches these two by signature, without the token.
     const media = path.match(/^\/hls\/(\d+)\.(m3u8|key)$/)
     if (media) return r.fulfill({ body: media[2] === 'key' ? key : this.playlist(url.origin, media[1]) })
@@ -92,6 +114,12 @@ export class Api {
     const [, resource, id, sub] = path.split('/')
     const f = this.folders.find(f => f.id === id)
     if (call === 'GET /me') return ok(this.me)
+    if (call === 'POST /orders') {
+      const order = { id: String(++lastId), ...r.request().postDataJSON(), status: 'pending' }
+      this.orders.push(order)
+      return ok({ id: order.id, pay_url: `https://pay.test/${order.id}` }, 201)
+    }
+    if (resource === 'orders') return ok({ status: this.orders.find(o => o.id === id)!.status })
     if (call === 'GET /saves')
       return page(this.folders.map(f => ({
         folder_id: f.id, name: f.name, video_count: f.videos.length, pinned: f.pinned,
@@ -169,13 +197,16 @@ export const say = (page: Page, message: object) => discover(page).evaluate(m =>
 export const heard = (page: Page) => discover(page).evaluate(() => (window as any).heard as { type: string }[])
 export async function openDiscover(page: Page) {
   await page.goto('/')
-  await expect.poll(() => discover(page) && heard(page)).toEqual([{ type: 'auth', discover_token }])
+  await expect.poll(() => discover(page) && heard(page)).toEqual([{ type: 'auth', discover_token: '1.signature' }])
 }
 export async function openSheet(page: Page, f: Folder) {
   await openDiscover(page)
   await say(page, { type: 'save', folder_id: f.id })
   await expect(page.locator('.sheet h2')).toBeVisible()
 }
+
+// Back from the payment app: the shell asks about its orders at once, not at its next turn 3 seconds later.
+export const comeBack = (page: Page) => page.evaluate(() => void document.dispatchEvent(new Event('visibilitychange')))
 
 export const tab = (page: Page, name: string) => page.locator('.tabbar').getByText(name).click()
 export async function openDrive(page: Page) {
