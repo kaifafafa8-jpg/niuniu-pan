@@ -734,7 +734,7 @@ API 服务签发上传凭证 `Upload`：`{"url": "https://upload.域名2/files/"
 | --- | --- |
 | 1 | `POST /users` |
 | 2 | 外壳把恢复码和凭证持久化到本地；测试在 `web/shell/e2e` |
-| 3 | 前端展示本地存的恢复码；测试在 `web/shell/e2e` |
+| 3 | 前端展示本地存的恢复码，和用户 ID 一样有【复制】；测试在 `web/shell/e2e` |
 | 4 | `POST /sessions`，失败时本地不变 |
 | 5 | 中间件封禁检查；HLS 和关注接口按 uid 查封禁 |
 | 6 | `user_saves` 只存引用，实时联查文件夹名 |
