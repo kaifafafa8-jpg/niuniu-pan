@@ -215,9 +215,9 @@ func TestRule_SettleIgnoresAge(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
 	id := e.order(u, 30, 10000)
-	e.now = e.now.Add(25 * time.Hour)
+	e.now = e.now.Add(25*time.Hour + 600*time.Millisecond)
 	e.mustSettle(id, 10000)
-	e.expectUntil(u, e.now.Add(30*day)) // from now: the user loses nothing by the delay
+	e.expectUntil(u, e.now.Truncate(time.Second).Add(30*day)) // from now: the user loses nothing by the delay
 }
 
 func TestRule_SettleGoesToOrderOwner(t *testing.T) {

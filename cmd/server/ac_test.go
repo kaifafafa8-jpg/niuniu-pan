@@ -430,6 +430,8 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: kolHost, method: "GET", path: "/api/v1/feed"},
 		{host: kolHost, method: "GET", path: "/api/v1/hls/1.m3u8"},
 		// v1.10: orders are only written down in the contract; no host serves them yet.
+		{host: driveHost, method: "POST", path: "/api/v1/orders", token: u.token},
+		{host: driveHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
 		{host: discoverHost, method: "POST", path: "/api/v1/orders", token: u.token},
 		{host: discoverHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
 		{host: kolHost, method: "POST", path: "/api/v1/orders", token: u.token},
