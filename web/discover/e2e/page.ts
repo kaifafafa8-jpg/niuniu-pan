@@ -135,6 +135,30 @@ export const back = (page: Page) => page.evaluate(() => history.back())
 // Another page has just opened, and drops clicks for 0.3 s: they may be the second half of a double tap.
 export const settled = (page: Page) => page.waitForTimeout(350)
 
+// Call before open. Decrypting takes 0.3 s from here on, so that a picture can be given up meanwhile. Returns a function
+// that counts the pictures left in memory that nothing on the page shows.
+export async function watchMemory(page: Page, app: FrameLocator) {
+  await page.addInitScript(() => {
+    const { createObjectURL, revokeObjectURL } = URL, { decrypt } = SubtleCrypto.prototype
+    const live = ((window as any).live = new Set<string>())
+    URL.createObjectURL = blob => {
+      const url = createObjectURL(blob)
+      if ((blob as Blob).type === 'image/webp') live.add(url)
+      return url
+    }
+    URL.revokeObjectURL = url => {
+      live.delete(url)
+      revokeObjectURL(url)
+    }
+    SubtleCrypto.prototype.decrypt = async function (...args) {
+      await new Promise(r => setTimeout(r, 300))
+      return decrypt.apply(this, args)
+    }
+  })
+  return () => app.locator('body').evaluate(body =>
+    [...(window as any).live as Set<string>].filter(url => !body.querySelector(`[src="${url}"], [poster="${url}"]`)).length)
+}
+
 // A promise to give to hold, and the function that lets it go.
 export function gate(): [Promise<void>, () => void] {
   let open = () => {}

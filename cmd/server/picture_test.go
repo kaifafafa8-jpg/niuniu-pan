@@ -146,6 +146,9 @@ func TestRule_StaticHoldsNoPicture(t *testing.T) {
 	if !slices.Equal(stored, want) {
 		t.Fatalf("stored %v, want %v", stored, want)
 	}
+	for _, a := range addresses {
+		we.picture(a) // fails unless the stored file opens with the key of the address
+	}
 }
 
 // An edit copies the files of the images it keeps as they are: in the new post's directory, at another place, both

@@ -46,15 +46,19 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
     let done = false
     const show = (url: string) => {
       img.src = url
-      img.onload = () => {
+      // Of a small one that the large one overtook too: this then runs for both. And not img.onload, which PhotoSwipe
+      // takes away when it closes.
+      img.addEventListener('load', () => {
         URL.revokeObjectURL(url)
         if (done) content.onLoaded()
-      }
+      }, { once: true })
     }
     content.state = 'loading'
     img.src = thumb(index).src
-    decrypted(post.image_small_urls[index]).then(url => (done ? URL.revokeObjectURL(url) : show(url)), () => {})
-    decrypted(post.image_urls[index]).then(url => (done = true, show(url)), () => content.onError())
+    const small = decrypted(post.image_small_urls[index]).then(url => (done ? URL.revokeObjectURL(url) : show(url), true), () => false)
+    decrypted(post.image_urls[index]).then(url => (done = true, show(url)),
+      // A small picture is better than none.
+      async () => ((await small) ? content.onLoaded() : content.onError()))
   })
   p.on('uiRegister', () => p.ui!.registerElement({
     name: 'get', appendTo: 'root', isButton: true, html: '获得资源', onClick: () => getFolder(post.folder.id),

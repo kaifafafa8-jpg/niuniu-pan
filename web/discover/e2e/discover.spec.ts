@@ -1,6 +1,6 @@
 import type { Locator } from '@playwright/test'
 import { picture } from '../../e2e-picture'
-import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
+import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, watchMemory, words } from './page'
 
 const film = (v: Locator) => v.evaluate((v: HTMLVideoElement) => ({ paused: v.paused, muted: v.muted, loop: v.loop, at: v.currentTime }))
 async function playing(v: Locator) {
@@ -201,18 +201,90 @@ test('AC68_头像帖子图片视频封面图_解密后显示_密钥不发给stat
 })
 
 test('Rule_图片离屏幕一屏以内才下载_滑远了从内存里放掉_滑回来再显示', async ({ page, app, api }) => {
+  const unused = await watchMemory(page, app)
   api.posts = Array.from({ length: 20 }, (_, i) => images(kol(`作者${i}`), `图${i}`, [900, 1600], [900, 1600], [900, 1600], [900, 1600], [900, 1600], [900, 1600]))
+  // The very first one does not arrive the first time.
+  await page.route(api.posts[0].image_small_urls[0].split('#')[0], r => r.abort(), { times: 1 })
   await open(page)
   const shown = () => app.locator('.strip').evaluateAll(l => l.map(s => [...s.children].filter(i => (i as HTMLImageElement).naturalWidth === 405).length))
-  await expect.poll(async () => (await shown())[0]).toBeGreaterThan(2)
+  const goTo = (post: number) => posts(app).nth(post).evaluate(e => e.scrollIntoView())
+  await expect.poll(async () => (await shown())[0]).toBeGreaterThan(1)
+  await page.waitForTimeout(500)
   const first = await shown()
+  first[0]++ // the one that failed
   expect(first[0]).toBeLessThan(6) // the end of the row is more than a screen away
   expect(first.filter(Boolean).length).toBeLessThan(6)
-  await posts(app).last().evaluate(e => e.scrollIntoView())
+  await goTo(19)
   await expect.poll(async () => (await shown())[19]).toBeGreaterThan(2)
   expect((await shown())[0]).toBe(0)
-  await posts(app).first().evaluate(e => e.scrollIntoView())
+  await goTo(0)
   await expect.poll(shown).toEqual(first)
+
+  // There and back while the pictures there are being decrypted.
+  const asked = api.files.length
+  await goTo(19)
+  await expect.poll(() => api.files.length).toBeGreaterThan(asked + 2)
+  await goTo(0)
+  await page.waitForTimeout(600)
+  await expect.poll(shown).toEqual(first)
+  expect(await unused()).toBe(0)
+})
+
+test('Rule_图片换了地址_晚到的旧图不会盖住新图_页面关掉后从内存里放掉', async ({ page, app, api }) => {
+  const unused = await watchMemory(page, app)
+  const a = kol('山野厨房', { avatar_url: picture('old', 64, 64) })
+  api.posts = [words(a, '饺子')]
+  await open(page)
+  const width = (l: Locator) => l.evaluate((i: HTMLImageElement) => i.naturalWidth)
+  await expect.poll(() => width(posts(app).locator('.avatar'))).toBe(64)
+
+  // The page of the KOL opens with the face of the post; the server knows a newer one.
+  const [oldLoaded, loadOld] = gate(), [answered, answer] = gate()
+  api.hold = call => (call.startsWith('/old/') ? oldLoaded : call.startsWith('GET ') ? answered : undefined)
+  a.avatar_url = picture('new', 48, 48)
+  const asked = api.files.length
+  await posts(app).locator('.face').click()
+  await expect.poll(() => api.files.slice(asked)).toEqual(['/old/64x64.bin'])
+  answer()
+  const face = app.locator('.profile .avatar')
+  await expect.poll(() => width(face)).toBe(48)
+  loadOld()
+  await page.waitForTimeout(500)
+  expect(await width(face)).toBe(48)
+  expect(await unused()).toBe(0)
+
+  await back(page)
+  await expect(face).toHaveCount(0)
+  expect(await unused()).toBe(0)
+})
+
+test('Rule_全屏看图_关掉后从内存里放掉_大图下载失败就留着小图', async ({ page, app, api }) => {
+  const unused = await watchMemory(page, app)
+  api.posts = [images(kol('山野厨房'), '三张图', [900, 1600], [900, 1600], [900, 1600])]
+  await open(page)
+  const front = app.locator('.pswp__item[aria-hidden=false] .pswp__img:not(.pswp__img--placeholder)')
+  const width = () => front.evaluate((i: HTMLImageElement) => i.naturalWidth)
+  for (let i = 0; i < 3; i++) {
+    await posts(app).locator('.strip img').first().click()
+    await expect.poll(width).toBe(900)
+    await back(page)
+    await expect(app.locator('.pswp')).toHaveCount(0)
+  }
+  await page.waitForTimeout(500)
+  expect(await unused()).toBe(0)
+
+  await page.route('**/*-large/*', r => r.abort())
+  await posts(app).locator('.strip img').first().click()
+  await expect.poll(width).toBe(405)
+  await page.waitForTimeout(500)
+  expect(await width()).toBe(405)
+  await expect(app.locator('.pswp__error-msg')).toHaveCount(0)
+  await back(page)
+  await expect(app.locator('.pswp')).toHaveCount(0)
+
+  await page.route('**/*-small/*', r => r.abort())
+  await posts(app).locator('.strip img').first().click()
+  await expect(app.locator('.pswp__error-msg').first()).toHaveText('图片加载失败')
 })
 
 test('AC50_视频滑到后静音循环播放_一次只播一个_之前不下载', async ({ page, app, api }) => {

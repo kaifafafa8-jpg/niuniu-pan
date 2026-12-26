@@ -35,7 +35,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 1. 建桶：大陆地域，读写权限“私有”，打开“阻止公共访问”。这个阿里云账号里不要放别的桶：下面第 4 步会让 CDN 能读这个账号的所有桶。
 2. 建一个 RAM 用户给两台服务器用，只授权这一个桶的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`、`oss:ListObjects`。
 3. 桶上绑定 `oss.static` 并上传它的证书。
-4. 加 CDN 域名 `static`，源站选这个桶，打开“阿里云 OSS 私有 Bucket 回源”（STS 方式）。
+4. 加 CDN 域名 `static`，源站选这个桶，打开“阿里云 OSS 私有 Bucket 回源”（STS 方式），打开 HTTPS 并上传 `static` 的证书。
 5. CDN 的“修改出站响应头”加 `Access-Control-Allow-Origin: *`，“是否允许重复”选不允许。先加这一条再放流量：对已经缓存的文件，要刷新缓存才生效。没有它，三个网页里所有图片都是空白。
 6. 缓存时间不用设，桶里的文件自带 `Cache-Control`（一年）。“状态码过期时间”里 404 设为 0 秒，否则一个文件在存好之前被人访问过，之后一段时间都打不开。
 7. 打开“忽略参数”：不然在地址后面随便加个 `?1`，就能绕过缓存去刷 OSS 的回源流量。
@@ -45,7 +45,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 ### 视频桶和 video（腾讯云）
 
-桶私有，CDN 打开回源鉴权和 A 型鉴权，有效时间必须设为 6 小时（签名时间戳就是 `/play` 签发的时间），返回 `Access-Control-Allow-Origin: *`。签名公式待 T9 实测确认。
+桶私有，CDN 打开 HTTPS 并上传 `video` 的证书，打开回源鉴权和 A 型鉴权，有效时间必须设为 6 小时（签名时间戳就是 `/play` 签发的时间），返回 `Access-Control-Allow-Origin: *`。签名公式待 T9 实测确认。
 
 ### 主服务器
 
@@ -66,7 +66,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `OSS_REGION`、`OSS_BUCKET` | 例如 `cn-hangzhou`（前面没有 `oss-`）、桶名。API 用这个桶删除已删或被替换的媒体，以及编辑帖子时复制保留的图片 |
 | `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 上面那个 RAM 用户的密钥 |
 
-三个网页的产物（构建方法见后面三节）放在 `/srv/niuniu/find`、`drive`、`kol`。都是 hash 路由，不需要回退规则。
+三个网页的产物（构建方法见后面三节）放在 `/srv/niuniu/find`、`drive`、`kol`。都是 hash 路由，不需要回退规则。先删掉 Ubuntu 自带的 `/etc/nginx/sites-enabled/default`，否则和下面的默认站点冲突，Nginx 起不来。
 
 ```nginx
 # /etc/nginx/conf.d/niuniu.conf
@@ -150,7 +150,7 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 - 建一个不能登录、不拥有任何文件的系统用户 `niuniu-sandbox`。ffmpeg、ffprobe、vips 都经 `setpriv`（util-linux）切换到它运行：清空 ambient 和 inheritable 能力、设 no_new_privs、环境变量为空。
 - 转码机自身以普通服务用户运行，只额外授予切换用户和改属主的能力（systemd：`AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_CHOWN`）。这些 ambient 能力在普通 setuid 后会被子进程继承，所以必须经 setpriv 清掉；超时后由沙箱身份执行 `kill` 杀掉整个进程组（转码机没有 CAP_KILL，也不需要）。转码机启动时自检：沙箱进程的 uid/gid、附加组、no_new_privs 和全部能力集，四个媒体工具能否启动，以及超时的沙箱进程能否被杀掉；任何一项不对就拒绝启动。
 - 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。沙箱用户可以联网，同样是契约“已知让步”里接受的风险。
-- 监控数据盘余量：盘满时 ffmpeg 可能照常退出却写出残缺的输出，任务会被判失败（见契约“转码队列”）。
+- 监控数据盘余量，静态桶的本机副本（见“每日备份”）也在这块盘上：盘满时 ffmpeg 可能照常退出却写出残缺的输出，任务会被判失败（见契约“转码队列”）。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。
 
 ```nginx
@@ -174,7 +174,7 @@ server {
 
 ### 每日备份（转码机）
 
-备份全部进一个 Cloudflare R2 桶。R2 的 API 令牌只给这一个桶的读写权限。桶上设两条生命周期规则：前缀 `deleted/` 30 天后删除，前缀 `db/` 30 天后删除。
+备份全部进一个 Cloudflare R2 桶。R2 的 API 令牌只给这一个桶的读写权限。桶上设两条生命周期规则：前缀 `deleted/` 30 天后删除，前缀 `db/` 30 天后删除。再给前缀 `db/` 加一条桶锁（bucket lock）29 天：令牌放在转码机上，这台机器被攻破时，至少数据库备份删不掉。视频和图片的备份不能锁，同步要能改它们。
 
 需要 `rclone`、阿里云的 `ossutil`（2.x）、`age` 和 `mysql-client`。`rclone config` 建两个远端：`cos`（s3 类型，provider 选 TencentCOS）和 `r2`（s3 类型，provider 选 Cloudflare）。`ossutil config` 里填 `oss.static`、地域和密钥，addressing-style 选 `cname`。数据库备份用一个只有 SELECT 的账号，写在 `/root/.my.cnf` 里。
 
@@ -182,8 +182,9 @@ server {
 #!/bin/bash
 # /usr/local/bin/niuniu-backup。每天北京时间 05:00 由 cron 以 root 运行，在 04:00 的每日清理之后（服务器用 UTC 的话写 0 21 * * *）
 set -uo pipefail
+trap '[ $? = 0 ] || logger -p user.err "ALERT niuniu backup failed"' EXIT
 . /etc/niuniu/backup.env # COS_BUCKET（桶名）、OSS_BUCKET、R2_BUCKET、AGE_RECIPIENT（公钥）、DB
-to=r2:$R2_BUCKET day=$(date +%F) failed=0
+to=r2:$R2_BUCKET day=$(date +%F-%H%M) failed=0
 
 # 先导数据库，再拷文件：反过来，两步之间新存的文件就只在数据库里有。
 # 离开这台机器之前就加密好，解密的私钥不在任何服务器上。
@@ -198,11 +199,10 @@ rclone sync "cos:$COS_BUCKET" "$to/video" --backup-dir "$to/deleted/$day/video" 
 ossutil sync "oss://$OSS_BUCKET/" /data/backup/static/ --size-only --delete --force &&
   rclone sync /data/backup/static "$to/static" --backup-dir "$to/deleted/$day/static" --size-only || failed=1
 
-[ $failed = 0 ] || logger -p user.err "ALERT niuniu backup failed"
 exit $failed
 ```
 
-恢复数据库：`age -d -i <私钥文件> 2026-12-26.sql.gz.age | gunzip | mysql <库名>`。上线前真的恢复一次，没恢复过的备份不算备份。
+恢复数据库：`age -d -i <私钥文件> 2026-12-26-0500.sql.gz.age | gunzip | mysql <库名>`。上线前真的恢复一次，没恢复过的备份不算备份。
 
 ### 你离线保存的三把钥匙
 
