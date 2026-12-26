@@ -234,25 +234,28 @@ aws cloudwatch put-metric-alarm --region ap-east-1 --alarm-name niuniu-backup --
 
 两个程序的日志里，含 `ALERT` 的行也必须有人收到（金额不对的订单、每日清理中止）：把日志接进 CloudWatch Logs，建一个匹配 `ALERT` 的指标筛选器，大于 0 就发到同一个主题。
 
-**恢复。** 上线前三样都真的恢复一次，没恢复过的备份不算备份。先停掉每日备份，全部恢复完再打开：对着空桶跑一次，会把 R2 上的备份全移进 `deleted/`。
+**恢复。** 上线前三样都真的恢复一次，没恢复过的备份不算备份。一律恢复到新建的空桶和空库，演练也是，不要写进正在用的。
 
-在转码机上执行。数据库要用 RDS 的管理员账号（会先删掉同名的表），私钥临时拷上去，用完删掉。演练时恢复到另一个库，例如先建一个 `niuniu_test`，不要写进正在用的 `niuniu`。
+1. 停掉每日备份：对着空桶跑一次，会把 R2 上的备份全移进 `deleted/`。
+2. 给两家云的子账号授权新桶。新的静态桶绑上域名（出了事故就把 `oss.static` 从旧桶改绑过来，演练就另用一个子域名），`ossutil config` 的 endpoint 填它。
+3. 在转码机上执行下面的命令。数据库用 RDS 的管理员账号，私钥临时拷上去，用完删掉。
+4. 用前面“验证”的命令看一张图和一个帖子视频：`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
+5. 如果是真的换桶换库：改两家 CDN 的源站、两台服务器的环境变量和 `backup.env`，再打开每日备份。
 
 ```sh
 . /etc/niuniu/backup.env
 # 数据库
+rclone lsf "r2:$R2_BUCKET/db/"
 rclone copy "r2:$R2_BUCKET/db/<文件名>" .
-age -d -i <私钥文件> <文件名> | gunzip | mysql -h <RDS 地址> -u <管理员> -p <库名>
-# 视频，到新的桶
-rclone copy "r2:$R2_BUCKET/video" "cos:$COS_BUCKET"
-# 图片和帖子视频，到新的桶。Cache-Control 不在备份里，要重新写上
-rclone copy "r2:$R2_BUCKET/static" /data/backup/static
-ossutil sync /data/backup/static/ "oss://$OSS_BUCKET/" --cache-control "public, max-age=31536000, immutable"
+age -d -i <私钥文件> <文件名> | gunzip | mysql -h <RDS 地址> -u <管理员> -p <新的库>
+# 视频
+rclone copy "r2:$R2_BUCKET/video" "cos:<新的视频桶>"
+# 图片和帖子视频。Cache-Control 不在备份里，要重新写上
+rclone copy "r2:$R2_BUCKET/static" /data/backup/restore
+ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "public, max-age=31536000, immutable"
 ```
 
-- 桶被清空之后备份已经跑过的话，文件不在 `video`、`static` 下，在 `deleted/<那一天>/video`、`deleted/<那一天>/static` 下：把命令里的来源换成它，30 天内要拷走。
-- 换了新桶，先给两家云的子账号授权新桶，再改 `backup.env`、两台服务器的环境变量和 `ossutil config`，最后才打开每日备份。
-- 恢复静态桶之后，用前面“验证”的命令看一张图和一个帖子视频，`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
+桶被清空之后备份已经跑过的话，文件不在 `video`、`static` 下，在 `deleted/<那一天>/video`、`deleted/<那一天>/static` 下：把来源换成它，30 天内要拷走。
 
 ### 你离线保存的三把钥匙
 
