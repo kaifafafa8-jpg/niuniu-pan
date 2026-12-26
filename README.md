@@ -26,9 +26,27 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `oss.static` | 静态桶的外网域名（OSS 控制台“域名管理”里绑定） |
 | `video` | 腾讯云 CDN 给的 CNAME |
 
-先办最慢的：**static 和 video 的备案。** static 没备案，`oss.static` 就绑不上，转码机一张图片都存不进去。在那之前内部测试可以先建一个香港地域的桶（不要备案），`OSS_HOST` 填 `<桶名>.oss-cn-hongkong.aliyuncs.com`，`OSS_REGION` 填 `cn-hongkong`，代码不用改；换回大陆的桶时把文件拷过去。
+先办最慢的：**static 和 video 的备案。** static 没备案，`oss.static` 就绑不上，转码机一张图片都存不进去。在那之前内部测试可以先建一个香港地域的桶（不要备案），`OSS_HOST` 填 `<桶名>.oss-cn-hongkong.aliyuncs.com`，`OSS_REGION` 填 `cn-hongkong`，`static` 的 CDN 加速区域选“全球（不包含中国内地）”（也不要备案），代码不用改；换回大陆的桶时按“恢复”里的命令把文件拷过去。
 
-每个域名单独申请证书，不要合成一张：证书是公开可查的，合成一张等于公布这几个域名是一家的。
+每个域名单独申请证书，不要合成一张：证书是公开可查的，合成一张等于公布这几个域名是一家的。一共 7 张，用 DNS 验证签发；服务器上的 4 张让签发工具自动续期，传到控制台的 3 张（`oss.static`、`static`、`video`）要自己记到期日，过期的那天所有图片或视频一起打不开。
+
+### 数据库（AWS RDS 香港，MySQL 8.4）
+
+安全组只放行主服务器和转码机。用 RDS 的管理员账号执行：
+
+```sql
+CREATE DATABASE niuniu CHARACTER SET utf8mb4;
+CREATE USER app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON niuniu.* TO app;
+CREATE USER backup IDENTIFIED BY '…';  -- 每日备份用
+GRANT SELECT ON niuniu.* TO backup;
+
+-- 下面的要等 API 第一次启动、把表建好之后再执行
+CREATE USER worker IDENTIFIED BY '…';  -- 转码机用
+GRANT SELECT, UPDATE ON niuniu.videos TO worker;
+GRANT SELECT, UPDATE ON niuniu.kols TO worker;
+GRANT SELECT, UPDATE, DELETE ON niuniu.posts TO worker;  -- DELETE：帖子编辑完成时删除被取代的旧记录
+```
 
 ### 静态桶和 static（阿里云）
 
@@ -61,7 +79,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
 | `CONTENT_MASTER_KEY` | 内容主密钥（版本 1），十六进制，恰好 32 字节。解开 `videos.enc_key`，并推导图片的密钥；转码机用同一把 |
 | `COS_VIDEO_BUCKET` | 视频桶的访问地址，例如 `https://name-1250000000.cos.ap-shanghai.myqcloud.com`。API 只用它删除已删视频的分片 |
-| `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥，只授权这一个桶 |
+| `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥，只授权这一个桶的 `GetBucket`、`PutObject`、`DeleteMultipleObjects`，备份还要 `GetObject`、`HeadObject` |
 | `OSS_HOST` | `oss.static`，不带 `https://` |
 | `OSS_REGION`、`OSS_BUCKET` | 例如 `cn-hangzhou`（前面没有 `oss-`）、桶名。API 用这个桶删除已删或被替换的媒体，以及编辑帖子时复制保留的图片 |
 | `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 上面那个 RAM 用户的密钥 |
@@ -116,7 +134,9 @@ location / {
   add_header Cache-Control $page_cache;
 }
 # 不传 Host，所有接口都是 404；不设 X-Real-IP，所有人共用一个限流计数。
+# 播放列表和密钥的地址里有签名，不能进日志；API 自己记了一份不带参数的。
 location /api/ {
+  access_log off;
   proxy_pass http://127.0.0.1:8080;
   proxy_set_header Host $host;
   proxy_set_header X-Real-IP $remote_addr;
@@ -131,7 +151,7 @@ CSP 里 `img-src` 的 `blob:` 是解密后的图片，`connect-src` 的 static �
 
 | 变量 | 说明 |
 | --- | --- |
-| `MYSQL_DSN` | 转码机自己的数据库账号：只授予 `videos`、`posts`、`kols` 三张表的 SELECT 和 UPDATE，外加 `posts` 的 DELETE（帖子编辑完成时删除被取代的旧记录） |
+| `MYSQL_DSN` | 用 `worker` 账号 |
 | `BACKEND_HOST` | 与 API 相同。tus 入口在 `upload.backend`，只允许 `https://kol.backend` 跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子媒体的目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
@@ -176,20 +196,20 @@ server {
 
 备份全部进一个 Cloudflare R2 桶。R2 的 API 令牌只给这一个桶的读写权限。桶上设两条生命周期规则：前缀 `deleted/` 30 天后删除，前缀 `db/` 30 天后删除。再给前缀 `db/` 加一条桶锁（bucket lock）29 天：令牌放在转码机上，这台机器被攻破时，至少数据库备份删不掉。视频和图片的备份不能锁，同步要能改它们。
 
-需要 `rclone`、阿里云的 `ossutil`（2.x）、`age` 和 `mysql-client`。`rclone config` 建两个远端：`cos`（s3 类型，provider 选 TencentCOS）和 `r2`（s3 类型，provider 选 Cloudflare）。`ossutil config` 里填 `oss.static`、地域和密钥，addressing-style 选 `cname`。数据库备份用一个只有 SELECT 的账号，写在 `/root/.my.cnf` 里。
+需要 `rclone`、阿里云的 `ossutil`（2.x）、`age` 和 `mysql-client`。`rclone config` 建两个远端：`cos`（s3 类型，provider 选 TencentCOS）和 `r2`（s3 类型，provider 选 Cloudflare，加上 `no_check_bucket = true`：令牌没有建桶的权限，不加会上传失败）。`ossutil config` 里填 `oss.static`、地域和密钥，addressing-style 选 `cname`。数据库的 `backup` 账号写在 `/root/.my.cnf` 里。还需要 `aws` 命令行，并给转码机的 IAM 角色 `cloudwatch:PutMetricData` 权限，用来报平安。
 
 ```sh
 #!/bin/bash
 # /usr/local/bin/niuniu-backup。每天北京时间 05:00 由 cron 以 root 运行，在 04:00 的每日清理之后（服务器用 UTC 的话写 0 21 * * *）
 set -uo pipefail
-trap '[ $? = 0 ] || logger -p user.err "ALERT niuniu backup failed"' EXIT
 . /etc/niuniu/backup.env # COS_BUCKET（桶名）、OSS_BUCKET、R2_BUCKET、AGE_RECIPIENT（公钥）、DB
-to=r2:$R2_BUCKET day=$(date +%F-%H%M) failed=0
+to=r2:$R2_BUCKET day=$(date +%F-%H%M) dump=/data/backup/db.sql.gz.age failed=0
+mkdir -p /data/backup
 
 # 先导数据库，再拷文件：反过来，两步之间新存的文件就只在数据库里有。
-# 离开这台机器之前就加密好，解密的私钥不在任何服务器上。
-mysqldump --single-transaction --no-tablespaces --set-gtid-purged=OFF "$DB" | gzip | age -r "$AGE_RECIPIENT" |
-  rclone rcat "$to/db/$day.sql.gz.age" || failed=1
+# 落盘之前就加密好，解密的私钥不在任何服务器上。导出成功才上传，否则 db/ 里会是打得开的空文件。
+mysqldump --single-transaction --no-tablespaces --set-gtid-purged=OFF "$DB" | gzip | age -r "$AGE_RECIPIENT" > $dump &&
+  rclone copyto $dump "$to/db/$day.sql.gz.age" || failed=1
 
 # 源文件被删时，备份里的那一份移到 deleted/，留 30 天。
 # 比内容，不能只比大小：转码重跑会用新的密钥写同名的分片，大小不变。
@@ -199,10 +219,33 @@ rclone sync "cos:$COS_BUCKET" "$to/video" --backup-dir "$to/deleted/$day/video" 
 ossutil sync "oss://$OSS_BUCKET/" /data/backup/static/ --size-only --delete --force &&
   rclone sync /data/backup/static "$to/static" --backup-dir "$to/deleted/$day/static" --size-only || failed=1
 
-exit $failed
+# 报平安。出错、中途退出、cron 根本没跑，都收不到这一条，一样会报警。
+[ $failed = 0 ] && aws cloudwatch put-metric-data --region ap-east-1 --namespace niuniu --metric-name backup --value 1
 ```
 
-恢复数据库：`age -d -i <私钥文件> 2026-12-26-0500.sql.gz.age | gunzip | mysql <库名>`。上线前真的恢复一次，没恢复过的备份不算备份。
+**报警。** 26 小时没收到平安就发邮件。不做这一步，备份坏了没人知道，30 天后好的那些也删完了（SNS 主题在控制台建，订阅你的邮箱）：
+
+```sh
+aws cloudwatch put-metric-alarm --region ap-east-1 --alarm-name niuniu-backup --namespace niuniu --metric-name backup \
+  --statistic Sum --period 3600 --evaluation-periods 26 --threshold 1 --comparison-operator LessThanThreshold \
+  --treat-missing-data breaching --alarm-actions <SNS 主题的 ARN>
+```
+
+两个程序的日志里，含 `ALERT` 的行也必须有人收到（金额不对的订单、每日清理中止）：把日志接进 CloudWatch Logs，建一个匹配 `ALERT` 的指标筛选器，大于 0 就发到同一个主题。
+
+**恢复。** 上线前三样都真的恢复一次，没恢复过的备份不算备份。先停掉每日备份，全部恢复完再打开：对着空桶跑一次，会把 R2 上的备份全移进 `deleted/`。
+
+```sh
+# 数据库
+age -d -i <私钥文件> 2026-12-26-0500.sql.gz.age | gunzip | mysql niuniu
+# 视频，到新的桶
+rclone copy "r2:$R2_BUCKET/video" "cos:$COS_BUCKET"
+# 图片和帖子视频，到新的桶。Cache-Control 不在备份里，要重新写上
+rclone copy "r2:$R2_BUCKET/static" /data/backup/static
+ossutil sync /data/backup/static/ "oss://$OSS_BUCKET/" --cache-control "public, max-age=31536000, immutable"
+```
+
+恢复静态桶之后，用前面“验证”的命令看一张图和一个帖子视频，`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
 
 ### 你离线保存的三把钥匙
 
