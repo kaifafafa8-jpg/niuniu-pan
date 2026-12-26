@@ -220,8 +220,15 @@ test('Rule_图片离屏幕一屏以内才下载_滑远了从内存里放掉_滑�
   await goTo(0)
   await expect.poll(shown).toEqual(first)
 
+  // The same list again: nothing is downloaded a second time.
+  let asked = api.files.length
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await expect.poll(() => api.calls.filter(c => c.startsWith('GET /feed')).length).toBe(2)
+  await page.waitForTimeout(300)
+  expect(api.files.length).toBe(asked)
+
   // There and back while the pictures there are being decrypted.
-  const asked = api.files.length
+  asked = api.files.length
   await goTo(19)
   await expect.poll(() => api.files.length).toBeGreaterThan(asked + 2)
   await goTo(0)
@@ -264,14 +271,18 @@ test('Rule_全屏看图_关掉后从内存里放掉_大图下载失败就留着�
   await open(page)
   const front = app.locator('.pswp__item[aria-hidden=false] .pswp__img:not(.pswp__img--placeholder)')
   const width = () => front.evaluate((i: HTMLImageElement) => i.naturalWidth)
-  for (let i = 0; i < 3; i++) {
+  for (const smallIsLate of [false, false, true]) {
+    const [loaded, load] = gate()
+    api.hold = call => (smallIsLate && call.includes('-small/') ? loaded : undefined)
     await posts(app).locator('.strip img').first().click()
     await expect.poll(width).toBe(900)
+    load()
+    await page.waitForTimeout(500)
+    expect(await width()).toBe(900)
+    expect(await unused()).toBe(0)
     await back(page)
     await expect(app.locator('.pswp')).toHaveCount(0)
   }
-  await page.waitForTimeout(500)
-  expect(await unused()).toBe(0)
 
   await page.route('**/*-large/*', r => r.abort())
   await posts(app).locator('.strip img').first().click()

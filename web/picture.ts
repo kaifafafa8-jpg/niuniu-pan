@@ -56,6 +56,7 @@ export function pictures(scroller: string) {
     observer.observe(el)
     watched.set(el, () => {
       observer.disconnect()
+      observer.takeRecords() // WebKit still delivers what it has seen by now, which would start a download
       drop()
     })
   }

@@ -54,6 +54,7 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
       }, { once: true })
     }
     content.state = 'loading'
+    img.alt = ''
     img.src = thumb(index).src
     const small = decrypted(post.image_small_urls[index]).then(url => (done ? URL.revokeObjectURL(url) : show(url), true), () => false)
     decrypted(post.image_urls[index]).then(url => (done = true, show(url)),
