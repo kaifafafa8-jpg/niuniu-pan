@@ -20,7 +20,8 @@ func TestOSS(t *testing.T) {
 	var got []string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if auth := r.Header.Get("Authorization"); r.Host != "oss.example.com" || !strings.HasPrefix(auth, "OSS4-HMAC-SHA256 Credential=id/") {
+		if auth := r.Header.Get("Authorization"); r.Host != "oss.example.com" || !strings.HasPrefix(auth, "OSS4-HMAC-SHA256 Credential=id/") ||
+			!strings.Contains(auth, "/cn-hangzhou/oss/aliyun_v4_request") {
 			t.Errorf("%s %s on %s, signed %q", r.Method, r.URL, r.Host, auth)
 		}
 		q := r.URL.Query()

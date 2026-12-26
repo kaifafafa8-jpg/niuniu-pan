@@ -25,8 +25,9 @@ type Bucket struct {
 }
 
 type entry struct {
-	data     []byte
-	modified time.Time
+	data        []byte
+	contentType string
+	modified    time.Time
 }
 
 func NewBucket() *Bucket { return &Bucket{objects: map[string]entry{}, Now: time.Now} }
@@ -42,7 +43,7 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.ReadSeeker, conten
 		return err
 	}
 	b.mu.Lock()
-	b.objects[key] = entry{data: data, modified: b.Now()}
+	b.objects[key] = entry{data: data, contentType: contentType, modified: b.Now()}
 	b.mu.Unlock()
 	if b.OnPut != nil {
 		b.OnPut(key)
@@ -62,7 +63,7 @@ func (b *Bucket) Copy(ctx context.Context, from, to string) error {
 	if !ok {
 		return errors.New("copy: no object " + from)
 	}
-	b.objects[to] = entry{data: e.data, modified: b.Now()}
+	b.objects[to] = entry{data: e.data, contentType: e.contentType, modified: b.Now()}
 	return nil
 }
 
@@ -98,6 +99,13 @@ func (b *Bucket) Get(key string) []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.objects[key].data
+}
+
+// Type returns the content type an object was stored with.
+func (b *Bucket) Type(key string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.objects[key].contentType
 }
 
 // Keys lists the keys under prefix, sorted.

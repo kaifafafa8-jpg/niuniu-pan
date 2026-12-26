@@ -118,14 +118,20 @@ func TestAC67_PostImagesComeInTwoSizes(t *testing.T) {
 // gave out opens it.
 func TestAC68_CDNSeesNoPictures(t *testing.T) {
 	we := newWorkerEnv(t)
-	addresses, _ := we.uploadEveryPicture()
+	addresses, keys := we.uploadEveryPicture()
 	for _, a := range addresses {
-		_, key, _ := strings.Cut(a, "#")
-		if key == "" || strings.Contains(objectOf(a), key) {
-			t.Errorf("the request for %s holds its key", a)
+		want := keys[0]
+		if strings.HasPrefix(objectOf(a), "covers/") {
+			want = keys[1]
+		}
+		if _, key, _ := strings.Cut(a, "#"); key != want || strings.Contains(objectOf(a), key) {
+			t.Errorf("%s: want the key %s, and only after the #", a, want)
 		}
 		if kind := http.DetectContentType(we.static.Get(objectOf(a))); strings.HasPrefix(kind, "image/") {
 			t.Errorf("%s is stored as %s", objectOf(a), kind)
+		}
+		if typ := we.static.Type(objectOf(a)); typ != "application/octet-stream" {
+			t.Errorf("%s is stored with the type %s", objectOf(a), typ)
 		}
 		if img := we.picture(a); !bytes.HasPrefix(img, []byte("RIFF")) {
 			t.Errorf("%s opens to %.8q", a, img)
