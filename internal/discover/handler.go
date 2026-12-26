@@ -16,11 +16,11 @@ import (
 )
 
 type Handler struct {
-	Store      *Store
-	Users      *user.Store
-	Now        func() time.Time
-	StaticHost string
-	// PostDirKey derives posts' public directory names; DiscoverKey verifies discover_token.
+	Store *Store
+	Users *user.Store
+	Now   func() time.Time
+	URLs  media.StaticURLs
+	// PostDirKey derives posts' directory names; DiscoverKey verifies discover_token.
 	PostDirKey, DiscoverKey []byte
 	// AuthFails is the per-IP 401 budget shared with every other 401 source.
 	AuthFails *httpx.Limiter
@@ -37,8 +37,8 @@ type FolderBrief struct {
 	Name string `json:"name"`
 }
 
-func kolBrief(staticHost string, id uint64, name string, avatarKey *string) KolBrief {
-	return KolBrief{ID: strconv.FormatUint(id, 10), Name: name, AvatarURL: media.AvatarURL(staticHost, id, avatarKey)}
+func kolBrief(urls media.StaticURLs, id uint64, name string, avatarKey *string) KolBrief {
+	return KolBrief{ID: strconv.FormatUint(id, 10), Name: name, AvatarURL: urls.Avatar(id, avatarKey)}
 }
 
 // Post is the contract's Post object; KolPost embeds it. The database holds media_sizes as the API sends it.
@@ -48,6 +48,7 @@ type Post struct {
 	Text           string          `json:"text"`
 	MediaType      int             `json:"media_type"`
 	ImageURLs      []string        `json:"image_urls"`
+	ImageSmallURLs []string        `json:"image_small_urls"`
 	VideoURL       *string         `json:"video_url"`
 	VideoPosterURL *string         `json:"video_poster_url"`
 	MediaSizes     json.RawMessage `json:"media_sizes"`
@@ -57,16 +58,17 @@ type Post struct {
 }
 
 // JSON renders the row. Media URLs are derived from ids (the database stores no paths).
-func (p PostRow) JSON(staticHost string, postDirKey []byte) Post {
-	images, video, poster := media.PostURLs(staticHost, media.PostPrefix(p.ID, sign.PostDir(postDirKey, p.ID)), p.MediaType, p.MediaCount)
+func (p PostRow) JSON(urls media.StaticURLs, postDirKey []byte) Post {
+	m := urls.Post(p.KolID, media.PostPrefix(p.ID, sign.PostDir(postDirKey, p.ID)), p.MediaType, p.MediaCount)
 	return Post{
 		ID:             strconv.FormatUint(p.ID, 10),
-		Kol:            kolBrief(staticHost, p.KolID, p.KolName, p.AvatarKey),
+		Kol:            kolBrief(urls, p.KolID, p.KolName, p.AvatarKey),
 		Text:           p.Text,
 		MediaType:      p.MediaType,
-		ImageURLs:      images,
-		VideoURL:       video,
-		VideoPosterURL: poster,
+		ImageURLs:      m.Images,
+		ImageSmallURLs: m.SmallImages,
+		VideoURL:       m.Video,
+		VideoPosterURL: m.Poster,
 		MediaSizes:     p.MediaSizes,
 		Folder:         FolderBrief{ID: strconv.FormatUint(p.FolderID, 10), Name: p.FolderName},
 		PublishedAt:    p.PublishedAt,
@@ -120,7 +122,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		out.NextCursor = &c
 	}
 	for _, row := range rows {
-		out.Items = append(out.Items, row.JSON(h.StaticHost, h.PostDirKey))
+		out.Items = append(out.Items, row.JSON(h.URLs, h.PostDirKey))
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -160,7 +162,7 @@ func (h *Handler) ListFollows(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []KolBrief{}
 	for _, k := range rows {
-		items = append(items, kolBrief(h.StaticHost, k.ID, k.Name, k.AvatarKey))
+		items = append(items, kolBrief(h.URLs, k.ID, k.Name, k.AvatarKey))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -187,7 +189,7 @@ func (h *Handler) GetKol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"id": strconv.FormatUint(k.ID, 10), "name": k.Name, "avatar_url": media.AvatarURL(h.StaticHost, k.ID, k.AvatarKey),
+		"id": strconv.FormatUint(k.ID, 10), "name": k.Name, "avatar_url": h.URLs.Avatar(k.ID, k.AvatarKey),
 		"bio": k.Bio, "fans": k.Fans, "followed": k.Followed,
 	})
 }

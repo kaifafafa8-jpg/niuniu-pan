@@ -13,35 +13,17 @@ import (
 	"time"
 )
 
-// AvatarURL is the public avatar of a KOL, or nil when none was uploaded yet.
-func AvatarURL(staticHost string, kolID uint64, avatarKey *string) *string {
-	if avatarKey == nil {
-		return nil
-	}
-	u := "https://" + staticHost + "/" + AvatarObject(kolID, *avatarKey)
-	return &u
-}
-
-// AvatarObject is the public-bucket key of a KOL avatar.
+// AvatarObject is the static bucket's key of a KOL avatar.
 func AvatarObject(kolID uint64, avatarKey string) string {
-	return "kols/" + strconv.FormatUint(kolID, 10) + "/" + avatarKey + ".webp"
-}
-
-// CoverURL is the public cover of a folder video, or nil when none was uploaded.
-func CoverURL(staticHost string, videoID uint64, coverKey *string) *string {
-	if coverKey == nil {
-		return nil
-	}
-	u := "https://" + staticHost + "/" + CoverObject(videoID, *coverKey)
-	return &u
+	return "kols/" + strconv.FormatUint(kolID, 10) + "/" + avatarKey + ".bin"
 }
 
 // CoverPrefix holds every cover file of one video: the current one, and a replaced one until it is removed.
 func CoverPrefix(videoID uint64) string { return "covers/" + strconv.FormatUint(videoID, 10) + "/" }
 
-// CoverObject is the public-bucket key of a video cover.
+// CoverObject is the static bucket's key of a video cover.
 func CoverObject(videoID uint64, coverKey string) string {
-	return CoverPrefix(videoID) + coverKey + ".webp"
+	return CoverPrefix(videoID) + coverKey + ".bin"
 }
 
 // Post media types (posts.media_type).
@@ -51,40 +33,31 @@ const (
 	PostVideo  = 2
 )
 
-// PostPrefix holds every public object of one post; dir is sign.PostDir of the post id.
+// PostPrefix holds every object of one post; dir is sign.PostDir of the post id.
 func PostPrefix(postID uint64, dir string) string {
 	return "posts/" + strconv.FormatUint(postID, 10) + "-" + dir + "/"
 }
 
-// PostImageObject is image n (0-based, the upload slot) of a post.
-func PostImageObject(prefix string, n int) string { return prefix + "img/" + strconv.Itoa(n) + ".webp" }
+// PostImageObject is image n (0-based, the upload slot) of a post in full size.
+func PostImageObject(prefix string, n int) string {
+	return prefix + "img/" + strconv.Itoa(n) + "-large.bin"
+}
+
+// PostSmallImageObject is image n in the size the lists show.
+func PostSmallImageObject(prefix string, n int) string {
+	return prefix + "img/" + strconv.Itoa(n) + "-small.bin"
+}
 
 // PostVideoObject is the faststart mp4 of a video post.
 func PostVideoObject(prefix string) string { return prefix + "video.mp4" }
 
 // PostPosterObject is the first frame of a video post, shown until the video plays.
-func PostPosterObject(prefix string) string { return prefix + "poster.webp" }
-
-// PostURLs derives the public URLs of a post's media; images is empty, never nil, when there are none.
-func PostURLs(staticHost, prefix string, mediaType, count int) (images []string, video, poster *string) {
-	images = []string{}
-	base := "https://" + staticHost + "/"
-	switch mediaType {
-	case PostImages:
-		for n := range count {
-			images = append(images, base+PostImageObject(prefix, n))
-		}
-	case PostVideo:
-		v, p := base+PostVideoObject(prefix), base+PostPosterObject(prefix)
-		video, poster = &v, &p
-	}
-	return images, video, poster
-}
+func PostPosterObject(prefix string) string { return prefix + "poster.bin" }
 
 // VideoPrefix holds every object of one paid video.
 func VideoPrefix(videoID uint64) string { return "videos/" + strconv.FormatUint(videoID, 10) + "/" }
 
-// SegmentObject is the private-bucket key of HLS segment n (0-based) of a paid video.
+// SegmentObject is the video bucket's key of HLS segment n (0-based) of a paid video.
 func SegmentObject(videoID uint64, n int) string {
 	return VideoPrefix(videoID) + strconv.Itoa(n) + ".ts"
 }
@@ -92,8 +65,8 @@ func SegmentObject(videoID uint64, n int) string {
 // cdnAuthWindow is the validity configured in the CDN console for type-A auth (assumption, T9).
 const cdnAuthWindow = 6 * time.Hour
 
-// SegmentURL is the CDN-signed address of HLS segment n of a paid video: videos/{id}/{n}.ts on domain3,
-// valid until exp.
+// SegmentURL is the CDN-signed address of HLS segment n of a paid video: videos/{id}/{n}.ts on the video
+// domain, valid until exp.
 //
 // UNVERIFIED until spike T9; everything T9 may change is inside this function. It implements Tencent CDN
 // type-A auth as documented (sign=timestamp-rand-uid-md5("/path-timestamp-rand-uid-key")), where the
@@ -101,11 +74,11 @@ const cdnAuthWindow = 6 * time.Hour
 // timestamp is exp - cdnAuthWindow. rand and uid are fixed to "0": the key, not randomness, prevents
 // forgery, and fixed values keep a segment's URL identical within a play window. T9 must confirm the
 // formula, the parameter name, the timestamp/expiry semantics and "ignore query string when caching".
-func SegmentURL(cdnHost, cdnKey string, videoID uint64, n int, exp time.Time) string {
+func SegmentURL(host, authKey string, videoID uint64, n int, exp time.Time) string {
 	path := "/" + SegmentObject(videoID, n)
 	ts := strconv.FormatInt(exp.Add(-cdnAuthWindow).Unix(), 10)
-	sum := md5.Sum([]byte(path + "-" + ts + "-0-0-" + cdnKey))
-	return "https://" + cdnHost + path + "?sign=" + ts + "-0-0-" + hex.EncodeToString(sum[:])
+	sum := md5.Sum([]byte(path + "-" + ts + "-0-0-" + authKey))
+	return "https://" + host + path + "?sign=" + ts + "-0-0-" + hex.EncodeToString(sum[:])
 }
 
 // contentKeyVersion is the only content master key so far; the version byte exists so a key rotation

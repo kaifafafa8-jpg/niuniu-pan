@@ -10,7 +10,8 @@ export type Post = {
   kol: Kol
   text: string
   media_type: 0 | 1 | 2 // text only, images, one video
-  image_urls: string[]
+  image_urls: string[] // for the whole screen
+  image_small_urls: string[] // the same ones, for the list
   video_url: string | null
   video_poster_url: string | null
   // One per image, or the video's: the page reserves the room before anything has loaded.

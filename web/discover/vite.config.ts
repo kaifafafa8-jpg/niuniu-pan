@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-// Served by Nginx as static files at the root of https://<domain1>/, the host of the discover API, and
+// Served by Nginx as static files at the root of https://<FIND_HOST>/, the host of the discover API, and
 // shown in an iframe of the shell. Same floor as the shell: iOS 15 and Android system WebView 90.
 export default defineConfig({
   plugins: [vue()],
@@ -10,7 +10,7 @@ export default defineConfig({
   preview: {
     headers: {
       'Content-Security-Policy':
-        "default-src 'self'; img-src 'self' https://static.test; media-src https://static.test; " +
+        "default-src 'self'; connect-src 'self' https://static.test; img-src 'self' blob:; media-src https://static.test; " +
         "object-src 'none'; base-uri 'none'; frame-ancestors https://shell.test",
     },
   },

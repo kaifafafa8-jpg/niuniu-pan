@@ -96,14 +96,14 @@ func TestAC16_KolLoginIsSeparateFromUsers(t *testing.T) {
 		t.Fatalf("latest kol token got %d", st)
 	}
 	// The KOL API accepts only its own origin (v1.3): not the discover page, and not the user shell either.
-	for _, origin := range []string{"https://" + discoverHost, "https://" + driveHost} {
+	for _, origin := range []string{"https://" + findHost, "https://" + driveHost} {
 		st, out = e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: origin})
 		expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
 	}
 	if st, _ := e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: "https://" + kolHost}); st != http.StatusOK {
 		t.Fatalf("kol origin got %d", st)
 	}
-	st, out = e.do(call{host: discoverHost, method: "GET", path: "/api/v1/kol/me", token: second})
+	st, out = e.do(call{host: findHost, method: "GET", path: "/api/v1/kol/me", token: second})
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 }
 
@@ -202,7 +202,7 @@ func TestAC17_KolEditsProfileAndSeesFans(t *testing.T) {
 	e.kolDo(k, "PATCH", "/me", map[string]string{"name": strings.Repeat("名", 32)}, http.StatusOK)
 
 	up := e.kolDo(k, "POST", "/me/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)
-	if up["url"] != "https://upload."+driveHost+"/files/" || up["max_bytes"] != float64(2<<20) ||
+	if up["url"] != "https://upload."+backendHost+"/files/" || up["max_bytes"] != float64(2<<20) ||
 		up["expires_at"] != e.now.Add(24*time.Hour).Format(time.RFC3339) {
 		t.Fatalf("avatar upload = %v", up)
 	}

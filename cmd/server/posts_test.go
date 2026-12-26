@@ -74,7 +74,7 @@ func (e *env) postPrefix(id string) string {
 
 func (e *env) feedIDs(query string) string {
 	e.t.Helper()
-	st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed" + query})
+	st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed" + query})
 	if st != http.StatusOK {
 		e.t.Fatalf("feed%s = %d %v", query, st, out)
 	}
@@ -139,8 +139,11 @@ func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 	if post["status"] != 1.0 || post["published_at"] != nil || post["text"] != "" {
 		t.Fatalf("image post = %v", post)
 	}
-	if len(post["image_urls"].([]any)) != 9 || !strings.HasPrefix(post["image_urls"].([]any)[8].(string), "https://"+staticHost+"/"+e.postPrefix(post["id"].(string))+"img/8.webp") {
-		t.Fatalf("image urls = %v", post["image_urls"])
+	for field, name := range map[string]string{"image_urls": "img/8-large.bin", "image_small_urls": "img/8-small.bin"} {
+		urls := post[field].([]any)
+		if len(urls) != 9 || !strings.HasPrefix(urls[8].(string), "https://"+staticHost+"/"+e.postPrefix(post["id"].(string))+name+"#") {
+			t.Fatalf("%s = %v", field, urls)
+		}
 	}
 }
 
@@ -205,7 +208,7 @@ func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
 	if st := we.postStatus(id); st != 5 {
 		t.Fatalf("after both images: status %d", st)
 	}
-	st, out = we.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
+	st, out = we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	items := out["items"].([]any)
 	if st != http.StatusOK || len(items) != 1 {
 		t.Fatalf("feed = %d %v", st, out)
@@ -214,9 +217,8 @@ func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
 	if p["id"] != id || p["text"] != "两张图" || p["media_type"] != 1.0 || p["published_at"] != we.now.Format(time.RFC3339) || p["status"] != nil {
 		t.Fatalf("feed post = %v", p)
 	}
-	for _, url := range p["image_urls"].([]any) {
-		obj := strings.TrimPrefix(url.(string), "https://"+staticHost+"/")
-		if !bytes.HasPrefix(we.public.Get(obj), []byte("RIFF")) {
+	for _, url := range append(p["image_urls"].([]any), p["image_small_urls"].([]any)...) {
+		if !bytes.HasPrefix(we.picture(url), []byte("RIFF")) {
 			t.Fatalf("%s is not a stored webp", url)
 		}
 	}
@@ -245,10 +247,10 @@ func TestAC23_VideoPostPublishesAfterTranscode(t *testing.T) {
 	if st := we.postStatus(id); st != 5 {
 		t.Fatalf("after transcode: status %d, want 5", st)
 	}
-	_, out := we.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
+	_, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	p := out["items"].([]any)[0].(map[string]any)
-	obj := strings.TrimPrefix(p["video_url"].(string), "https://"+staticHost+"/")
-	data := we.public.Get(obj)
+	obj := objectOf(p["video_url"])
+	data := we.static.Get(obj)
 	moov, mdat := bytes.Index(data, []byte("moov")), bytes.Index(data, []byte("mdat"))
 	if obj != we.postPrefix(id)+"video.mp4" || moov < 0 || mdat < 0 || moov > mdat {
 		t.Fatalf("%s: %d bytes, moov at %d, mdat at %d: not a faststart mp4", obj, len(data), moov, mdat)
@@ -288,9 +290,11 @@ func TestRule_PostComplete(t *testing.T) {
 	// only the row lock stands between them and lost sizes or several publishes.
 	var stored sync.WaitGroup
 	stored.Add(len(tokens))
-	we.public.OnPut = func(string) {
-		stored.Done()
-		stored.Wait()
+	we.static.OnPut = func(key string) {
+		if strings.HasSuffix(key, "-small.bin") { // each image's last file
+			stored.Done()
+			stored.Wait()
+		}
 	}
 	var wg sync.WaitGroup
 	codes := make([]int, len(tokens))
@@ -310,8 +314,8 @@ func TestRule_PostComplete(t *testing.T) {
 	if st := we.postStatus(id); st != 5 {
 		t.Fatalf("status %d, want 5", st)
 	}
-	if n := len(we.public.Keys(we.postPrefix(id) + "img/")); n != 6 {
-		t.Fatalf("%d images stored", n)
+	if n := len(we.static.Keys(we.postPrefix(id) + "img/")); n != 12 {
+		t.Fatalf("%d files of 6 images stored", n)
 	}
 	var publishes int
 	if err := testDB.QueryRow(`SELECT COUNT(*) FROM test_publish_log WHERE post_id = ?`, id).Scan(&publishes); err != nil || publishes != 1 {
@@ -331,9 +335,9 @@ func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
 		t.Fatalf("image 0 = %d", w.Code)
 	}
 	var once sync.Once
-	we.public.OnPut = func(key string) {
+	we.static.OnPut = func(key string) {
 		once.Do(func() { // image 0 again is stored; meanwhile image 1 publishes and the KOL hides
-			we.public.OnPut = nil
+			we.static.OnPut = nil
 			if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent {
 				t.Errorf("image 1 = %d", w.Code)
 			}
@@ -349,8 +353,8 @@ func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
 	if got := we.mediaSizes(id); got != "30x20 64x48" {
 		t.Fatalf("sizes after the re-upload = %s", got)
 	}
-	if n := len(we.public.Keys(we.postPrefix(id) + "img/")); n != 2 || we.postStatus(id) != 6 {
-		t.Fatalf("%d images, status %d; want 2 and 6", n, we.postStatus(id))
+	if n := len(we.static.Keys(we.postPrefix(id) + "img/")); n != 4 || we.postStatus(id) != 6 {
+		t.Fatalf("%d files, status %d; want 4 and 6", n, we.postStatus(id))
 	}
 }
 
@@ -365,12 +369,12 @@ func TestRule_VideoPostTranscodeFails(t *testing.T) {
 		t.Fatalf("upload = %d", w.Code)
 	}
 	os.Remove(filepath.Join(we.w.Dir, "originals", "p"+id)) // e.g. lost with the disk
-	we.public.Seed(we.postPrefix(id)+"video.mp4", []byte("partial"), we.now)
+	we.static.Seed(we.postPrefix(id)+"video.mp4", []byte("partial"), we.now)
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
 	if st := we.postStatus(id); st != 3 {
 		t.Fatalf("status %d, want 3", st)
 	}
-	if keys := we.public.Keys(we.postPrefix(id)); len(keys) != 0 {
+	if keys := we.static.Keys(we.postPrefix(id)); len(keys) != 0 {
 		t.Fatalf("objects of a failed post kept: %v", keys)
 	}
 	if left, _ := os.ReadDir(filepath.Join(we.w.Dir, "starts")); len(left) != 0 {
@@ -423,7 +427,7 @@ func TestRule_PostMediaRejected(t *testing.T) {
 	if st := we.postStatus(id); st != 3 {
 		t.Fatalf("status %d, want 3", st)
 	}
-	if keys := we.public.Keys(we.postPrefix(id)); len(keys) != 0 {
+	if keys := we.static.Keys(we.postPrefix(id)); len(keys) != 0 {
 		t.Fatalf("images of a failed post kept: %v", keys)
 	}
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
@@ -448,21 +452,21 @@ func TestRule_PostDeletedWhileProcessing(t *testing.T) {
 		t.Fatalf("upload = %d", w.Code)
 	}
 	var once sync.Once
-	we.public.OnPut = func(string) {
+	we.static.OnPut = func(string) {
 		once.Do(func() { we.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent) })
 	}
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	we.waitNoPublic(we.postPrefix(id))
+	we.waitNoFiles(we.postPrefix(id))
 
 	ipost, itokens := we.kolPost(k, we.kolFolder(k, "img"), "", 1, 2)
 	iid := ipost["id"].(string)
 	once = sync.Once{}
-	we.public.OnPut = func(string) {
+	we.static.OnPut = func(string) {
 		once.Do(func() { we.kolDo(k, "DELETE", "/posts/"+iid, nil, http.StatusNoContent) })
 	}
 	expectTusErr(t, we.upload(itokens[0], png), http.StatusNotFound, "NOT_FOUND")
-	we.public.OnPut = nil
-	we.waitNoPublic(we.postPrefix(iid))
+	we.static.OnPut = nil
+	we.waitNoFiles(we.postPrefix(iid))
 }
 
 func TestRule_PostHideAndDelete(t *testing.T) {
@@ -507,7 +511,7 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	}
 
 	// Delete: gone from the feed, savers keep the folder, its media go, and the folder may be posted again.
-	e.public.Seed(e.postPrefix(id)+"img/0.webp", []byte("x"), e.now)
+	e.static.Seed(e.postPrefix(id)+"img/0-large.bin", []byte("x"), e.now)
 	e.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
 	if got := e.feedIDs("?kol_id=" + k.id); got != "" {
 		t.Fatalf("feed after delete: %s", got)
@@ -515,7 +519,7 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	if got := ids(e.list(u.token, "/api/v1/saves"), "folder_id"); got != f {
 		t.Fatalf("saver lost the folder: %s", got)
 	}
-	e.waitNoPublic(e.postPrefix(id))
+	e.waitNoFiles(e.postPrefix(id))
 	st, out = e.do(call{method: "DELETE", path: "/api/v1/kol/posts/" + id, token: k.token})
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	e.kolPost(k, f, "second", 0, 0)
@@ -564,15 +568,15 @@ func TestRule_KolPostList(t *testing.T) {
 	}
 }
 
-func (e *env) waitNoPublic(prefix string) {
+func (e *env) waitNoFiles(prefix string) {
 	e.t.Helper()
 	for range 200 {
-		if len(e.public.Keys(prefix)) == 0 {
+		if len(e.static.Keys(prefix)) == 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	e.t.Fatalf("objects under %s were not deleted: %v", prefix, e.public.Keys(prefix))
+	e.t.Fatalf("objects under %s were not deleted: %v", prefix, e.static.Keys(prefix))
 }
 
 func TestRule_DailyCleanupPosts(t *testing.T) {
@@ -585,14 +589,14 @@ func TestRule_DailyCleanupPosts(t *testing.T) {
 	queued, _ := we.kolPost(k, we.kolFolder(k, "queued"), "", 2, 1)
 	we.exec(`UPDATE posts SET status = 2 WHERE id = ?`, queued["id"])
 	staleID, liveID, queuedID := stale["id"].(string), live["id"].(string), queued["id"].(string)
-	we.public.Seed(we.postPrefix(staleID)+"img/0.webp", []byte("x"), old)
-	we.public.Seed(we.postPrefix(liveID)+"img/0.webp", []byte("x"), old)
-	we.public.Seed(we.postPrefix(queuedID)+"video.mp4", []byte("x"), old)
-	we.public.Seed("posts/999000001-0123456789abcdef/img/0.webp", []byte("no row"), old)
+	we.static.Seed(we.postPrefix(staleID)+"img/0-large.bin", []byte("x"), old)
+	we.static.Seed(we.postPrefix(liveID)+"img/0-large.bin", []byte("x"), old)
+	we.static.Seed(we.postPrefix(queuedID)+"video.mp4", []byte("x"), old)
+	we.static.Seed("posts/999000001-0123456789abcdef/img/0-large.bin", []byte("no row"), old)
 	// Outside its live post's directory: a wrong POST_DIR_SIGN_KEY, so alerted and kept, never deleted.
-	wrongDir := "posts/" + liveID + "-0000000000000000/img/0.webp"
-	we.public.Seed(wrongDir, []byte("wrong dir"), old)
-	we.public.Seed("posts/junk", []byte("x"), old)
+	wrongDir := "posts/" + liveID + "-0000000000000000/img/0-large.bin"
+	we.static.Seed(wrongDir, []byte("wrong dir"), old)
+	we.static.Seed("posts/junk", []byte("x"), old)
 	// Local leftovers of a video post that is no longer queued are removed; a queued one's are kept.
 	os.WriteFile(filepath.Join(we.w.Dir, "originals", "p999000002"), []byte("x"), 0o600)
 	os.WriteFile(filepath.Join(we.w.Dir, "originals", "p"+queuedID), []byte("x"), 0o600)
@@ -608,8 +612,8 @@ func TestRule_DailyCleanupPosts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(we.w.Dir, "originals", "p"+queuedID)); err != nil {
 		t.Fatal("original of a queued post removed")
 	}
-	want := []string{we.postPrefix(liveID) + "img/0.webp", we.postPrefix(queuedID) + "video.mp4", wrongDir}
-	if got := we.public.Keys("posts/"); strings.Join(got, " ") != strings.Join(sortedCopy(want), " ") {
+	want := []string{we.postPrefix(liveID) + "img/0-large.bin", we.postPrefix(queuedID) + "video.mp4", wrongDir}
+	if got := we.static.Keys("posts/"); strings.Join(got, " ") != strings.Join(sortedCopy(want), " ") {
 		t.Fatalf("post media after sweep: %v, want %v", got, sortedCopy(want))
 	}
 }

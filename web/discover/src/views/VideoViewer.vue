@@ -70,7 +70,7 @@ async function get() {
 <template>
   <section class="viewer" @click="toggle">
     <video
-      ref="video" playsinline loop preload="auto" :src="post.video_url!" :poster="post.video_poster_url ?? undefined" :muted="muted"
+      ref="video" playsinline loop preload="auto" :src="post.video_url!" v-picture="post.video_poster_url" :muted="muted"
       @loadedmetadata="loaded" @timeupdate="moved" @play="paused = false" @pause="paused = true"
       @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false" @error="failed = true"
     />

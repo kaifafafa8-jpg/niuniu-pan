@@ -105,7 +105,7 @@ function remove(p: KolPost) {
       <tr v-for="p in posts" :key="p.id">
         <td style="width: 64px">
           <template v-if="p.status >= 5">
-            <img v-if="p.media_type === 1" :src="p.image_urls[0]" class="thumb" alt="" />
+            <img v-if="p.media_type === 1" v-picture="p.image_small_urls[0]" class="thumb" alt="" />
             <video v-if="p.media_type === 2 && p.video_url" :src="p.video_url" class="thumb" preload="metadata" />
           </template>
         </td>

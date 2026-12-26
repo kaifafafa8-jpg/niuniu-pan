@@ -1,3 +1,4 @@
+import { picture } from '../../e2e-picture'
 import { expect, folder, gate, openDrive, openFolder, sortBy, tab, test, video } from './shell'
 
 test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: _ }) => {
@@ -79,17 +80,26 @@ test('AC31_删除一个文件夹_取消则不变', async ({ page, api }) => {
 
 test('AC32_文件列表显示封面或占位卡片_时长_文件名', async ({ page, api }) => {
   api.folders = [folder('古装剧',
-    video('第1集.mp4', { duration_sec: 2791, cover_url: 'https://static.test/covers/1/a.webp' }),
+    video('第1集.mp4', { duration_sec: 2791, cover_url: picture('cover', 960, 540) }),
     video('第2集.mp4', { duration_sec: 3725 }))]
   await openFolder(page, '古装剧')
   const [one, two] = [page.locator('.cards li').nth(0), page.locator('.cards li').nth(1)]
   await expect(one.locator('.title')).toHaveText('第1集.mp4')
   await expect(one.locator('.time')).toHaveText('46:31')
-  await expect.poll(() => one.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0)
+  await expect.poll(() => one.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(960)
   await expect(two.locator('.title')).toHaveText('第2集.mp4')
   await expect(two.locator('.time')).toHaveText('1:02:05')
   await expect(two.locator('img')).toHaveCount(0)
   await expect(two.locator('.cover')).toBeVisible()
+})
+
+test('AC68_视频封面_解密后显示_密钥不发给static', async ({ page, api }) => {
+  const asked: string[] = []
+  page.on('request', r => r.url().startsWith('https://static.test') && asked.push(r.url()))
+  api.folders = [folder('古装剧', video('第1集.mp4', { cover_url: picture('cover', 960, 540) }))]
+  await openFolder(page, '古装剧')
+  await expect.poll(() => page.locator('.cards img').evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(960)
+  expect(asked).toEqual(['https://static.test/cover/960x540.bin'])
 })
 
 test('AC33_文件三种排序_对所有文件夹生效_重启后保留', async ({ page, api }) => {

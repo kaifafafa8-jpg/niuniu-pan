@@ -20,7 +20,7 @@
   Object.assign(tang[23], { status: 1, duration_sec: null }) // upload not finished
   const folder = (fid, name, days) => ({ id: String(fid), name, post_id: null, created_at: iso(now - days * day) })
   const post = (pid, fid, ago, text, media, more) => ({
-    id: String(pid), text, media_type: media.length ? 1 : 0, image_urls: media, video_url: null, folder: { id: String(fid), name: '' },
+    id: String(pid), text, media_type: media.length ? 1 : 0, image_urls: media, image_small_urls: media, video_url: null, folder: { id: String(fid), name: '' },
     published_at: iso(now - ago), created_at: iso(now - ago), pinned: false, pinned_at: 0, status: 5, edit_status: null, ...more,
   })
   const db = {
@@ -174,7 +174,7 @@
       const f = db.folders.find(f => f.id === body.folder_id)
       if (!f) return err(404, 'NOT_FOUND')
       if (f.post_id) return err(409, 'FOLDER_HAS_POST')
-      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, created_at: iso(Date.now()), pinned: false, pinned_at: 0, status: body.media_count ? 1 : 5, edit_status: null }
+      const p = { id: String(++id), text: trim(body.text), media_type: body.media_type, image_urls: [], image_small_urls: [], video_url: null, folder: { id: f.id, name: f.name }, published_at: null, created_at: iso(Date.now()), pinned: false, pinned_at: 0, status: body.media_count ? 1 : 5, edit_status: null }
       if (!body.media_count) p.published_at = iso(Date.now())
       f.post_id = p.id
       db.posts.unshift(p)
@@ -293,7 +293,7 @@
       db.folders.find(f => f.id === p.folder.id).post_id = p.id
     }
     Object.assign(p, {
-      text, media_type, image_urls: media_type === 1 ? urls : [], video_url: media_type === 2 ? urls[0] : null,
+      text, media_type, image_urls: media_type === 1 ? urls : [], image_small_urls: media_type === 1 ? urls : [], video_url: media_type === 2 ? urls[0] : null,
       status: 5, published_at: iso(Date.now()), edit_status: null, next: null,
     })
   }

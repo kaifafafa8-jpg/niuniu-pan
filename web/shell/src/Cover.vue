@@ -8,7 +8,7 @@ defineProps<{ video: Video; busy?: boolean; still?: boolean }>()
 
 <template>
   <div class="cover">
-    <img v-if="video.cover_url" :src="video.cover_url" alt="" loading="lazy" />
+    <img v-if="video.cover_url" v-picture="video.cover_url" alt="" />
     <span v-if="!still" class="disc" aria-hidden="true"><i :class="busy ? 'spin' : 'tri'" /></span>
     <span v-if="video.duration_sec !== null" class="time">{{ duration(video.duration_sec) }}</span>
   </div>

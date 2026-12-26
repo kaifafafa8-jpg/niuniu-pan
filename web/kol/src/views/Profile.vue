@@ -58,7 +58,7 @@ async function pickAvatar(ev: Event) {
   <section v-if="me">
     <h2>基本资料</h2>
     <div class="row" style="gap: 20px">
-      <img v-if="me.avatar_url" :src="me.avatar_url" alt="头像" class="avatar" />
+      <img v-if="me.avatar_url" v-picture="me.avatar_url" alt="头像" class="avatar" />
       <div v-else class="avatar" />
       <div>
         <label class="btn">

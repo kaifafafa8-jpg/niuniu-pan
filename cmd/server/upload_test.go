@@ -18,8 +18,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 )
 
 // v1.2-5: a tus creation that already carries data is refused, so every byte goes through the PATCH checks.
@@ -85,7 +83,7 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	}
 	stored := make(chan struct{})
 	var once sync.Once
-	we.public.OnPut = func(string) { once.Do(func() { close(stored) }) }
+	we.static.OnPut = func(string) { once.Do(func() { close(stored) }) }
 	done := make(chan int, 1)
 	go func() { done <- we.patch(loc, 0, png).Code }()
 	// Image 1 is converted and stored before the lock is taken; only the wait after that is the lock's.
@@ -112,8 +110,8 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	}, false))
 	expectTusErr(t, we.upload(tokens[2], png), http.StatusInternalServerError, "INTERNAL")
 	we.db.setFault(nil)
-	if n := len(we.public.Keys(we.postPrefix(id) + "img/2")); n != 1 || we.postStatus(id) != 1 {
-		t.Fatalf("%d objects of image 2, post status %d; want 1 and 1", n, we.postStatus(id))
+	if n := len(we.static.Keys(we.postPrefix(id) + "img/2")); n != 2 || we.postStatus(id) != 1 {
+		t.Fatalf("%d objects of image 2, post status %d; want 2 and 1", n, we.postStatus(id))
 	}
 	we.runQueue(we.w, func() bool { return we.postStatus(id) == 5 })
 	if got := we.mediaSizes(id); got != "5x6 64x48 64x48" {
@@ -130,7 +128,7 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	}, false))
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
 	we.db.setFault(nil)
-	if n := len(we.public.Keys(we.postPrefix(id))); n != 2 || we.postStatus(id) != 2 {
+	if n := len(we.static.Keys(we.postPrefix(id))); n != 2 || we.postStatus(id) != 2 {
 		t.Fatalf("%d objects of the video, post status %d; want 2 and 2", n, we.postStatus(id))
 	}
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
@@ -144,11 +142,8 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 func TestRule_MediaSizesMatchFiles(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	stored := func(url any) []byte {
-		return we.public.Get(strings.TrimPrefix(url.(string), "https://"+staticHost+"/"))
-	}
 	feedPost := func() map[string]any {
-		st, out := we.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?limit=1&kol_id=" + k.id})
+		st, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?limit=1&kol_id=" + k.id})
 		if st != http.StatusOK {
 			t.Fatalf("feed = %d %v", st, out)
 		}
@@ -167,7 +162,7 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 		t.Fatalf("images: sizes %s, poster %v", got, p["video_poster_url"])
 	}
 	for i, url := range p["image_urls"].([]any) {
-		if w, h := imageSize(t, stored(url)); strings.Fields(sizesOf(p))[i] != fmt.Sprintf("%dx%d", w, h) {
+		if w, h := imageSize(t, we.picture(url)); strings.Fields(sizesOf(p))[i] != fmt.Sprintf("%dx%d", w, h) {
 			t.Fatalf("image %d is %dx%d", i, w, h)
 		}
 	}
@@ -189,13 +184,13 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 		if p["id"] != post["id"] || sizesOf(p) != c.want {
 			t.Fatalf("%s: post %v has sizes %s, want %s", c.name, p["id"], sizesOf(p), c.want)
 		}
-		poster := stored(p["video_poster_url"])
+		poster := we.picture(p["video_poster_url"])
 		if w, h := imageSize(t, poster); fmt.Sprintf("%dx%d", w, h) != c.want || !bytes.HasPrefix(poster, []byte("RIFF")) {
 			t.Fatalf("%s: the poster is %dx%d", c.name, w, h)
 		}
 		var w, h float64
 		fmt.Sscanf(c.want, "%fx%f", &w, &h)
-		if got := displayRatio(t, stored(p["video_url"])); got < w/h*0.98 || got > w/h*1.02 {
+		if got := displayRatio(t, we.static.Get(objectOf(p["video_url"]))); got < w/h*0.98 || got > w/h*1.02 {
 			t.Fatalf("%s: the video is shown at %.3f, its poster at %.3f", c.name, got, w/h)
 		}
 	}
@@ -213,9 +208,9 @@ func TestRule_PosterHasColoursOfVideo(t *testing.T) {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
 	we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
-	colour := func(name string) []byte {
-		cmd := exec.Command("ffmpeg", "-loglevel", "error", "-i", filepath.Join(t.TempDir(), name), "-frames:v", "1", "-vf", "scale=64:64,format=rgb24", "-f", "rawvideo", "-")
-		if err := os.WriteFile(cmd.Args[4], we.public.Get(we.postPrefix(post["id"].(string))+name), 0o600); err != nil {
+	colour := func(file []byte) []byte {
+		cmd := exec.Command("ffmpeg", "-loglevel", "error", "-i", filepath.Join(t.TempDir(), "file"), "-frames:v", "1", "-vf", "scale=64:64,format=rgb24", "-f", "rawvideo", "-")
+		if err := os.WriteFile(cmd.Args[4], file, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		out, err := cmd.Output()
@@ -224,7 +219,8 @@ func TestRule_PosterHasColoursOfVideo(t *testing.T) {
 		}
 		return out[:3]
 	}
-	video, poster := colour("video.mp4"), colour("poster.webp")
+	p := we.kolPostByFolder(k, post["folder"].(map[string]any)["id"].(string))
+	video, poster := colour(we.static.Get(objectOf(p["video_url"]))), colour(we.picture(p["video_poster_url"]))
 	for i := range video {
 		if d := int(video[i]) - int(poster[i]); d < -6 || d > 6 {
 			t.Fatalf("the video is %v, its poster %v", video, poster)
@@ -267,8 +263,8 @@ func displayRatio(t *testing.T, mp4 []byte) float64 {
 	return w / h
 }
 
-// v1.2-7: post images are shrunk to a longest side of 2048 and avatars to 512, never enlarged, and every
-// image loses its metadata (EXIF may carry the shooter's GPS position).
+// v1.2-7, v1.11: post images are shrunk to a longest side of 2048, their small copies to a height of 720 (a
+// panorama's to a width of 2048), and avatars to 512, never enlarged, and every image loses its metadata (EXIF may carry the shooter's GPS position).
 func TestRule_ImagesResizedAndStripped(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, small := samples(t) // 64x48
@@ -276,22 +272,29 @@ func TestRule_ImagesResizedAndStripped(t *testing.T) {
 	exif := withExif(t, makeImage(t, "exif.jpg", 40, 30), exifDescription, "GPS-SECRET")
 	k := we.newKol()
 	f := we.kolFolder(k, "f")
-	post, tokens := we.kolPost(k, f, "", 1, 3)
-	for i, img := range [][]byte{wide, exif, small} {
+	sideways := withExif(t, makeImage(t, "sideways.jpg", 3000, 1500), exifOrientation, 6)
+	_, tokens := we.kolPost(k, f, "", 1, 4)
+	for i, img := range [][]byte{wide, exif, small, sideways} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
-	prefix := we.postPrefix(post["id"].(string))
-	stored := func(n int) []byte { return we.public.Get(media.PostImageObject(prefix, n)) }
-	if w, h := imageSize(t, stored(0)); w != 2048 || h < 682 || h > 683 {
-		t.Fatalf("3000x1000 stored as %dx%d, want 2048 wide", w, h)
-	}
-	if bytes.Contains(stored(1), []byte("GPS-SECRET")) {
-		t.Fatal("stored image keeps the source's EXIF")
-	}
-	if w, h := imageSize(t, stored(2)); w != 64 || h != 48 {
-		t.Fatalf("64x48 stored as %dx%d, want it unchanged", w, h)
+	p := we.kolPostByFolder(k, f)
+	for i, want := range []struct{ source, large, small string }{
+		{"3000x1000", "2048x683", "2048x683"},
+		{"40x30", "40x30", "40x30"},
+		{"64x48", "64x48", "64x48"},
+		{"3000x1500 on its side", "1024x2048", "360x720"},
+	} {
+		for field, size := range map[string]string{"image_urls": want.large, "image_small_urls": want.small} {
+			img := we.picture(p[field].([]any)[i])
+			if w, h := imageSize(t, img); fmt.Sprintf("%dx%d", w, h) != size {
+				t.Fatalf("%s stored in %s as %dx%d, want %s", want.source, field, w, h, size)
+			}
+			if bytes.Contains(img, []byte("GPS-SECRET")) {
+				t.Fatalf("%s: the stored image keeps the source's EXIF", field)
+			}
+		}
 	}
 
 	avatar := we.kolDo(k, "POST", "/me/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)["token"].(string)
@@ -299,7 +302,7 @@ func TestRule_ImagesResizedAndStripped(t *testing.T) {
 		t.Fatalf("avatar = %d %s", w.Code, w.Body)
 	}
 	url := we.kolDo(k, "GET", "/me", nil, http.StatusOK)["avatar_url"].(string)
-	img := we.public.Get(strings.TrimPrefix(url, "https://"+staticHost+"/"))
+	img := we.picture(url)
 	if w, h := imageSize(t, img); w != 512 || h < 307 || h > 308 {
 		t.Fatalf("1000x600 avatar stored as %dx%d, want 512 wide", w, h)
 	}
@@ -505,7 +508,7 @@ func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		r.Host = "upload." + driveHost
+		r.Host = "upload." + backendHost
 		r.Header.Set("Tus-Resumable", "1.0.0")
 		for k, v := range hdr {
 			r.Header.Set(k, v)

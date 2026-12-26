@@ -5,7 +5,7 @@ defineProps<{ kol: Kol }>()
 </script>
 
 <template>
-  <img v-if="kol.avatar_url" class="avatar" :src="kol.avatar_url" alt="" />
+  <img v-if="kol.avatar_url" class="avatar" v-picture="kol.avatar_url" alt="" />
   <span v-else class="avatar" aria-hidden="true">{{ [...kol.name][0] }}</span>
 </template>
 

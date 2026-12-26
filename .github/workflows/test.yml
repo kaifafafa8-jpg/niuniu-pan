@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: test
         ports: ["3306:3306"]
@@ -53,10 +53,10 @@ jobs:
           cache: npm
           cache-dependency-path: web/shell/package-lock.json
       # The recovery code sits in this page's localStorage; KOL-written text must never become HTML.
-      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src"
+      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src ../picture.ts"
       # A message to '*' would reach whatever page the window shows by then.
       - run: |
-          ! grep -rnE "['\"\`]\*['\"\`]" src
+          ! grep -rnE "['\"\`]\*['\"\`]" src ../picture.ts
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium
@@ -75,10 +75,10 @@ jobs:
           cache: npm
           cache-dependency-path: web/discover/package-lock.json
       # Nearly all text on this page is KOL-written; it must never become HTML.
-      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src"
+      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src ../picture.ts"
       # A message to '*' would reach whatever page the window shows by then.
       - run: |
-          ! grep -rnE "['\"\`]\*['\"\`]" src
+          ! grep -rnE "['\"\`]\*['\"\`]" src ../picture.ts
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium

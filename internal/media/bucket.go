@@ -3,9 +3,9 @@ package media
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
 
 	"github.com/tencentyun/cos-go-sdk-v5"
@@ -17,10 +17,10 @@ type Object struct {
 	Modified time.Time
 }
 
-// Bucket is the object storage the services use. It is an interface only because tests cannot reach
-// Tencent COS; COS is the single production implementation (mediatest.Bucket is the fake).
+// Bucket is the object storage the services use: COS holds paid videos, OSS everything on the static
+// domain, and tests, which reach neither, use mediatest.Bucket.
 type Bucket interface {
-	Put(ctx context.Context, key string, f *os.File, contentType string) error
+	Put(ctx context.Context, key string, body io.ReadSeeker, contentType string) error
 	Copy(ctx context.Context, from, to string) error
 	Delete(ctx context.Context, keys []string) error
 	List(ctx context.Context, prefix string, fn func(Object) error) error
@@ -35,7 +35,7 @@ func DeletePrefix(ctx context.Context, b Bucket, prefix string) error {
 	return DeleteKeys(ctx, b, keys)
 }
 
-// DeleteKeys deletes in batches, because COS multi-delete takes at most 1000 keys.
+// DeleteKeys deletes in batches, because multi-delete takes at most 1000 keys (COS and OSS).
 func DeleteKeys(ctx context.Context, b Bucket, keys []string) error {
 	for len(keys) > 0 {
 		n := min(len(keys), 1000)
@@ -65,14 +65,16 @@ func NewCOS(bucketURL, secretID, secretKey string) (*COS, error) {
 	})}, nil
 }
 
-// Put uploads from an open file, so the caller decides what was opened (see transcode.openOutput).
-func (b *COS) Put(ctx context.Context, key string, f *os.File, contentType string) error {
-	fi, err := f.Stat()
+func (b *COS) Put(ctx context.Context, key string, body io.ReadSeeker, contentType string) error {
+	size, err := body.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
-	_, err = b.c.Object.Put(ctx, key, f, &cos.ObjectPutOptions{
-		ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: contentType, ContentLength: fi.Size()},
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err = b.c.Object.Put(ctx, key, body, &cos.ObjectPutOptions{
+		ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: contentType, ContentLength: size},
 	})
 	return err
 }

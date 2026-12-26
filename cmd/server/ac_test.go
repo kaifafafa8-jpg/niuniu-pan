@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,11 +31,12 @@ import (
 // There is no skip: without a database these tests fail.
 
 const (
-	driveHost    = "drive.test"
-	kolHost      = "kol.drive.test"
-	discoverHost = "discover.test"
-	staticHost   = "static.discover.test"
-	cdnHost      = "cdn.test"
+	driveHost   = "drive.test"
+	backendHost = "backend.test"
+	kolHost     = "kol.backend.test"
+	findHost    = "find.test"
+	staticHost  = "static.test"
+	videoHost   = "video.test"
 )
 
 var (
@@ -81,23 +85,57 @@ type env struct {
 	t      *testing.T
 	now    time.Time
 	h      http.Handler
-	videos *mediatest.Bucket // the private bucket, as the API sees it
-	public *mediatest.Bucket // the public bucket (avatars, post media), shared with the transcoder
+	videos *mediatest.Bucket // the video bucket, as the API sees it
+	static *mediatest.Bucket // the static bucket (avatars, covers, post media), shared with the transcoder
 }
 
 func newEnv(t *testing.T) *env {
-	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket(), public: mediatest.NewBucket()}
+	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket(), static: mediatest.NewBucket()}
 	e.videos.Now = func() time.Time { return e.now }
-	e.public.Now = func() time.Time { return e.now }
+	e.static.Now = func() time.Time { return e.now }
 	e.serve(testDB)
 	return e
 }
 
 // serve makes the API answer from db.
 func (e *env) serve(db *sql.DB) {
-	e.h = newServer(db, config{driveHost: driveHost, discoverHost: discoverHost, staticHost: staticHost, cdnHost: cdnHost,
-		cdnKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, public: e.public},
+	e.h = newServer(db, config{findHost: findHost, driveHost: driveHost, staticHost: staticHost, videoHost: videoHost, backendHost: backendHost,
+		videoAuthKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, static: e.static},
 		func() time.Time { return e.now })
+}
+
+// objectOf is what an address on the static domain asks the CDN for: browsers keep the part behind "#".
+func objectOf(address any) string {
+	object, _, _ := strings.Cut(strings.TrimPrefix(address.(string), "https://"+staticHost+"/"), "#")
+	return object
+}
+
+// picture fetches what a picture's address points to and opens it as the pages do, with the key behind the
+// "#". Nil when nothing is stored there.
+func (e *env) picture(address any) []byte {
+	e.t.Helper()
+	object, stored := objectOf(address), e.static.Get(objectOf(address))
+	_, key, _ := strings.Cut(address.(string), "#")
+	k, err := hex.DecodeString(key)
+	if err != nil || len(k) != 16 {
+		e.t.Fatalf("%v carries no key", address)
+	}
+	if stored == nil {
+		return nil
+	}
+	block, err := aes.NewCipher(k)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	img, err := aead.Open(nil, stored[:12], stored[12:], nil)
+	if err != nil {
+		e.t.Fatalf("%s does not open with the key in its address: %v", object, err)
+	}
+	return img
 }
 
 type call struct {
@@ -300,8 +338,8 @@ var (
 // AC26 for every route at once: the cases come from the registrations in main.go, so a route added later
 // is covered without touching this test. The price is coupling to how main.go registers routes: a
 // .Handle/.HandleFunc call this parser cannot read fails the count check below. A route registered some
-// other way (outside main.go, or through a helper) is not seen at all. Every route of domain2 and kol.domain2 except /hls/ answers
-// FORBIDDEN_ORIGIN to any other origin, before the (bogus) token is looked at, and not to its own origin.
+// other way (outside main.go, or through a helper) is not seen at all. Every route of
+// drive and kol.backend except /hls/ answers FORBIDDEN_ORIGIN to any other origin, before the (bogus) token is looked at, and not to its own origin.
 func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
@@ -313,17 +351,17 @@ func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 		t.Fatalf("parsed %d routes of %d registrations in main.go", len(routes), n)
 	}
 	e := newEnv(t)
-	hosts := map[string]string{"driveHost": driveHost, "kolHost": kolHost, "discoverHost": discoverHost}
+	hosts := map[string]string{"driveHost": driveHost, "kolHost": kolHost, "findHost": findHost}
 	for _, r := range routes {
 		method, host, path := r[1], hosts[r[2]], pathParam.ReplaceAllString(r[3], "1")
 		switch {
 		case host == "":
 			t.Fatalf("route %q on unknown host variable %s", r[0], r[2])
-		case host == discoverHost || host == driveHost && strings.HasPrefix(path, "/api/v1/hls/"):
-			continue // no Origin check on the discover domain (same origin as its page) nor on /hls/ (rule 13)
+		case host == findHost || host == driveHost && strings.HasPrefix(path, "/api/v1/hls/"):
+			continue // no Origin check on the find domain (same origin as its page) nor on /hls/ (rule 13)
 		}
 		own := "https://" + host
-		for _, origin := range []string{"https://" + discoverHost, "https://" + driveHost, "https://" + kolHost,
+		for _, origin := range []string{"https://" + findHost, "https://" + driveHost, "https://" + kolHost,
 			"http://" + host, own + ".evil.test", "null"} {
 			if origin == own {
 				continue
@@ -347,7 +385,7 @@ func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 // The contract's order is whitelist -> Origin -> auth -> ban; each pair below pins one boundary.
 func TestRule_MiddlewareOrder(t *testing.T) {
 	e := newEnv(t)
-	foreign := "https://" + discoverHost
+	foreign := "https://" + findHost
 	st, out := e.do(call{method: "GET", path: "/api/v1/nope", origin: foreign})
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	st, out = e.do(call{method: "GET", path: "/api/v1/me", token: "bogus", origin: foreign})
@@ -391,12 +429,12 @@ func TestRule_HostWhitelist(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
 	for _, c := range []call{
-		{host: discoverHost, method: "GET", path: "/api/v1/me", token: u.token},
-		{host: discoverHost, method: "POST", path: "/api/v1/users"},
-		{host: discoverHost, method: "GET", path: "/api/v1/saves", token: u.token},
-		{host: discoverHost, method: "POST", path: "/api/v1/saves", token: u.token},
-		{host: discoverHost, method: "GET", path: "/api/v1/videos/1/play", token: u.token},
-		{host: discoverHost, method: "GET", path: "/api/v1/hls/1.m3u8"},
+		{host: findHost, method: "GET", path: "/api/v1/me", token: u.token},
+		{host: findHost, method: "POST", path: "/api/v1/users"},
+		{host: findHost, method: "GET", path: "/api/v1/saves", token: u.token},
+		{host: findHost, method: "POST", path: "/api/v1/saves", token: u.token},
+		{host: findHost, method: "GET", path: "/api/v1/videos/1/play", token: u.token},
+		{host: findHost, method: "GET", path: "/api/v1/hls/1.m3u8"},
 		{method: "POST", path: "/api/v1/hls/1.m3u8"},
 		{method: "GET", path: "/api/v1/hls/1/x.m3u8"},
 		{host: "evil.test", method: "GET", path: "/api/v1/me", token: u.token},
@@ -405,22 +443,22 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{method: "GET", path: "/api/v1//me", token: u.token},
 		{method: "GET", path: "/api/v1/me/", token: u.token},
 		{method: "GET", path: "/api/v1/x/../me", token: u.token},
-		// M5: discover routes exist only on the discover domain, and only they do.
+		// M5: discover routes exist only on the find domain, and only they do.
 		{method: "GET", path: "/api/v1/feed"},
 		{method: "GET", path: "/api/v1/kols/1"},
 		{method: "PUT", path: "/api/v1/kols/1/follow"},
 		{method: "GET", path: "/api/v1/follows"},
-		{host: discoverHost, method: "GET", path: "/api/v1/kol/posts"},
-		{host: discoverHost, method: "POST", path: "/api/v1/kol/login"},
-		{host: discoverHost, method: "DELETE", path: "/api/v1/saves/1", token: u.token},
-		{host: discoverHost, method: "PUT", path: "/api/v1/saves/1/pin", token: u.token},
-		{host: discoverHost, method: "GET", path: "/api/v1/folders/1", token: u.token},
-		{host: discoverHost, method: "POST", path: "/api/v1/sessions"},
-		{host: discoverHost, method: "POST", path: "/api/v1/feed"},
-		{host: discoverHost, method: "POST", path: "/api/v1/kols/1/follow"},
-		{host: discoverHost, method: "GET", path: "/api/v1/kols/1/follow"},
-		{host: discoverHost, method: "GET", path: "/api/v1/feed/"},
-		{host: discoverHost, method: "GET", path: "/api/v1/nope"},
+		{host: findHost, method: "GET", path: "/api/v1/kol/posts"},
+		{host: findHost, method: "POST", path: "/api/v1/kol/login"},
+		{host: findHost, method: "DELETE", path: "/api/v1/saves/1", token: u.token},
+		{host: findHost, method: "PUT", path: "/api/v1/saves/1/pin", token: u.token},
+		{host: findHost, method: "GET", path: "/api/v1/folders/1", token: u.token},
+		{host: findHost, method: "POST", path: "/api/v1/sessions"},
+		{host: findHost, method: "POST", path: "/api/v1/feed"},
+		{host: findHost, method: "POST", path: "/api/v1/kols/1/follow"},
+		{host: findHost, method: "GET", path: "/api/v1/kols/1/follow"},
+		{host: findHost, method: "GET", path: "/api/v1/feed/"},
+		{host: findHost, method: "GET", path: "/api/v1/nope"},
 		{host: staticHost, method: "GET", path: "/api/v1/feed"},
 		// v1.3: the KOL API lives only on the KOL host, and nothing else does.
 		{host: driveHost, method: "POST", path: "/api/v1/kol/login"},
@@ -429,11 +467,17 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: kolHost, method: "POST", path: "/api/v1/users"},
 		{host: kolHost, method: "GET", path: "/api/v1/feed"},
 		{host: kolHost, method: "GET", path: "/api/v1/hls/1.m3u8"},
+		// v1.11: the back office moved off the drive domain, and its own domain holds nothing by itself.
+		{host: "kol." + driveHost, method: "GET", path: "/api/v1/kol/me"},
+		{host: "kol." + driveHost, method: "POST", path: "/api/v1/kol/login"},
+		{host: backendHost, method: "GET", path: "/api/v1/kol/me"},
+		{host: backendHost, method: "GET", path: "/api/v1/me", token: u.token},
+		{host: "upload." + backendHost, method: "GET", path: "/api/v1/kol/me"},
 		// v1.10: orders are only written down in the contract; no host serves them yet.
 		{host: driveHost, method: "POST", path: "/api/v1/orders", token: u.token},
 		{host: driveHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
-		{host: discoverHost, method: "POST", path: "/api/v1/orders", token: u.token},
-		{host: discoverHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
+		{host: findHost, method: "POST", path: "/api/v1/orders", token: u.token},
+		{host: findHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
 		{host: kolHost, method: "POST", path: "/api/v1/orders", token: u.token},
 		{host: kolHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
 	} {

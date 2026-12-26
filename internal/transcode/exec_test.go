@@ -240,7 +240,7 @@ func TestImageWebpIgnoresInjectedHeaderText(t *testing.T) {
 		if err := os.WriteFile(in, c.data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := (sandbox{}).imageWebp(context.Background(), in, filepath.Join(dir, "out.webp"), postImageThumb); !errors.Is(err, c.want) {
+		if _, err := (sandbox{}).imageWebps(context.Background(), in, dir, postImageThumb); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
 	}
@@ -249,7 +249,7 @@ func TestImageWebpIgnoresInjectedHeaderText(t *testing.T) {
 // Every whitelisted format converts to a webp of the same picture. heic needs libheif's HEVC decoder
 // plugin, which Ubuntu does not install by default (see README); without it vips still exits 0 but writes
 // a blank image, so the test checks the picture (white), not just the exit status.
-func TestImageWebpAcceptsWhitelist(t *testing.T) {
+func TestImageWebpsAcceptsWhitelist(t *testing.T) {
 	dir := t.TempDir()
 	vips := func(args ...string) string {
 		t.Helper()
@@ -274,11 +274,11 @@ func TestImageWebpAcceptsWhitelist(t *testing.T) {
 		}
 	}
 	for ext, data := range files {
-		in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out.webp")
+		in, out := filepath.Join(dir, "in"), filepath.Join(dir, webpName(0))
 		if err := os.WriteFile(in, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		size, err := (sandbox{}).imageWebp(context.Background(), in, out, postImageThumb)
+		size, err := (sandbox{}).imageWebps(context.Background(), in, dir, postImageThumb)
 		if err != nil || size != (mediaSize{32, 32}) {
 			t.Errorf("%s: %v %v", ext, size, err)
 			continue

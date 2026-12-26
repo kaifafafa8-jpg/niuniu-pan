@@ -107,7 +107,7 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	items = e.list(u.token, "/api/v1/saves")
 	kb := items[0]["kol"].(map[string]any)
 	if items[0]["name"] != "新名字" || kb["name"] != "新KOL" ||
-		kb["avatar_url"] != "https://"+staticHost+"/kols/"+k.id+"/a1.webp" {
+		objectOf(kb["avatar_url"]) != "kols/"+k.id+"/a1.bin" {
 		t.Fatalf("rename must show at once, got %v", items[0])
 	}
 	if folders := e.list(k.token, "/api/v1/kol/folders"); folders[0]["name"] != "新名字" {

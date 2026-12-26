@@ -32,45 +32,41 @@ const listenAddr = "127.0.0.1:8080"
 
 // config is everything read from the environment; secrets never live in the repository.
 type config struct {
-	driveHost, discoverHost, staticHost string
-	// cdnHost is domain3 (paid HLS segments); cdnKey is its type-A auth key (shape unverified until T9).
-	cdnHost, cdnKey string
-	signMaster      []byte
-	contentKey      []byte // opens videos.enc_key
-	// videos is the private COS bucket, public the public one; the API only deletes from them (segments
-	// of deleted videos, media of deleted posts) and, in the public one, copies the images an edit keeps.
-	videos, public media.Bucket
+	// The five domains (contract "域名与入口"); video's type-A auth key is unverified until T9.
+	findHost, driveHost, staticHost, videoHost, backendHost string
+	videoAuthKey                                            string
+	signMaster                                              []byte
+	contentKey                                              []byte // opens videos.enc_key and derives the keys of the pictures
+	// videos is the Tencent COS bucket, static the Aliyun OSS one; the API only deletes from them (segments
+	// of deleted videos, media of deleted posts) and, in static, copies the images an edit keeps.
+	videos, static media.Bucket
 }
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	cfg := config{
-		driveHost:    strings.ToLower(os.Getenv("DRIVE_HOST")),
-		discoverHost: strings.ToLower(os.Getenv("DISCOVER_HOST")),
-		staticHost:   strings.ToLower(os.Getenv("STATIC_HOST")),
-		cdnHost:      strings.ToLower(os.Getenv("CDN_HOST")),
-		cdnKey:       os.Getenv("CDN_AUTH_KEY"),
-	}
-	for _, v := range [][2]string{{"DRIVE_HOST", cfg.driveHost}, {"DISCOVER_HOST", cfg.discoverHost}, {"STATIC_HOST", cfg.staticHost},
-		{"CDN_HOST", cfg.cdnHost}, {"CDN_AUTH_KEY", cfg.cdnKey}, {"COS_VIDEO_BUCKET", os.Getenv("COS_VIDEO_BUCKET")},
-		{"COS_PUBLIC_BUCKET", os.Getenv("COS_PUBLIC_BUCKET")}, {"COS_SECRET_ID", os.Getenv("COS_SECRET_ID")}, {"COS_SECRET_KEY", os.Getenv("COS_SECRET_KEY")}} {
-		if v[1] == "" {
-			log.Fatal(v[0] + " is required")
+	env := func(name string) string {
+		v := os.Getenv(name)
+		if v == "" {
+			log.Fatal(name + " is required")
 		}
+		return v
+	}
+	host := func(name string) string { return strings.ToLower(env(name)) }
+	cfg := config{
+		findHost: host("FIND_HOST"), driveHost: host("DRIVE_HOST"), staticHost: host("STATIC_HOST"),
+		videoHost: host("VIDEO_HOST"), backendHost: host("BACKEND_HOST"), videoAuthKey: env("VIDEO_AUTH_KEY"),
 	}
 	var err error
-	if cfg.signMaster, err = hex.DecodeString(os.Getenv("SIGN_MASTER_KEY")); err != nil || len(cfg.signMaster) < 32 {
+	if cfg.signMaster, err = hex.DecodeString(env("SIGN_MASTER_KEY")); err != nil || len(cfg.signMaster) < 32 {
 		log.Fatal("SIGN_MASTER_KEY must be at least 32 bytes, hex encoded")
 	}
-	if cfg.contentKey, err = hex.DecodeString(os.Getenv("CONTENT_MASTER_KEY")); err != nil || len(cfg.contentKey) != 32 {
+	if cfg.contentKey, err = hex.DecodeString(env("CONTENT_MASTER_KEY")); err != nil || len(cfg.contentKey) != 32 {
 		log.Fatal("CONTENT_MASTER_KEY must be exactly 32 bytes, hex encoded")
 	}
-	if cfg.videos, err = media.NewCOS(os.Getenv("COS_VIDEO_BUCKET"), os.Getenv("COS_SECRET_ID"), os.Getenv("COS_SECRET_KEY")); err != nil {
+	if cfg.videos, err = media.NewCOS(env("COS_VIDEO_BUCKET"), env("COS_SECRET_ID"), env("COS_SECRET_KEY")); err != nil {
 		log.Fatal("COS_VIDEO_BUCKET: ", err)
 	}
-	if cfg.public, err = media.NewCOS(os.Getenv("COS_PUBLIC_BUCKET"), os.Getenv("COS_SECRET_ID"), os.Getenv("COS_SECRET_KEY")); err != nil {
-		log.Fatal("COS_PUBLIC_BUCKET: ", err)
-	}
+	cfg.static = media.NewOSS(host("OSS_HOST"), env("OSS_REGION"), env("OSS_BUCKET"), env("OSS_ACCESS_KEY_ID"), env("OSS_ACCESS_KEY_SECRET"))
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err != nil {
 		log.Fatal(err)
@@ -86,6 +82,7 @@ func main() {
 // newServer wires every route. A route not registered here for its Host answers 404 (rule 26 whitelist).
 func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	userStore := &user.Store{DB: db}
+	urls := media.StaticURLs{Host: cfg.staticHost, ContentKey: cfg.contentKey}
 	authFails := httpx.NewLimiter(30, time.Minute, now) // every 401 of an IP, user and KOL side alike
 	users := &user.Handler{
 		Store:       userStore,
@@ -97,32 +94,32 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	kols := &kol.Handler{
 		Store:      &kol.Store{DB: db},
 		Now:        now,
-		StaticHost: cfg.staticHost,
-		UploadURL:  "https://upload." + cfg.driveHost + "/files/",
+		URLs:       urls,
+		UploadURL:  "https://upload." + cfg.backendHost + "/files/",
 		UploadKey:  sign.Key(cfg.signMaster, "upload"),
 		AuthFails:  authFails,
 		LoginFails: httpx.NewLimiter(5, 10*time.Minute, now),
 		Videos:     cfg.videos,
-		Public:     cfg.public,
+		Static:     cfg.static,
 		PostDirKey: sign.Key(cfg.signMaster, "post-dir"),
 	}
 	drives := &drive.Handler{
-		Store:      &drive.Store{DB: db},
-		Users:      userStore,
-		Now:        now,
-		StaticHost: cfg.staticHost,
-		DriveHost:  cfg.driveHost,
-		CDNHost:    cfg.cdnHost,
-		CDNKey:     cfg.cdnKey,
-		M3u8Key:    sign.Key(cfg.signMaster, "m3u8"),
-		KeyKey:     sign.Key(cfg.signMaster, "key"),
-		ContentKey: cfg.contentKey,
+		Store:        &drive.Store{DB: db},
+		Users:        userStore,
+		Now:          now,
+		URLs:         urls,
+		DriveHost:    cfg.driveHost,
+		VideoHost:    cfg.videoHost,
+		VideoAuthKey: cfg.videoAuthKey,
+		M3u8Key:      sign.Key(cfg.signMaster, "m3u8"),
+		KeyKey:       sign.Key(cfg.signMaster, "key"),
+		ContentKey:   cfg.contentKey,
 	}
 	discovers := &discover.Handler{
 		Store:       &discover.Store{DB: db},
 		Users:       userStore,
 		Now:         now,
-		StaticHost:  cfg.staticHost,
+		URLs:        urls,
 		PostDirKey:  sign.Key(cfg.signMaster, "post-dir"),
 		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
 		AuthFails:   authFails,
@@ -145,9 +142,9 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
 	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
-	// The KOL back office (page and API) has its own host, so its localStorage is out of reach of the
+	// The KOL back office (page and API) has its own domain, so its localStorage is out of reach of the
 	// user shell on the drive host, and the other way round.
-	kolHost := "kol." + driveHost
+	kolHost := "kol." + cfg.backendHost
 	kolOrigin := "https://" + kolHost
 	kolAuthed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(kolOrigin, kols.Auth(h)) }
 	mux.Handle("POST "+kolHost+"/api/v1/kol/login", httpx.CheckOrigin(kolOrigin, http.HandlerFunc(kols.Login)))
@@ -170,13 +167,13 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/pinned", kolAuthed(kols.SetPostPinned))
 	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.EditPost))
 	mux.Handle("DELETE "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.DeletePost))
-	// The discover domain is same-origin with its iframe page: no Origin check and no CORS (contract).
-	discoverHost := cfg.discoverHost
-	mux.HandleFunc("GET "+discoverHost+"/api/v1/feed", discovers.Feed)
-	mux.HandleFunc("GET "+discoverHost+"/api/v1/follows", discovers.ListFollows)
-	mux.HandleFunc("GET "+discoverHost+"/api/v1/kols/{kol_id}", discovers.GetKol)
-	mux.HandleFunc("PUT "+discoverHost+"/api/v1/kols/{kol_id}/follow", discovers.Follow)
-	mux.HandleFunc("DELETE "+discoverHost+"/api/v1/kols/{kol_id}/follow", discovers.Unfollow)
+	// The find domain is same-origin with its iframe page: no Origin check and no CORS (contract).
+	findHost := cfg.findHost
+	mux.HandleFunc("GET "+findHost+"/api/v1/feed", discovers.Feed)
+	mux.HandleFunc("GET "+findHost+"/api/v1/follows", discovers.ListFollows)
+	mux.HandleFunc("GET "+findHost+"/api/v1/kols/{kol_id}", discovers.GetKol)
+	mux.HandleFunc("PUT "+findHost+"/api/v1/kols/{kol_id}/follow", discovers.Follow)
+	mux.HandleFunc("DELETE "+findHost+"/api/v1/kols/{kol_id}/follow", discovers.Unfollow)
 	mux.HandleFunc("/", httpx.NotFound)
 	return httpx.Log(httpx.CanonicalPath(mux))
 }

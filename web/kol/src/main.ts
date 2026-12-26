@@ -7,6 +7,7 @@ import Profile from './views/Profile.vue'
 import Folders from './views/Folders.vue'
 import FolderVideos from './views/FolderVideos.vue'
 import Posts from './views/Posts.vue'
+import { pictures } from '../../picture'
 
 // Hash history: Nginx serves the built files as they are, with no fallback rule to keep in sync.
 const router = createRouter({
@@ -22,4 +23,4 @@ const router = createRouter({
 
 router.beforeEach(to => (to.path !== '/login' && !getToken() ? '/login' : true))
 
-createApp(App).use(router).mount('#app')
+createApp(App).directive('picture', pictures('dialog')).use(router).mount('#app')

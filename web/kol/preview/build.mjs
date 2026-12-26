@@ -8,12 +8,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import plainPictures from '../../preview-picture.mjs'
 
 const [out, photos] = process.argv.slice(2)
 if (!photos) throw new Error('usage: node preview/build.mjs <out.html> <photos dir>')
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = mkdtempSync(join(tmpdir(), 'kol-preview-'))
-await build({ root, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
+await build({ root, plugins: [plainPictures], logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
 const asset = f => readFileSync(join(dist, 'assets', f), 'utf8')
 const escape = js => js.replaceAll('</script', '<\\/script') // inline code must not close its own tag
 const mock = readFileSync(join(root, 'preview', 'mock.js'), 'utf8')
