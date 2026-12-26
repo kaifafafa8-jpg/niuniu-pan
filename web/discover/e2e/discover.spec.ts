@@ -1,4 +1,5 @@
 import type { Locator } from '@playwright/test'
+import { picture } from '../../e2e-picture'
 import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
 
 const film = (v: Locator) => v.evaluate((v: HTMLVideoElement) => ({ paused: v.paused, muted: v.muted, loop: v.loop, at: v.currentTime }))
@@ -6,6 +7,12 @@ async function playing(v: Locator) {
   const { at } = await film(v)
   await expect.poll(async () => (await film(v)).at).toBeGreaterThan(at + 0.2)
 }
+const poster = (v: Locator) => expect.poll(() => v.evaluate(async (v: HTMLVideoElement) => {
+  const i = new Image()
+  i.src = v.poster
+  await i.decode()
+  return i.naturalWidth
+})).toBe(360)
 const box = (l: Locator) => l.evaluate(e => {
   const { left, top, right, bottom, width, height } = e.getBoundingClientRect()
   return { left, top, right, bottom, width, height }
@@ -43,7 +50,7 @@ test('AC48_发布时间在名字下面_今天昨天和更早', async ({ page, ap
 })
 
 test('AC48_AC49_AC57_头像是圆的_没有头像的显示名字第一个字', async ({ page, app, api }) => {
-  const a = kol('山野厨房', { avatar_url: 'https://static.test/64x64.svg' }), b = kol('猫片研究所')
+  const a = kol('山野厨房', { avatar_url: picture('avatar', 64, 64) }), b = kol('猫片研究所')
   api.posts = [words(a, '饺子'), words(b, '橘猫')]
   api.followed = [a]
   await open(page)
@@ -100,7 +107,7 @@ test('AC49_顶部横排已关注的人_后关注的在前_点击进主页', asyn
 
 test('AC50_图片横排等高_保持比例_加载之前就占好位置', async ({ page, app, api }) => {
   const [loaded, load] = gate()
-  api.hold = call => (call === 'static' ? loaded : undefined)
+  api.hold = call => (call.endsWith('.bin') ? loaded : undefined)
   const sizes: [number, number][] = [[1600, 900], [900, 1600], [1000, 1000]]
   api.posts = [images(kol('山野厨房'), '三张图', ...sizes), images(kol('猫片研究所'), '一张宽图', [2048, 600]), images(kol('老周纪录片'), '长截图', [200, 4000], [900, 900])]
   await open(page)
@@ -114,7 +121,7 @@ test('AC50_图片横排等高_保持比例_加载之前就占好位置', async (
     expect(before[i].width / before[i].height).toBeCloseTo(w / h, 1)
   })
   load()
-  await expect.poll(() => strip.first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1600)
+  await expect.poll(() => strip.first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1280)
   expect(await boxes()).toEqual(before)
 
   // Alone, it is made lower until all of it shows.
@@ -148,6 +155,66 @@ test('AC50_点图片全屏浏览_左右滑_返回键关闭', async ({ page, app,
   expect((await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
 })
 
+test('AC67_列表只下载小图_全屏先显示小图_再原位换成大图', async ({ page, app, api }) => {
+  const [loaded, load] = gate()
+  api.hold = call => (call.includes('-large/') ? loaded : undefined)
+  const sizes: [number, number][] = [[900, 1600], [2048, 1152], ...Array(7).fill([1500, 2000])]
+  api.posts = [images(kol('山野厨房'), '九张图', ...sizes)]
+  await open(page)
+  const strip = posts(app).locator('.strip img')
+  await expect.poll(() => strip.first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(405)
+  expect(api.files.filter(f => !f.includes('-small/'))).toEqual([])
+
+  // The picture in front: its width in pixels, and where it is on the screen.
+  const front = () => app.locator('.pswp').evaluate(e => {
+    const under = e.ownerDocument.elementsFromPoint(195, 380).filter(e => e.matches('img.pswp__img')) as HTMLImageElement[]
+    const img = under[0]
+    const { left, top, right, bottom } = img?.getBoundingClientRect() ?? {}
+    return { width: img?.naturalWidth, box: [left, top, right, bottom].map(n => Math.round(n!)) }
+  })
+  await strip.first().click()
+  await expect(app.locator('.pswp--open')).toBeVisible()
+  await expect.poll(async () => (await front()).width).toBe(405)
+  await page.waitForTimeout(500) // the end of the opening
+  const small = await front()
+  // Every other slide too, also the ones the feed has not come to yet.
+  for (const width of [1280, ...Array(7).fill(540)]) {
+    await app.locator('.pswp').press('ArrowRight')
+    await expect.poll(async () => (await front()).width).toBe(width)
+  }
+  await expect(app.locator('.pswp__counter')).toHaveText('9 / 9')
+  await app.locator('.pswp').press('ArrowRight') // around to the first
+  await expect.poll(front).toEqual(small)
+  load()
+  await expect.poll(front).toEqual({ width: 900, box: small.box })
+})
+
+test('AC68_头像帖子图片视频封面图_解密后显示_密钥不发给static', async ({ page, app, api }) => {
+  const a = kol('山野厨房', { avatar_url: picture('avatar', 64, 64) })
+  api.posts = [images(a, '图', [900, 1600]), clip(a, '视频')]
+  await open(page)
+  await expect.poll(() => posts(app).first().locator('img').evaluateAll(l => l.map(i => (i as HTMLImageElement).naturalWidth))).toEqual([64, 405])
+  await poster(posts(app).nth(1).locator('video'))
+  await posts(app).first().locator('.strip img').click()
+  await expect.poll(() => app.locator('.pswp__img').evaluateAll(l => l.some(i => (i as HTMLImageElement).naturalWidth === 900))).toBe(true)
+  expect(api.files.filter(f => !/^\/[\w-]+\/(\d+x\d+\.bin|video\.mp4)$/.test(f))).toEqual([])
+})
+
+test('Rule_图片离屏幕一屏以内才下载_滑远了从内存里放掉_滑回来再显示', async ({ page, app, api }) => {
+  api.posts = Array.from({ length: 20 }, (_, i) => images(kol(`作者${i}`), `图${i}`, [900, 1600], [900, 1600], [900, 1600], [900, 1600], [900, 1600], [900, 1600]))
+  await open(page)
+  const shown = () => app.locator('.strip').evaluateAll(l => l.map(s => [...s.children].filter(i => (i as HTMLImageElement).naturalWidth === 405).length))
+  await expect.poll(async () => (await shown())[0]).toBeGreaterThan(2)
+  const first = await shown()
+  expect(first[0]).toBeLessThan(6) // the end of the row is more than a screen away
+  expect(first.filter(Boolean).length).toBeLessThan(6)
+  await posts(app).last().evaluate(e => e.scrollIntoView())
+  await expect.poll(async () => (await shown())[19]).toBeGreaterThan(2)
+  expect((await shown())[0]).toBe(0)
+  await posts(app).first().evaluate(e => e.scrollIntoView())
+  await expect.poll(shown).toEqual(first)
+})
+
 test('AC50_视频滑到后静音循环播放_一次只播一个_之前不下载', async ({ page, app, api }) => {
   const a = kol('山野厨房')
   api.posts = [words(a, '文字\n'.repeat(5)), images(a, '图', [900, 1600]), images(a, '图', [900, 1600]), clip(a, '视频一'), clip(a, '视频二')]
@@ -156,7 +223,7 @@ test('AC50_视频滑到后静音循环播放_一次只播一个_之前不下载'
   await expect(posts(app)).toHaveCount(5)
   const b = await box(one)
   expect(b.width / b.height).toBeCloseTo(360 / 640, 1)
-  await expect.poll(() => one.getAttribute('poster')).toBe(api.posts[3].video_poster_url)
+  await poster(one)
   await page.waitForTimeout(500)
   expect(api.files.filter(f => f.endsWith('.mp4'))).toEqual([])
 

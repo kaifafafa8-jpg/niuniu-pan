@@ -36,7 +36,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     <!-- One height for all, each at its own width; the row runs to both edges of the screen. -->
     <div v-if="post.media_type === 1" ref="strip" class="strip" :class="{ one: post.image_urls.length === 1 }">
       <img
-        v-for="(url, i) in post.image_urls" :key="url" :src="url" :alt="`图片 ${i + 1}`" loading="lazy" role="button"
+        v-for="(url, i) in post.image_small_urls" :key="url" v-picture="url" :alt="`图片 ${i + 1}`" role="button"
         :style="{ '--ratio': ratio(i) }" @click="openImages(post, i, strip!)"
       />
     </div>

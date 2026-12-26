@@ -17,7 +17,7 @@ const folderId = ref('')
 const text = ref(post?.text ?? '')
 const mediaType = ref(post?.media_type ?? 0)
 // Kept apart, so that trying another type and coming back loses nothing.
-const images = ref(live(1, post?.image_urls ?? []))
+const images = ref(live(1, post?.image_small_urls ?? []))
 const video = ref(live(2, [post?.video_url ?? null]))
 const media = computed(() => [[], images.value, video.value][mediaType.value])
 const error = ref('')
@@ -79,7 +79,7 @@ async function submit() {
 }
 
 const dirty = () => text.value !== (post?.text ?? '') || mediaType.value !== (post?.media_type ?? 0) ||
-  media.value.some(m => m.file) || media.value.length !== [0, post?.image_urls.length, 1][mediaType.value]
+  media.value.some(m => m.file) || media.value.length !== [0, post?.image_small_urls.length, 1][mediaType.value]
 defineExpose({ dirty })
 </script>
 
@@ -107,7 +107,8 @@ defineExpose({ dirty })
     <div v-if="mediaType" class="media">
       <figure v-for="(m, i) in media" :key="m.url">
         <video v-if="mediaType === 2" :src="m.url" muted playsinline preload="metadata" />
-        <img v-else :src="m.url" :alt="m.file ? '' : m.name" />
+        <img v-else-if="m.file" :src="m.url" alt="" />
+        <img v-else v-picture="m.url" :alt="m.name" />
         <button type="button" :aria-label="`移除${m.name}`" @click="media.splice(i, 1)">✕</button>
         <!-- The only sign of what was picked when the browser cannot show it (heic, mkv). -->
         <figcaption v-if="m.file" class="muted">{{ m.name }}</figcaption>

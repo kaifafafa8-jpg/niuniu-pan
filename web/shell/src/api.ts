@@ -1,6 +1,6 @@
 import { ref, shallowRef, watch, type Ref } from 'vue'
 
-// The shell keeps five things in localStorage on 域名2: the recovery code, the session token, the two sort
+// The shell keeps five things in localStorage on the drive domain: the recovery code, the session token, the two sort
 // choices and the order being paid. The recovery code is the account itself, so this page must never render
 // HTML that a KOL wrote (CI checks).
 const RECOVERY = 'recovery_code'

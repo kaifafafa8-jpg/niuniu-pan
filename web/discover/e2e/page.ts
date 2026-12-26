@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type BrowserContext, type FrameLocator, type Page, type Route } from '@playwright/test'
+import { picture, stored } from '../../e2e-picture'
 import { film } from './film'
 
 export type Kol = { id: string; name: string; avatar_url: string | null; bio: string; fans: number }
 export type Size = { width: number; height: number }
 export type Post = {
-  id: string; kol: Kol; text: string; media_type: 0 | 1 | 2; image_urls: string[]; video_url: string | null; video_poster_url: string | null
+  id: string; kol: Kol; text: string; media_type: 0 | 1 | 2; image_urls: string[]; image_small_urls: string[]; video_url: string | null; video_poster_url: string | null
   media_sizes: Size[]; folder: { id: string; name: string }; published_at: string; pinned: boolean
 }
 
@@ -15,15 +16,21 @@ export const kol = (name: string, more: Partial<Kol> = {}): Kol => ({ id: String
 // The built page answers under a public name: Chrome lets no public page, as the shell is, embed localhost.
 const APP = 'https://discover.test', STATIC = 'https://static.test'
 const post = (author: Kol, text: string, more: Partial<Post>): Post => ({
-  id: String(++lastId), kol: author, text, media_type: 0, image_urls: [], video_url: null, video_poster_url: null,
+  id: String(++lastId), kol: author, text, media_type: 0, image_urls: [], image_small_urls: [], video_url: null, video_poster_url: null,
   media_sizes: [], folder: { id: String(++lastId), name: text }, published_at: '2026-01-01T00:00:00Z', pinned: false, ...more,
 })
 export const words = post as (author: Kol, text: string, more?: Partial<Post>) => Post
+// The sizes of the large ones.
 export const images = (author: Kol, text: string, ...sizes: [number, number][]) => post(author, text, {
-  media_type: 1, media_sizes: sizes.map(([width, height]) => ({ width, height })), image_urls: sizes.map(([w, h], i) => `${STATIC}/${lastId}-${i}/${w}x${h}.svg`),
+  media_type: 1, media_sizes: sizes.map(([width, height]) => ({ width, height })),
+  image_urls: sizes.map(([w, h], i) => picture(`${lastId}-${i}-large`, w, h)),
+  image_small_urls: sizes.map(([w, h], i) => {
+    const scale = Math.min(1, 720 / h)
+    return picture(`${lastId}-${i}-small`, Math.round(w * scale), Math.round(h * scale))
+  }),
 })
 export const clip = (author: Kol, text: string) => post(author, text, {
-  media_type: 2, media_sizes: [{ width: 360, height: 640 }], video_url: `${STATIC}/${++lastId}/video.mp4`, video_poster_url: `${STATIC}/${lastId}/360x640.svg`,
+  media_type: 2, media_sizes: [{ width: 360, height: 640 }], video_url: `${STATIC}/${++lastId}/video.mp4`, video_poster_url: picture(`${lastId}-poster`, 360, 640),
 })
 
 // The discover API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
@@ -31,7 +38,7 @@ export class Api {
   posts: Post[] = [] // newest first, as GET /feed returns them
   followed: Kol[] = [] // the latest first, as GET /follows returns them
   calls: string[] = []
-  files: string[] = [] // asked from the static host
+  files: string[] = [] // asked from the static host, by the end of the address
   // Answers a call in place of the server: an error, or no connection.
   fail: (call: string) => number | 'offline' | undefined = () => undefined
   // Holds an answer back, already made up, until the promise settles.
@@ -41,16 +48,15 @@ export class Api {
     await context.route(`${APP}/**`, async r => r.fulfill({ response: await r.fetch({ url: r.request().url().replace(APP, server) }) }))
     await context.route(`${APP}/api/v1/**`, r => this.api(r))
     await context.route(`${STATIC}/**`, async r => {
-      const { pathname } = new URL(r.request().url())
+      const pathname = r.request().url().slice(STATIC.length)
       this.files.push(pathname)
-      await this.hold('static')
+      await this.hold(pathname)
       if (pathname.endsWith('.mp4')) {
         // In ranges, like COS: without them a video cannot be wound forward.
         const body = readFileSync(film), from = Number(r.request().headers().range?.match(/\d+/)?.[0] ?? 0)
         return r.fulfill({ status: 206, contentType: 'video/mp4', headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${from}-${body.length - 1}/${body.length}` }, body: body.subarray(from) })
       }
-      const [, w, h] = pathname.match(/(\d+)x(\d+)\.svg$/)!
-      return r.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#8aa"/></svg>` })
+      return r.fulfill(stored(pathname))
     })
     // Stands for the shell: the frame it gives to this page, and what it hears from it. A test sends the rest.
     await context.route('https://shell.test/**', r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><style>* { margin: 0; border: 0 }</style>

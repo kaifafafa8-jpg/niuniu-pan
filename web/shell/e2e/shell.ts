@@ -1,6 +1,7 @@
 import { createCipheriv } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type BrowserContext, type Page, type Route } from '@playwright/test'
+import { stored } from '../../e2e-picture'
 import { clipDir, segmentCount } from './clip'
 
 export type Video = { id: string; title: string; duration_sec: number; cover_url: string | null; ready_at: string }
@@ -42,8 +43,7 @@ export class Api {
   async start(context: BrowserContext) {
     await context.route('**/api/v1/**', r => this.api(r))
     await context.route('https://cdn.test/**', r => this.segment(r))
-    await context.route('https://static.test/**', r =>
-      r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"/>' }))
+    await context.route('https://static.test/**', r => r.fulfill(stored(new URL(r.request().url()).pathname)))
     // The payment app opens over the shell, and the shell's page stays.
     await context.route('https://pay.test/**', r => r.fulfill({ status: 204 }))
     // Stands for web/discover: it says ready and keeps what it hears.

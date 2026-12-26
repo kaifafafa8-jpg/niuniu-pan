@@ -95,13 +95,14 @@ window.__DEMO_POSTS__ = (function () {
   const posts = list.map((p, i) => {
     const kol = kols[p.kol]
     const film = clips[p.clip]
+    const images = p.long ? [longShot(750, 2400, '观看顺序')] : (p.images || []).map(key => photos[key].url)
     const sizes = p.long ? [[750, 2400]] : film ? [film.size] : (p.images || []).map(key => photos[key].size)
     return {
       raw: { ...p, unit: kol.unit, covers: kol.covers.map(key => photos[key].url) },
       json: {
         id: String(9000 - i), kol: { id: kol.id, name: kol.name, avatar_url: kol.avatar_url }, text: p.text,
         media_type: film ? 2 : sizes.length ? 1 : 0,
-        image_urls: p.long ? [longShot(750, 2400, '观看顺序')] : (p.images || []).map(key => photos[key].url),
+        image_urls: images, image_small_urls: images,
         video_url: film ? film.url : null, video_poster_url: film ? film.poster : null,
         media_sizes: sizes.map(([width, height]) => ({ width, height })),
         folder: { id: String(p.saved === undefined ? 700 + i : 500 + p.saved), name: p.folder.title }, pinned: !!p.pinned,

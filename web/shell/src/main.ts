@@ -5,6 +5,7 @@ import Home from './views/Home.vue'
 import Folder from './views/Folder.vue'
 import Player from './views/Player.vue'
 import Save from './views/Save.vue'
+import { pictures } from '../../picture'
 
 // Hash history: Nginx serves the built files as they are, with no fallback rule to keep in sync.
 // Sub-pages are nested so the pages under them stay mounted: going back keeps the scroll position.
@@ -35,4 +36,4 @@ const router = createRouter({
 // account. Browsers may ignore it.
 navigator.storage?.persist?.()
 
-createApp(App).use(router).mount('#app')
+createApp(App).directive('picture', pictures('.queue, .sheet, .layer')).use(router).mount('#app')

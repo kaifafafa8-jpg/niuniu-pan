@@ -1,6 +1,7 @@
 import PhotoSwipe from 'photoswipe'
 import 'photoswipe/style.css'
 import { shallowRef, watch } from 'vue'
+import { decrypted } from '../../picture'
 import { router } from './router'
 import type { Post } from './api'
 import { getFolder } from './shell'
@@ -22,7 +23,7 @@ let pictures: PhotoSwipe | null = null
 export function openImages(post: Post, index: number, strip: HTMLElement) {
   const thumb = (i: number) => strip.children[i] as HTMLImageElement
   const p = (pictures = new PhotoSwipe({
-    dataSource: post.image_urls.map((src, i) => ({ src, msrc: src, width: post.media_sizes[i].width, height: post.media_sizes[i].height })),
+    dataSource: post.media_sizes.map(({ width, height }) => ({ type: 'image', width, height })),
     index,
     bgOpacity: 1,
     zoom: false,
@@ -36,6 +37,25 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
     closeTitle: '关闭', arrowPrevTitle: '上一张', arrowNextTitle: '下一张', errorMsg: '图片加载失败',
   }))
   p.addFilter('thumbEl', (_, __, i) => thumb(i))
+  // It opens out of the small picture in the feed.
+  p.addFilter('placeholderSrc', (_, { index }) => thumb(index).src)
+  // Every slide shows its small picture until the large one is there. Most small ones come from the browser's cache.
+  p.on('contentLoadImage', e => {
+    e.preventDefault()
+    const { content } = e, { index } = content, img = content.element as HTMLImageElement
+    let done = false
+    const show = (url: string) => {
+      img.src = url
+      img.onload = () => {
+        URL.revokeObjectURL(url)
+        if (done) content.onLoaded()
+      }
+    }
+    content.state = 'loading'
+    img.src = thumb(index).src
+    decrypted(post.image_small_urls[index]).then(url => (done ? URL.revokeObjectURL(url) : show(url)), () => {})
+    decrypted(post.image_urls[index]).then(url => (done = true, show(url)), () => content.onError())
+  })
   p.on('uiRegister', () => p.ui!.registerElement({
     name: 'get', appendTo: 'root', isButton: true, html: '获得资源', onClick: () => getFolder(post.folder.id),
   }))

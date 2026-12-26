@@ -5,7 +5,9 @@
   const brief = ({ id, name, avatar_url }) => ({ id, name, avatar_url })
   const flags = parent.__DEMO_FLAGS__
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {
+    if (/^(blob|data):/.test(input)) return realFetch(input, init) // a picture
     const url = new URL(input, 'https://discover.demo')
     const path = url.pathname.replace('/api/v1', '')
     await new Promise(r => setTimeout(r, 300))

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import encodeQR from 'qr'
 import { build } from 'vite'
+import plainPictures from '../../preview-picture.mjs'
 import { media as pictures, photos } from './media.mjs'
 
 const out = process.argv[2]
@@ -44,7 +45,7 @@ const esc = s => s.replace(/<\/script/gi, '<\\/script')
 const script = name => `<script>${esc(readFileSync(join(root, 'preview', name), 'utf8'))}</script>\n`
 async function page(app, title, scripts) {
   const dist = join(tmp, title)
-  await build({ root: app, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
+  await build({ root: app, plugins: [plainPictures], logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
   const assets = join(dist, 'assets')
   const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
   return readFileSync(join(dist, 'index.html'), 'utf8')
