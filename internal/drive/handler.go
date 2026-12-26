@@ -17,13 +17,14 @@ import (
 )
 
 type Handler struct {
-	Store      *Store
-	Users      *user.Store
-	Now        func() time.Time
-	StaticHost string
-	DriveHost  string
-	CDNHost    string
-	CDNKey     string
+	Store     *Store
+	Users     *user.Store
+	Now       func() time.Time
+	URLs      media.StaticURLs
+	DriveHost string
+	// VideoHost is the CDN of paid HLS segments, VideoAuthKey its type-A auth key.
+	VideoHost    string
+	VideoAuthKey string
 	// M3u8Key and KeyKey are the "m3u8" and "key" signing sub-keys; ContentKey opens videos.enc_key.
 	M3u8Key    []byte
 	KeyKey     []byte
@@ -56,14 +57,14 @@ type video struct {
 }
 
 func (h *Handler) kolBrief(k kolRow) kolBrief {
-	return kolBrief{ID: strconv.FormatUint(k.ID, 10), Name: k.Name, AvatarURL: media.AvatarURL(h.StaticHost, k.ID, k.AvatarKey)}
+	return kolBrief{ID: strconv.FormatUint(k.ID, 10), Name: k.Name, AvatarURL: h.URLs.Avatar(k.ID, k.AvatarKey)}
 }
 
 func (h *Handler) videos(rows []videoRow) []video {
 	out := []video{}
 	for _, v := range rows {
 		out = append(out, video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
-			CoverURL: media.CoverURL(h.StaticHost, v.ID, v.CoverKey), ReadyAt: v.ReadyAt})
+			CoverURL: h.URLs.Cover(v.ID, v.CoverKey), ReadyAt: v.ReadyAt})
 	}
 	return out
 }
@@ -323,7 +324,7 @@ func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
 	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, idStr, p.uid, p.sid, p.exp)}}
 	keyURL := "https://" + h.DriveHost + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
 	out, err := rewritePlaylist(*playlist, keyURL, func(n int) string {
-		return media.SegmentURL(h.CDNHost, h.CDNKey, p.videoID, n, p.expAt)
+		return media.SegmentURL(h.VideoHost, h.VideoAuthKey, p.videoID, n, p.expAt)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)

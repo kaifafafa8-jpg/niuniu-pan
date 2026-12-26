@@ -30,14 +30,13 @@ import (
 )
 
 // These tests run the real transcoder (tus entry, ffmpeg, vips) against the API service's database, with
-// in-memory buckets standing in for COS: the private bucket is shared with the API env.
+// in-memory buckets standing in for COS and OSS, shared with the API env.
 
 type workerEnv struct {
 	*env
-	w      *transcode.Worker
-	h      http.Handler
-	public *mediatest.Bucket
-	db     *faultDB // the transcoder's pool, for injecting database failures
+	w  *transcode.Worker
+	h  http.Handler
+	db *faultDB // the transcoder's pool, for injecting database failures
 }
 
 func newWorkerEnv(t *testing.T) *workerEnv {
@@ -45,12 +44,11 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 	// Rows earlier tests left queued would be started by this test's queue: fail them first.
 	e.exec("UPDATE videos SET status = 4 WHERE status = 2")
 	e.exec("UPDATE posts SET status = 3 WHERE status = 2")
-	public := e.public
 	db := newFaultDB(t)
 	w := &transcode.Worker{
-		DB: db.DB, Videos: e.videos, Public: public, ContentKey: testContentKey,
+		DB: db.DB, Videos: e.videos, Static: e.static, ContentKey: testContentKey,
 		UploadKey: sign.Key(testSignMaster, "upload"), PostDirKey: sign.Key(testSignMaster, "post-dir"),
-		Dir: t.TempDir(), DriveHost: driveHost,
+		Dir: t.TempDir(), BackendHost: backendHost,
 		DeleteOrphans: true, Now: func() time.Time { return e.now },
 	}
 	if err := w.Init(); err != nil {
@@ -60,7 +58,7 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &workerEnv{env: e, w: w, h: h, public: public, db: db}
+	return &workerEnv{env: e, w: w, h: h, db: db}
 }
 
 // restart starts a second transcoder on the same data directory, as after a crash or a deploy.
@@ -68,8 +66,8 @@ func (we *workerEnv) restart() *transcode.Worker {
 	we.t.Helper()
 	old := we.w
 	w := &transcode.Worker{
-		DB: old.DB, Videos: old.Videos, Public: old.Public, ContentKey: old.ContentKey, UploadKey: old.UploadKey,
-		PostDirKey: old.PostDirKey, Dir: old.Dir, DriveHost: old.DriveHost, DeleteOrphans: old.DeleteOrphans, Now: old.Now,
+		DB: old.DB, Videos: old.Videos, Static: old.Static, ContentKey: old.ContentKey, UploadKey: old.UploadKey,
+		PostDirKey: old.PostDirKey, Dir: old.Dir, BackendHost: old.BackendHost, DeleteOrphans: old.DeleteOrphans, Now: old.Now,
 	}
 	if err := w.Init(); err != nil {
 		we.t.Fatal(err)
@@ -117,7 +115,7 @@ func (we *workerEnv) tus(method, path string, hdr map[string]string, body []byte
 	// Cancelled once answered, as net/http does: tusd keeps two goroutines per request until then.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r := httptest.NewRequestWithContext(ctx, method, "http://upload."+driveHost+path, bytes.NewReader(body))
+	r := httptest.NewRequestWithContext(ctx, method, "http://upload."+backendHost+path, bytes.NewReader(body))
 	r.Header.Set("Tus-Resumable", "1.0.0")
 	for k, v := range hdr {
 		r.Header.Set(k, v)
@@ -154,7 +152,7 @@ func (we *workerEnv) upload(token string, data []byte) *httptest.ResponseRecorde
 	}
 	loc := c.Header().Get("Location")
 	// The test request is plain http, as behind Nginx; the browser page is https and needs an https Location.
-	if !strings.HasPrefix(loc, "https://upload."+driveHost+"/files/") {
+	if !strings.HasPrefix(loc, "https://upload."+backendHost+"/files/") {
 		we.t.Fatalf("tus Location = %q, want https://upload.%s/files/...", loc, driveHost)
 	}
 	half := len(data) / 2
@@ -259,7 +257,7 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 	m3u8 := expectM3u8(t, we.fetch(we.playURL(u.token, vid)), 7)
 	key := we.fetch(keyURLOf(t, m3u8)).Body.Bytes()
 	for n, segURL := range segmentsOf(m3u8) {
-		obj := strings.TrimPrefix(strings.SplitN(segURL, "?", 2)[0], "https://"+cdnHost+"/")
+		obj := strings.TrimPrefix(strings.SplitN(segURL, "?", 2)[0], "https://"+videoHost+"/")
 		if obj != media.SegmentObject(we.parseUint(vid), n) {
 			t.Fatalf("segment %d URL %s", n, segURL)
 		}
@@ -372,8 +370,8 @@ func TestRule_UploadToken(t *testing.T) {
 	expectTusErr(t, we.create(avatarTok, 2<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
 
 	// CORS answers only the KOL back office's origin; the user shell on the drive host never uploads.
-	pre := we.tus("OPTIONS", "/files/", map[string]string{"Origin": "https://kol." + driveHost, "Access-Control-Request-Method": "POST"}, nil)
-	if pre.Header().Get("Access-Control-Allow-Origin") != "https://kol."+driveHost {
+	pre := we.tus("OPTIONS", "/files/", map[string]string{"Origin": "https://kol." + backendHost, "Access-Control-Request-Method": "POST"}, nil)
+	if pre.Header().Get("Access-Control-Allow-Origin") != "https://kol."+backendHost {
 		t.Fatalf("preflight from the back office = %d %v", pre.Code, pre.Header())
 	}
 	for _, origin := range []string{"https://evil.test", "https://" + driveHost} {
@@ -478,18 +476,18 @@ func TestRule_ConditionalUpdate(t *testing.T) {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
 	id := post["id"].(string)
-	deleted = deleteOnFirstPut(we.public, "posts", id)
+	deleted = deleteOnFirstPut(we.static, "posts", id)
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	if keys := we.public.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
+	if keys := we.static.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
 		t.Fatalf("post deleted %v, objects left %v", *deleted, keys)
 	}
 
 	// An image post: deleted once the image is stored, before it is counted.
 	post, tokens = we.kolPost(k, we.kolFolder(k, "image post"), "", 1, 2)
 	id = post["id"].(string)
-	deleted = deleteOnFirstPut(we.public, "posts", id)
+	deleted = deleteOnFirstPut(we.static, "posts", id)
 	expectTusErr(t, we.upload(tokens[0], png), http.StatusNotFound, "NOT_FOUND")
-	if keys := we.public.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
+	if keys := we.static.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
 		t.Fatalf("post deleted %v, objects left %v", *deleted, keys)
 	}
 }
@@ -580,8 +578,7 @@ func TestAC17_AvatarUpload(t *testing.T) {
 		t.Fatalf("avatar = %d %s", w.Code, w.Body)
 	}
 	first := we.kolDo(k, "GET", "/me", nil, http.StatusOK)["avatar_url"].(string)
-	obj := strings.TrimPrefix(first, "https://"+staticHost+"/")
-	if !strings.HasPrefix(obj, "kols/"+k.id+"/") || !bytes.HasPrefix(we.public.Get(obj), []byte("RIFF")) {
+	if !strings.HasPrefix(objectOf(first), "kols/"+k.id+"/") || !bytes.HasPrefix(we.picture(first), []byte("RIFF")) {
 		t.Fatalf("avatar %s is not a stored webp", first)
 	}
 	// A new avatar gets a new name (no stale CDN cache) and the old file goes.
@@ -589,8 +586,8 @@ func TestAC17_AvatarUpload(t *testing.T) {
 		t.Fatalf("second avatar = %d %s", w.Code, w.Body)
 	}
 	second := we.kolDo(k, "GET", "/me", nil, http.StatusOK)["avatar_url"].(string)
-	if second == first || we.public.Get(obj) != nil {
-		t.Fatalf("second avatar %s, old object still there: %v", second, we.public.Get(obj) != nil)
+	if second == first || we.picture(first) != nil {
+		t.Fatalf("second avatar %s, old object still there: %v", second, we.picture(first) != nil)
 	}
 	// A file that is not a whitelisted image is refused and the avatar stays.
 	tok := token()
@@ -614,8 +611,8 @@ func TestRule_DailyCleanup(t *testing.T) {
 	we.videos.Seed(media.SegmentObject(999_000_001, 1), []byte("orphan"), old)
 	we.videos.Seed(media.SegmentObject(999_000_002, 0), []byte("young orphan"), start.Add(20*time.Hour))
 	we.videos.Seed("videos/not-a-video/0.ts", []byte("not ours to judge"), old)
-	we.public.Seed(media.AvatarObject(we.parseUint(k.id), "oldavatar"), []byte("x"), old)
-	we.public.Seed(media.AvatarObject(we.parseUint(k.id), "current"), []byte("x"), old)
+	we.static.Seed(media.AvatarObject(we.parseUint(k.id), "oldavatar"), []byte("x"), old)
+	we.static.Seed(media.AvatarObject(we.parseUint(k.id), "current"), []byte("x"), old)
 	we.exec(`UPDATE kols SET avatar_key = 'current' WHERE id = ?`, k.id)
 	queuedVid := we.addVideo(f, "q", 2)
 	we.videos.Seed(media.SegmentObject(we.parseUint(queuedVid), 0), []byte("uploading"), old)
@@ -653,7 +650,7 @@ func TestRule_DailyCleanup(t *testing.T) {
 			t.Fatalf("%s holds %d objects, want %d", prefix, got, want)
 		}
 	}
-	if keys := we.public.Keys("kols/"); fmt.Sprint(keys) != fmt.Sprint([]string{media.AvatarObject(we.parseUint(k.id), "current")}) {
+	if keys := we.static.Keys("kols/"); fmt.Sprint(keys) != fmt.Sprint([]string{media.AvatarObject(we.parseUint(k.id), "current")}) {
 		t.Fatalf("avatars after sweep: %v, want only the current one", keys)
 	}
 
@@ -713,10 +710,10 @@ func TestRule_SettledJobSurvivesRerun(t *testing.T) {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
 	we.w.ProcessPost(context.Background(), we.parseUint(pid))
-	stored = objects(we.public, we.postPrefix(pid))
+	stored = objects(we.static, we.postPrefix(pid))
 	we.w.ProcessPost(context.Background(), we.parseUint(pid))
-	if st := we.postStatus(pid); st != 5 || len(stored) != 2 || fmt.Sprint(objects(we.public, we.postPrefix(pid))) != fmt.Sprint(stored) {
-		t.Fatalf("after a second start: post status %d, %d objects before, %d now or changed", st, len(stored), len(we.public.Keys(we.postPrefix(pid))))
+	if st := we.postStatus(pid); st != 5 || len(stored) != 2 || fmt.Sprint(objects(we.static, we.postPrefix(pid))) != fmt.Sprint(stored) {
+		t.Fatalf("after a second start: post status %d, %d objects before, %d now or changed", st, len(stored), len(we.static.Keys(we.postPrefix(pid))))
 	}
 	we.expectLocalEmpty("originals", "work", "starts")
 }
@@ -790,14 +787,14 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 		if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 			t.Fatalf("upload = %d %s", w.Code, w.Body)
 		}
-		we.public.OnPut = func(string) {
+		we.static.OnPut = func(string) {
 			if _, err := testDB.Exec(c.change, pid); err != nil {
 				t.Error(err)
 			}
 		}
 		we.w.ProcessPost(context.Background(), we.parseUint(pid))
-		we.public.OnPut = nil
-		if got := len(we.public.Keys(we.postPrefix(pid))); got != c.left {
+		we.static.OnPut = nil
+		if got := len(we.static.Keys(we.postPrefix(pid))); got != c.left {
 			t.Fatalf("%s during the run: %d objects left, want %d", c.change, got, c.left)
 		}
 	}
@@ -1036,9 +1033,9 @@ func TestRule_ImageFinishRetriedAfterStorageFailure(t *testing.T) {
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看图", 1, 1)
 	pid := post["id"].(string)
 	var failed atomic.Bool
-	we.public.PutErr = func(string) error {
-		if failed.CompareAndSwap(false, true) {
-			return errors.New("cos: request timed out")
+	we.static.PutErr = func(key string) error { // the large size is stored by then
+		if strings.HasSuffix(key, "-small.bin") && failed.CompareAndSwap(false, true) {
+			return errors.New("oss: request timed out")
 		}
 		return nil
 	}
@@ -1058,9 +1055,9 @@ func TestPendingUploadWithoutFileIsDropped(t *testing.T) {
 	k := we.newKol()
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看图", 1, 1)
 	pid := post["id"].(string)
-	we.public.PutErr = func(string) error { return errors.New("cos: request timed out") }
+	we.static.PutErr = func(string) error { return errors.New("oss: request timed out") }
 	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
-	we.public.PutErr = nil
+	we.static.PutErr = nil
 	infos, _ := filepath.Glob(filepath.Join(we.w.Dir, "tus", "*.info"))
 	if len(infos) != 1 {
 		t.Fatalf("%d pending uploads on disk, want 1", len(infos))

@@ -129,9 +129,9 @@ func expectM3u8(t *testing.T, w *httptest.ResponseRecorder, wantSegs int) string
 	}
 	// Only host and path here: the signature's shape belongs to media.SegmentURL and spike T9.
 	for i, s := range segs {
-		if u, err := url.Parse(s); err != nil || u.Host != cdnHost || !strings.HasPrefix(u.Path, "/videos/") ||
+		if u, err := url.Parse(s); err != nil || u.Host != videoHost || !strings.HasPrefix(u.Path, "/videos/") ||
 			!strings.HasSuffix(u.Path, "/"+strconv.Itoa(i)+".ts") || u.RawQuery == "" {
-			t.Fatalf("segment %d = %q, want a signed domain3 URL for %d.ts", i, s, i)
+			t.Fatalf("segment %d = %q, want a signed URL on the video domain for %d.ts", i, s, i)
 		}
 	}
 	return body

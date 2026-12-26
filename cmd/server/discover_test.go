@@ -20,12 +20,12 @@ func (e *env) discoverToken(u account) string {
 
 func (e *env) follow(method, kolID, token string) (int, map[string]any) {
 	e.t.Helper()
-	return e.do(call{host: discoverHost, method: method, path: "/api/v1/kols/" + kolID + "/follow", token: token})
+	return e.do(call{host: findHost, method: method, path: "/api/v1/kols/" + kolID + "/follow", token: token})
 }
 
 func (e *env) kolPage(kolID, token string) map[string]any {
 	e.t.Helper()
-	st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/kols/" + kolID, token: token})
+	st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/kols/" + kolID, token: token})
 	if st != http.StatusOK {
 		e.t.Fatalf("kol page = %d %v", st, out)
 	}
@@ -37,7 +37,7 @@ func (e *env) feedOf(mine []string, query string) string {
 	e.t.Helper()
 	var got []string
 	for cursor := ""; ; {
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?limit=2" + query + cursor})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?limit=2" + query + cursor})
 		if st != http.StatusOK {
 			e.t.Fatalf("feed%s = %d %v", query, st, out)
 		}
@@ -99,7 +99,7 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 		t.Fatalf("unknown kol feed = %s", got)
 	}
 	for _, q := range []string{"?kol_id=abc", "?kol_id=0", "?cursor=!!", "?cursor=YQ", "?limit=0"} {
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed" + q})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed" + q})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 	}
 }
@@ -134,7 +134,7 @@ func TestAC27_FollowChangesFans(t *testing.T) {
 	}
 	st, out := e.follow("PUT", "999999999", tu)
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	st, out = e.do(call{host: discoverHost, method: "GET", path: "/api/v1/kols/999999999"})
+	st, out = e.do(call{host: findHost, method: "GET", path: "/api/v1/kols/999999999"})
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	if st, _ := e.follow("DELETE", "999999999", tu); st != http.StatusNoContent {
 		t.Fatalf("unfollow of nothing = %d", st)
@@ -163,7 +163,7 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 	reads := []string{"/api/v1/follows", "/api/v1/feed?following=1"}
 	for _, path := range reads {
 		for _, bad := range []string{"", u.token, uid + ".", other.id + "." + sig} {
-			st, out := e.do(call{host: discoverHost, method: "GET", path: path, token: bad})
+			st, out := e.do(call{host: findHost, method: "GET", path: path, token: bad})
 			expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
 		}
 	}
@@ -174,7 +174,7 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 	for token, k := range map[string]kolAccount{tok: k, otherTok: k2} {
 		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
 		for i, want := range []string{k.id, p["id"].(string)} {
-			_, out := e.do(call{host: discoverHost, method: "GET", path: reads[i], token: token})
+			_, out := e.do(call{host: findHost, method: "GET", path: reads[i], token: token})
 			if got := strings.Join(postIDs(out), ","); got != want {
 				t.Fatalf("%s = %s, want %s", reads[i], got, want)
 			}
@@ -187,7 +187,7 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
 	}
 	for _, path := range reads {
-		st, out := e.do(call{host: discoverHost, method: "GET", path: path, token: tok})
+		st, out := e.do(call{host: findHost, method: "GET", path: path, token: tok})
 		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
 	}
 	if p := e.kolPage(k.id, tok); p["followed"] != false || p["fans"] != 8.0 {
@@ -218,7 +218,7 @@ func TestRule_FeedCursorOutOfRange(t *testing.T) {
 	e := newEnv(t)
 	// "99999999999999|1", "-1|1", "253402300800|1" (one second past 9999-12-31)
 	for _, cur := range []string{"OTk5OTk5OTk5OTk5OTl8MQ", "LTF8MQ", "MjUzNDAyMzAwODAwfDE"} {
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?cursor=" + cur})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?cursor=" + cur})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 	}
 }
@@ -237,7 +237,7 @@ func TestAC48_FollowingFeed(t *testing.T) {
 	a1, b1, c1, a2 := post(a), post(b), post(c), post(a)
 	following := func() string {
 		t.Helper()
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?following=1", token: tok})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?following=1", token: tok})
 		if st != http.StatusOK {
 			t.Fatalf("following = %d %v", st, out)
 		}
@@ -295,7 +295,7 @@ func TestRule_FollowingFeed(t *testing.T) {
 	var got []string
 	cursor := ""
 	for {
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?following=1&limit=2" + cursor, token: tok})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?following=1&limit=2" + cursor, token: tok})
 		if st != http.StatusOK {
 			t.Fatalf("following = %d %v", st, out)
 		}
@@ -309,13 +309,13 @@ func TestRule_FollowingFeed(t *testing.T) {
 		t.Fatalf("pages = %v, want %v", got, want)
 	}
 	for _, q := range []string{"following=0", "following=", "following=true", "following=1&kol_id=" + a.id} {
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?" + q, token: tok})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?" + q, token: tok})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 		if out["error"].(map[string]any)["field"] != "following" {
 			t.Fatalf("%s: %v", q, out)
 		}
 	}
-	st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/feed?following=1&cursor=MXwyfDM", token: tok}) // three fields
+	st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?following=1&cursor=MXwyfDM", token: tok}) // three fields
 	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 }
 
@@ -325,7 +325,7 @@ func TestAC49_FollowedKols(t *testing.T) {
 	tok := e.discoverToken(e.createUser())
 	follows := func() string {
 		t.Helper()
-		st, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/follows", token: tok})
+		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/follows", token: tok})
 		if st != http.StatusOK || len(out) != 1 {
 			t.Fatalf("follows = %d %v", st, out)
 		}
@@ -344,9 +344,9 @@ func TestAC49_FollowedKols(t *testing.T) {
 	}
 	e.follow("DELETE", b.id, tok)
 	e.exec(`UPDATE kols SET avatar_key = 'a1', name = '新名字' WHERE id = ?`, c.id)
-	_, out := e.do(call{host: discoverHost, method: "GET", path: "/api/v1/follows", token: tok})
+	_, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/follows", token: tok})
 	if k := out["items"].([]any)[1].(map[string]any); len(k) != 3 || k["id"] != c.id || k["name"] != "新名字" ||
-		k["avatar_url"] != "https://"+staticHost+"/kols/"+c.id+"/a1.webp" {
+		objectOf(k["avatar_url"]) != "kols/"+c.id+"/a1.bin" {
 		t.Fatalf("kol = %v", k)
 	}
 }

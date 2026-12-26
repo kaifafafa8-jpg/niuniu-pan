@@ -1,4 +1,4 @@
-// Command worker is the transcoder on upload.<domain2>: the tus upload entry, the video queue and the
+// Command worker is the transcoder on upload.<backend>: the tus upload entry, the video queue and the
 // daily cleanup. It connects straight to the database; there is no internal API between it and the
 // API service. It holds only the "upload" and "post-dir" signing sub-keys, never the master key
 // (contract "签名").
@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	// Nginx on the same machine terminates TLS for upload.<domain2> and proxies here (request buffering off).
+	// Nginx on the same machine terminates TLS for upload.<backend> and proxies here (request buffering off).
 	listenAddr = "127.0.0.1:8081"
 	// dataDir is on the 500GB data disk.
 	dataDir = "/data/niuniu"
@@ -59,10 +59,7 @@ func main() {
 	if err != nil {
 		log.Fatal("COS_VIDEO_BUCKET: ", err)
 	}
-	public, err := media.NewCOS(env("COS_PUBLIC_BUCKET"), env("COS_SECRET_ID"), env("COS_SECRET_KEY"))
-	if err != nil {
-		log.Fatal("COS_PUBLIC_BUCKET: ", err)
-	}
+	static := media.NewOSS(strings.ToLower(env("OSS_HOST")), env("OSS_REGION"), env("OSS_BUCKET"), env("OSS_ACCESS_KEY_ID"), env("OSS_ACCESS_KEY_SECRET"))
 	sandbox, err := sandboxCredential()
 	if err != nil {
 		log.Fatal("sandbox user ", sandboxUser, ": ", err)
@@ -72,8 +69,8 @@ func main() {
 		log.Fatal(err)
 	}
 	w := &transcode.Worker{
-		DB: db, Videos: videos, Public: public, ContentKey: contentKey, UploadKey: uploadKey, PostDirKey: postDirKey,
-		Dir: dataDir, DriveHost: strings.ToLower(env("DRIVE_HOST")), Sandbox: sandbox,
+		DB: db, Videos: videos, Static: static, ContentKey: contentKey, UploadKey: uploadKey, PostDirKey: postDirKey,
+		Dir: dataDir, BackendHost: strings.ToLower(env("BACKEND_HOST")), Sandbox: sandbox,
 		DeleteOrphans: os.Getenv("ORPHAN_DELETE") == "1", Now: time.Now,
 	}
 	if err := w.Init(); err != nil {

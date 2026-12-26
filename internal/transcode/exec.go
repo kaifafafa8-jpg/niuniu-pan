@@ -35,6 +35,9 @@ var (
 	// postImageThumb bounds post images: sharp on any phone screen, and a 50-megapixel original would
 	// otherwise reach every feed reader at full size.
 	postImageThumb = thumb{w: 2048, h: 2048}
+	// postSmallThumb is what lists show: there an image is about 720 pixels high on a phone (contract
+	// "小图为什么是 720 高"). The width only binds for panoramas.
+	postSmallThumb = thumb{w: 2048, h: 720}
 	// coverThumb is exactly the drive's 16:9 file card, so the KOL sees in the back office what users see.
 	coverThumb = thumb{w: 960, h: 540, fill: true}
 )
@@ -157,7 +160,7 @@ func (s sandbox) transcodeHLS(ctx context.Context, in, dir string, key []byte) e
 const posterScale = "scale=w='max(1,round(iw*sar*min(1,min(2048/(iw*sar),2048/ih))))':" +
 	"h='max(1,round(ih*min(1,min(2048/(iw*sar),2048/ih))))',setsar=1,format=bgra"
 
-// transcodeMP4 encodes a video post into dir: video.mp4, a public H.264 + AAC mp4 with the index in front
+// transcodeMP4 encodes a video post into dir: video.mp4, an H.264 + AAC mp4 with the index in front
 // (faststart), so a browser starts playing before the whole file arrived, and poster.webp, its first frame,
 // whose size it returns. Same rendition rules as folder videos; metadata (location, device) is dropped. dir
 // must already be given to the sandbox user.
@@ -269,21 +272,30 @@ func (s sandbox) outputSize(ctx context.Context, path string) (mediaSize, error)
 	return size, err
 }
 
-// imageWebp checks the image (415 / 422) and writes a webp sized by t (avatarThumb...) to out, turned upright
-// and without metadata (EXIF may carry the shooter's GPS position); it returns the webp's size. out's
-// directory must already be given to the sandbox user.
-func (s sandbox) imageWebp(ctx context.Context, in, out string, t thumb) (mediaSize, error) {
-	if err := s.checkImage(ctx, in, t); err != nil {
+// webpName is imageWebps' file for size i.
+func webpName(i int) string { return strconv.Itoa(i) + ".webp" }
+
+// imageWebps checks the image (415 / 422) and writes one webp per size (avatarThumb...) to dir, turned upright
+// and without metadata (EXIF may carry the shooter's GPS position); it returns the first one's size. The
+// other sizes are made from the first: decoding a 50-megapixel original takes seconds. dir must already be
+// given to the sandbox user.
+func (s sandbox) imageWebps(ctx context.Context, in, dir string, sizes ...thumb) (mediaSize, error) {
+	if err := s.checkImage(ctx, in, sizes[0]); err != nil {
 		return mediaSize{}, err
 	}
-	_, err := s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, t.args()...)...)
-	if refused(err) {
-		return mediaSize{}, fmt.Errorf("%w: %v", errMediaInvalid, err)
+	first := filepath.Join(dir, webpName(0))
+	for i, t := range sizes {
+		out := filepath.Join(dir, webpName(i))
+		_, err := s.run(ctx, probeTimeout, "vips", append([]string{"thumbnail", in, out + "[Q=85,strip]"}, t.args()...)...)
+		if refused(err) {
+			return mediaSize{}, fmt.Errorf("%w: %v", errMediaInvalid, err)
+		}
+		if err != nil {
+			return mediaSize{}, err
+		}
+		in = first
 	}
-	if err != nil {
-		return mediaSize{}, err
-	}
-	return s.outputSize(ctx, out)
+	return s.outputSize(ctx, first)
 }
 
 func (s sandbox) checkImage(ctx context.Context, in string, t thumb) error {

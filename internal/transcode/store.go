@@ -84,14 +84,15 @@ func (s *store) queued(ctx context.Context) ([]job, error) {
 
 // postInfo is what an upload to a post needs; status 0 means the post does not exist.
 type postInfo struct {
+	kolID                         uint64
 	status, mediaType, mediaCount int
 	edit                          bool // a new version that will replace a published post (posts.edit_of)
 }
 
 func (s *store) post(ctx context.Context, id uint64) (postInfo, error) {
 	var p postInfo
-	err := s.db.QueryRowContext(ctx, `SELECT status, media_type, media_count, edit_of IS NOT NULL FROM posts WHERE id = ?`, id).
-		Scan(&p.status, &p.mediaType, &p.mediaCount, &p.edit)
+	err := s.db.QueryRowContext(ctx, `SELECT kol_id, status, media_type, media_count, edit_of IS NOT NULL FROM posts WHERE id = ?`, id).
+		Scan(&p.kolID, &p.status, &p.mediaType, &p.mediaCount, &p.edit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return postInfo{}, nil
 	}

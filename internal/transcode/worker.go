@@ -1,9 +1,10 @@
 // Package transcode is the transcoder process: the tus upload entry, the video queue (folder videos:
-// ffmpeg to AES-128 HLS in the private bucket; video posts: ffmpeg to a public faststart mp4), images
-// (avatars and post images: vips to webp) and the daily cleanup.
+// ffmpeg to AES-128 HLS in the video bucket; video posts: ffmpeg to a plain faststart mp4), pictures
+// (avatars, covers and post images: vips to webp, stored encrypted) and the daily cleanup.
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -35,18 +36,18 @@ const (
 
 type Worker struct {
 	DB *sql.DB
-	// Videos is the private bucket (paid HLS); Public holds avatars, video covers and post media.
-	Videos, Public media.Bucket
-	// ContentKey seals each video's HLS key into videos.enc_key; UploadKey verifies upload tokens;
-	// PostDirKey derives posts' public directory names.
+	// Videos holds paid HLS; Static holds avatars, video covers and post media.
+	Videos, Static media.Bucket
+	// ContentKey seals each video's HLS key into videos.enc_key and derives the keys of the pictures;
+	// UploadKey verifies upload tokens; PostDirKey derives posts' directory names.
 	ContentKey, UploadKey, PostDirKey []byte
 	// Dir is the data disk: tus/ (uploads not finished yet), originals/ (complete files waiting for ffmpeg),
 	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
 	// job.name: "123" for video 123, "p123" for post 123.
 	Dir string
-	// DriveHost is domain2. The tus entry lives on upload.<domain2> and allows one origin, the KOL back
-	// office on kol.<domain2>.
-	DriveHost string
+	// BackendHost is the back-office domain. The tus entry lives on upload.<backend> and allows one origin,
+	// the KOL back office on kol.<backend>.
+	BackendHost string
 	// Sandbox is the low-privilege user ffmpeg, ffprobe and vips run as. Nil only in tests.
 	Sandbox *SandboxUser
 	// DeleteOrphans turns the orphan sweep from log-only into real deletes (log-only for the first two weeks).
@@ -64,8 +65,7 @@ type Worker struct {
 	// queue finishes them again at every poll (see finish). Guarded by mu.
 	pending map[string]tusd.FileInfo
 	// slotLocks serialise, per upload slot, creating an upload, finishing one (check, link, 1 -> 2) and
-	// the cleanup of a video's local files. One lock per busy slot, so a slow finish (ffprobe, an avatar's
-	// COS upload) never holds up another slot. Guarded by mu.
+	// the cleanup of a video's local files. One lock per busy slot, so a slow finish (ffprobe, storing an avatar) never holds up another slot. Guarded by mu.
 	slotLocks map[string]*slotLock
 }
 
@@ -244,7 +244,7 @@ func (w *Worker) isRunning(j job) bool {
 func (w *Worker) Process(ctx context.Context, id uint64)     { w.process(ctx, job{id: id}) }
 func (w *Worker) ProcessPost(ctx context.Context, id uint64) { w.process(ctx, job{post: true, id: id}) }
 
-// process turns one queued job into its output: encrypted HLS for a folder video, a public mp4 for a
+// process turns one queued job into its output: encrypted HLS for a folder video, a plain mp4 for a
 // video post. Every outcome ends in exactly one of: the done status with its objects stored; the failed
 // status (a verdict on the file, or too many starts) with nothing stored; the row gone, with what this run
 // stored removed again (concurrency rule 1); or status 2 kept for a later start: after a shutdown, a crash
@@ -332,7 +332,7 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 		return err
 	}
 	defer root.Close()
-	pl, err := w.readOutput(root, "index.m3u8")
+	pl, err := w.readOutput(root, "index.m3u8", maxPlaylist)
 	if err != nil {
 		return err
 	}
@@ -385,11 +385,11 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	if err := w.storePostVideo(ctx, j.id, dir, size); err != nil {
-		return err
-	}
 	p, err := w.st.post(ctx, j.id)
 	if err != nil {
+		return err
+	}
+	if err := w.storePostVideo(ctx, j.id, p.kolID, dir, size); err != nil {
 		return err
 	}
 	var ok bool
@@ -409,17 +409,21 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 }
 
 // storePostVideo stores everything a reader needs of the post, so it comes before the post is published.
-func (w *Worker) storePostVideo(ctx context.Context, id uint64, dir string, size mediaSize) error {
+func (w *Worker) storePostVideo(ctx context.Context, id, kolID uint64, dir string, size mediaSize) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	prefix := w.postPrefix(id)
-	if err := w.putOutput(ctx, w.Public, media.PostVideoObject(prefix), root, "video.mp4", "video/mp4"); err != nil {
+	if err := w.putOutput(ctx, w.Static, media.PostVideoObject(prefix), root, "video.mp4", "video/mp4"); err != nil {
 		return err
 	}
-	if err := w.putOutput(ctx, w.Public, media.PostPosterObject(prefix), root, "poster.webp", "image/webp"); err != nil {
+	poster, err := w.readOutput(root, "poster.webp", maxPicture)
+	if err != nil {
+		return err
+	}
+	if err := w.putPicture(ctx, media.PostPosterObject(prefix), media.KolPictureKey(w.ContentKey, kolID), poster); err != nil {
 		return err
 	}
 	return w.st.setVideoSize(ctx, id, size)
@@ -513,7 +517,7 @@ func (w *Worker) removeObjects(j job) {
 	defer cancel()
 	b, prefix := w.Videos, media.VideoPrefix(j.id)
 	if j.post {
-		b, prefix = w.Public, w.postPrefix(j.id)
+		b, prefix = w.Static, w.postPrefix(j.id)
 	}
 	if err := media.DeletePrefix(ctx, b, prefix); err != nil {
 		slog.Error("remove objects (the daily sweep retries)", "job", j.name(), "err", err.Error())
@@ -545,17 +549,21 @@ func (w *Worker) uncountStart(j job, starts int) {
 	}
 }
 
-// maxPlaylist bounds what is read into memory and the database; 4h of 2s segments is under 1MB.
-const maxPlaylist = 4 << 20
+// maxPlaylist and maxPicture bound what is read into memory (a playlist also goes to the database): 4h of
+// 2s segments is under 1MB, and a webp of at most 2048x2048 stays well under 16MB.
+const (
+	maxPlaylist = 4 << 20
+	maxPicture  = 16 << 20
+)
 
 // readOutput and putOutput read what a sandboxed tool wrote, refusing anything but a plain file.
-func (w *Worker) readOutput(root *os.Root, name string) ([]byte, error) {
+func (w *Worker) readOutput(root *os.Root, name string, max int64) ([]byte, error) {
 	f, err := w.box.openOutput(root, name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return readHead(f, maxPlaylist)
+	return readHead(f, max)
 }
 
 func (w *Worker) putOutput(ctx context.Context, b media.Bucket, key string, root *os.Root, name, contentType string) error {
@@ -565,6 +573,15 @@ func (w *Worker) putOutput(ctx context.Context, b media.Bucket, key string, root
 	}
 	defer f.Close()
 	return b.Put(ctx, key, f, contentType)
+}
+
+// putPicture stores a webp in the static bucket, encrypted with the key its address will carry.
+func (w *Worker) putPicture(ctx context.Context, object string, key, webp []byte) error {
+	sealed, err := media.SealPicture(key, webp)
+	if err != nil {
+		return err
+	}
+	return w.Static.Put(ctx, object, bytes.NewReader(sealed), media.PictureType)
 }
 
 // writeFileSync makes the counter survive a machine crash, not only a process crash.

@@ -1,11 +1,10 @@
-// Package mediatest is the in-memory stand-in for a COS bucket in tests.
+// Package mediatest is the in-memory stand-in for a bucket in tests.
 package mediatest
 
 import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -32,13 +31,13 @@ type entry struct {
 
 func NewBucket() *Bucket { return &Bucket{objects: map[string]entry{}, Now: time.Now} }
 
-func (b *Bucket) Put(ctx context.Context, key string, f *os.File, contentType string) error {
+func (b *Bucket) Put(ctx context.Context, key string, body io.ReadSeeker, contentType string) error {
 	if b.PutErr != nil {
 		if err := b.PutErr(key); err != nil {
 			return err
 		}
 	}
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(body)
 	if err != nil {
 		return err
 	}

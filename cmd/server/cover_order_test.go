@@ -69,12 +69,10 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 			t.Fatalf("%s cover = %d %s", c.name, w.Code, w.Body)
 		}
 		url, _ := coverOf(we.list(u.token, "/api/v1/saves/"+f+"/videos"), withCover)
-		s, _ := url.(string)
-		obj, ok := strings.CutPrefix(s, "https://"+staticHost+"/")
-		if !ok || !strings.HasPrefix(obj, "covers/"+withCover+"/") {
+		if s, _ := url.(string); !strings.HasPrefix(s, "https://"+staticHost+"/covers/"+withCover+"/") {
 			t.Fatalf("%s: saver sees cover_url %v", c.name, url)
 		}
-		img := we.public.Get(obj)
+		img := we.picture(url)
 		if w, h := imageSize(t, img); w != 960 || h != 540 {
 			t.Fatalf("%s cover stored as %dx%d, want 960x540", c.name, w, h)
 		}
@@ -137,7 +135,7 @@ func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 		}
 	}
 	url, _ := coverOf(we.list(k.token, "/api/v1/kol/folders/"+f+"/videos"), v)
-	if keys := we.public.Keys(media.CoverPrefix(we.parseUint(v))); fmt.Sprint(keys) != fmt.Sprint([]string{strings.TrimPrefix(url.(string), "https://"+staticHost+"/")}) {
+	if keys := we.static.Keys(media.CoverPrefix(we.parseUint(v))); fmt.Sprint(keys) != fmt.Sprint([]string{objectOf(url)}) {
 		t.Fatalf("covers stored %v, want only the current %v", keys, url)
 	}
 
@@ -152,19 +150,19 @@ func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 	})
 	expectTusErr(t, we.upload(tok, img), http.StatusNotFound, "NOT_FOUND")
 	we.db.setFault(nil)
-	if keys := we.public.Keys(media.CoverPrefix(we.parseUint(gone))); len(keys) != 0 {
+	if keys := we.static.Keys(media.CoverPrefix(we.parseUint(gone))); len(keys) != 0 {
 		t.Fatalf("cover of a deleted video left behind: %v", keys)
 	}
 
 	we.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent)
-	we.waitNoPublic(media.CoverPrefix(we.parseUint(v)))
+	we.waitNoFiles(media.CoverPrefix(we.parseUint(v)))
 
 	v2, _ := we.kolVideo(k, f, 10)
 	if w := we.upload(we.coverToken(k, v2), img); w.Code != http.StatusNoContent {
 		t.Fatalf("cover = %d %s", w.Code, w.Body)
 	}
 	we.kolDo(k, "DELETE", "/folders/"+f, nil, http.StatusNoContent)
-	we.waitNoPublic(media.CoverPrefix(we.parseUint(v2)))
+	we.waitNoFiles(media.CoverPrefix(we.parseUint(v2)))
 }
 
 // The daily sweep removes old cover files that are not their video's current cover, including those of
@@ -177,23 +175,23 @@ func TestRule_DailyCleanupCovers(t *testing.T) {
 	vid := we.parseUint(v)
 	we.exec(`UPDATE videos SET cover_key = 'current' WHERE id = ?`, v)
 	old := we.now.Add(-48 * time.Hour)
-	we.public.Seed(media.CoverObject(vid, "current"), []byte("x"), old)
-	we.public.Seed(media.CoverObject(vid, "replaced"), []byte("x"), old)
-	we.public.Seed(media.CoverObject(997_000_001, "gone"), []byte("x"), old)
-	we.public.Seed(media.CoverObject(997_000_002, "young"), []byte("x"), we.now.Add(-time.Hour))
-	we.public.Seed("covers/not-a-video/x.webp", []byte("x"), old) // not ours to judge: left alone
+	we.static.Seed(media.CoverObject(vid, "current"), []byte("x"), old)
+	we.static.Seed(media.CoverObject(vid, "replaced"), []byte("x"), old)
+	we.static.Seed(media.CoverObject(997_000_001, "gone"), []byte("x"), old)
+	we.static.Seed(media.CoverObject(997_000_002, "young"), []byte("x"), we.now.Add(-time.Hour))
+	we.static.Seed("covers/not-a-video/x.webp", []byte("x"), old) // not ours to judge: left alone
 	we.w.Cleanup(context.Background())
 	want := []string{media.CoverObject(vid, "current"), media.CoverObject(997_000_002, "young"), "covers/not-a-video/x.webp"}
-	if keys := we.public.Keys("covers/"); fmt.Sprint(sortedCopy(keys)) != fmt.Sprint(sortedCopy(want)) {
+	if keys := we.static.Keys("covers/"); fmt.Sprint(sortedCopy(keys)) != fmt.Sprint(sortedCopy(want)) {
 		t.Fatalf("covers after sweep: %v, want %v", keys, want)
 	}
 
 	// Covers count towards the cap: above 1000 orphans nothing is deleted at all.
 	for i := range 1001 {
-		we.public.Seed(media.CoverObject(997_000_003, fmt.Sprint("k", i)), []byte("x"), old)
+		we.static.Seed(media.CoverObject(997_000_003, fmt.Sprint("k", i)), []byte("x"), old)
 	}
 	we.w.Cleanup(context.Background())
-	if got := len(we.public.Keys(media.CoverPrefix(997_000_003))); got != 1001 {
+	if got := len(we.static.Keys(media.CoverPrefix(997_000_003))); got != 1001 {
 		t.Fatalf("sweep over the cap deleted %d covers", 1001-got)
 	}
 }

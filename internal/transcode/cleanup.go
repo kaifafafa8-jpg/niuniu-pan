@@ -145,13 +145,13 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	if err != nil {
 		return err
 	}
-	publicKeys := append(append(avatarKeys, coverKeys...), postKeys...)
-	if n := len(videoKeys) + len(publicKeys); n > maxOrphans {
+	staticKeys := append(append(avatarKeys, coverKeys...), postKeys...)
+	if n := len(videoKeys) + len(staticKeys); n > maxOrphans {
 		slog.Error("ALERT orphan sweep aborted: too many orphan objects, check for a bug before deleting anything",
 			"segments", len(videoKeys), "avatars", len(avatarKeys), "covers", len(coverKeys), "post_media", len(postKeys), "cap", maxOrphans)
 		return nil
 	}
-	for _, key := range append(append([]string{}, videoKeys...), publicKeys...) {
+	for _, key := range append(append([]string{}, videoKeys...), staticKeys...) {
 		slog.Info("orphan object", "key", key, "deleting", w.DeleteOrphans)
 	}
 	if !w.DeleteOrphans {
@@ -160,7 +160,7 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	if err := media.DeleteKeys(ctx, w.Videos, videoKeys); err != nil {
 		return err
 	}
-	return media.DeleteKeys(ctx, w.Public, publicKeys)
+	return media.DeleteKeys(ctx, w.Static, staticKeys)
 }
 
 // orphansByPage lists old objects under prefix and hands them to orphans 1000 at a time, which returns
@@ -208,7 +208,7 @@ var errTooMany = errors.New("over the orphan cap")
 // not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
 // media. A key with no post id in it is an orphan.
 func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
-	return orphansByPage(ctx, w.Public, "posts/", cutoff, func(page []media.Object) ([]string, error) {
+	return orphansByPage(ctx, w.Static, "posts/", cutoff, func(page []media.Object) ([]string, error) {
 		var ids []uint64
 		for _, o := range page {
 			if id, ok := postIDOf(o.Key); ok {
@@ -284,7 +284,7 @@ func hasKey(m map[uint64]bool, k uint64) bool {
 // orphanAvatars lists old avatar files that are not their KOL's current avatar.
 func (w *Worker) orphanAvatars(ctx context.Context, cutoff time.Time) ([]string, error) {
 	byKol := map[uint64][]string{}
-	err := w.Public.List(ctx, "kols/", func(o media.Object) error {
+	err := w.Static.List(ctx, "kols/", func(o media.Object) error {
 		if id, ok := idAfter(o.Key, "kols/"); ok && o.Modified.Before(cutoff) {
 			byKol[id] = append(byKol[id], o.Key)
 		}
@@ -311,7 +311,7 @@ func (w *Worker) orphanAvatars(ctx context.Context, cutoff time.Time) ([]string,
 // orphanCovers lists old cover files that are not their video's current cover, including every cover of
 // a video that is gone. Keys with no video id are left alone.
 func (w *Worker) orphanCovers(ctx context.Context, cutoff time.Time) ([]string, error) {
-	return orphansByPage(ctx, w.Public, "covers/", cutoff, func(page []media.Object) ([]string, error) {
+	return orphansByPage(ctx, w.Static, "covers/", cutoff, func(page []media.Object) ([]string, error) {
 		var ids []uint64
 		for _, o := range page {
 			if id, ok := idAfter(o.Key, "covers/"); ok {

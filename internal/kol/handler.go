@@ -35,10 +35,10 @@ const (
 )
 
 type Handler struct {
-	Store      *Store
-	Now        func() time.Time
-	StaticHost string
-	// UploadURL is the transcoder's tus endpoint, https://upload.<domain2>/files/.
+	Store *Store
+	Now   func() time.Time
+	URLs  media.StaticURLs
+	// UploadURL is the transcoder's tus endpoint, https://upload.<backend>/files/.
 	UploadURL string
 	// UploadKey is the "upload" signing sub-key; the transcoder verifies with the same one.
 	UploadKey []byte
@@ -46,11 +46,11 @@ type Handler struct {
 	// account+IP (5 per 10 minutes).
 	AuthFails  *httpx.Limiter
 	LoginFails *httpx.Limiter
-	// Videos is the private bucket; objects of deleted videos are removed from it after commit.
+	// Videos holds paid HLS; objects of deleted videos are removed from it after commit.
 	Videos media.Bucket
-	// Public is the public bucket (static.<domain1>); media of deleted posts are removed from it after
+	// Static is the bucket behind the static domain; media of deleted posts are removed from it after
 	// commit. PostDirKey derives a post's directory name there.
-	Public     media.Bucket
+	Static     media.Bucket
 	PostDirKey []byte
 }
 
@@ -174,7 +174,7 @@ func (h *Handler) writeMe(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, kolMe{
 		ID: strconv.FormatUint(p.ID, 10), Account: p.Account, Name: p.Name, Bio: p.Bio,
-		AvatarURL: media.AvatarURL(h.StaticHost, p.ID, p.AvatarKey), FansBase: p.FansBase, Fans: p.Fans,
+		AvatarURL: h.URLs.Avatar(p.ID, p.AvatarKey), FansBase: p.FansBase, Fans: p.Fans,
 	})
 }
 
@@ -313,7 +313,7 @@ type kolVideo struct {
 
 func (h *Handler) toKolVideo(v videoRow) kolVideo {
 	return kolVideo{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
-		CoverURL: media.CoverURL(h.StaticHost, v.ID, v.CoverKey), Status: v.Status, SizeBytes: v.SizeBytes, CreatedAt: v.CreatedAt}
+		CoverURL: h.URLs.Cover(v.ID, v.CoverKey), Status: v.Status, SizeBytes: v.SizeBytes, CreatedAt: v.CreatedAt}
 }
 
 func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
@@ -487,7 +487,7 @@ func (h *Handler) deleteObjects(videoIDs ...uint64) {
 			if err := media.DeletePrefix(ctx, h.Videos, media.VideoPrefix(id)); err != nil {
 				slog.Error("delete video objects", "video_id", id, "err", err.Error())
 			}
-			if err := media.DeletePrefix(ctx, h.Public, media.CoverPrefix(id)); err != nil {
+			if err := media.DeletePrefix(ctx, h.Static, media.CoverPrefix(id)); err != nil {
 				slog.Error("delete video cover", "video_id", id, "err", err.Error())
 			}
 		}
@@ -583,7 +583,7 @@ type kolPost struct {
 }
 
 func (h *Handler) toKolPost(p postRow) kolPost {
-	return kolPost{Post: p.JSON(h.StaticHost, h.PostDirKey), Status: p.Status, EditStatus: p.EditStatus}
+	return kolPost{Post: p.JSON(h.URLs, h.PostDirKey), Status: p.Status, EditStatus: p.EditStatus}
 }
 
 func (h *Handler) ListPosts(w http.ResponseWriter, r *http.Request) {
@@ -743,7 +743,7 @@ func validKeep(keep []int, cur postRow, c postContent) bool {
 	return true
 }
 
-// editMedia makes the new version a row of its own with its own directory, because public files are cached
+// editMedia makes the new version a row of its own with its own directory, because files are cached
 // by the CDN under their names: the kept images are copied there before any upload token goes out. If
 // nothing is left to upload the new version replaces the post at once, otherwise the transcoder does so
 // after the last file and the post is returned as it still is.
@@ -756,7 +756,11 @@ func (h *Handler) editMedia(ctx context.Context, kolID, postID uint64, c postCon
 	uploads := h.postUploads(editID, c, len(keep))
 	from, to := h.postPrefix(postID), h.postPrefix(editID)
 	for i, n := range keep {
-		if err := h.Public.Copy(ctx, media.PostImageObject(from, n), media.PostImageObject(to, i)); err != nil {
+		err := h.Static.Copy(ctx, media.PostImageObject(from, n), media.PostImageObject(to, i))
+		if err == nil {
+			err = h.Static.Copy(ctx, media.PostSmallImageObject(from, n), media.PostSmallImageObject(to, i))
+		}
+		if err != nil {
 			if h.dropEdit(editID) {
 				err = ErrNotFound // the images went with the post, deleted or edited again meanwhile
 			}
@@ -862,7 +866,7 @@ func (h *Handler) deletePostObjects(ids ...*uint64) {
 			if id == nil {
 				continue
 			}
-			if err := media.DeletePrefix(ctx, h.Public, h.postPrefix(*id)); err != nil {
+			if err := media.DeletePrefix(ctx, h.Static, h.postPrefix(*id)); err != nil {
 				slog.Error("delete post objects (the daily sweep retries)", "post_id", *id, "err", err.Error())
 			}
 		}
