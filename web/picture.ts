@@ -49,8 +49,8 @@ export function pictures(scroller: string) {
     }, {
       root: el.closest(scroller),
       rootMargin: '100% 0px',
-      // For the rows inside that scroll sideways. An older browser does not know it, and downloads a picture of a row
-      // when its edge comes into sight.
+      // For the rows inside that scroll sideways. Older browsers and WebKit take no notice of it: there a picture of
+      // a row is downloaded when its edge comes into sight.
       scrollMargin: '0px 100%',
     })
     observer.observe(el)
