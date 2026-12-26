@@ -283,6 +283,17 @@ test('Rule_全屏看图_关掉后从内存里放掉_大图下载失败就留着�
     await back(page)
     await expect(app.locator('.pswp')).toHaveCount(0)
   }
+  // Closed before anything arrives.
+  const [loaded, load] = gate()
+  api.hold = () => loaded
+  await posts(app).locator('.strip img').first().click()
+  await expect(app.locator('.pswp--open')).toBeVisible()
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.pswp')).toHaveCount(0)
+  load()
+  await page.waitForTimeout(500)
+  expect(await unused()).toBe(0)
 
   await page.route('**/*-large/*', r => r.abort())
   await posts(app).locator('.strip img').first().click()
