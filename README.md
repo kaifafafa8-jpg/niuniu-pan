@@ -134,7 +134,7 @@ location / {
   add_header Cache-Control $page_cache;
 }
 # 不传 Host，所有接口都是 404；不设 X-Real-IP，所有人共用一个限流计数。
-# 播放列表和密钥的地址里有签名，不能进日志；API 自己记了一份不带参数的。
+# 播放列表和密钥的地址里有签名，访问日志不记；API 自己记了一份不带参数的。
 location /api/ {
   access_log off;
   proxy_pass http://127.0.0.1:8080;
@@ -196,12 +196,13 @@ server {
 
 备份全部进一个 Cloudflare R2 桶。R2 的 API 令牌只给这一个桶的读写权限。桶上设两条生命周期规则：前缀 `deleted/` 30 天后删除，前缀 `db/` 30 天后删除。再给前缀 `db/` 加一条桶锁（bucket lock）29 天：令牌放在转码机上，这台机器被攻破时，至少数据库备份删不掉。视频和图片的备份不能锁，同步要能改它们。
 
-需要 `rclone`、阿里云的 `ossutil`（2.x）、`age` 和 `mysql-client`。`rclone config` 建两个远端：`cos`（s3 类型，provider 选 TencentCOS）和 `r2`（s3 类型，provider 选 Cloudflare，加上 `no_check_bucket = true`：令牌没有建桶的权限，不加会上传失败）。`ossutil config` 里填 `oss.static`、地域和密钥，addressing-style 选 `cname`。数据库的 `backup` 账号写在 `/root/.my.cnf` 里。还需要 `aws` 命令行，并给转码机的 IAM 角色 `cloudwatch:PutMetricData` 权限，用来报平安。
+需要 `rclone`、阿里云的 `ossutil`（2.x）、`age` 和 `mysql-client`。`rclone config` 建两个远端：`cos`（s3 类型，provider 选 TencentCOS）和 `r2`（s3 类型，provider 选 Cloudflare），都加上 `no_check_bucket = true`：两边的密钥都没有建桶的权限，不加会上传失败。`ossutil config` 里填 `oss.static`、地域和密钥，addressing-style 选 `cname`。数据库的 `backup` 账号写在 `/root/.my.cnf` 里。还需要 `aws` 命令行，并给转码机的 IAM 角色 `cloudwatch:PutMetricData` 权限，用来报平安。
 
 ```sh
 #!/bin/bash
 # /usr/local/bin/niuniu-backup。每天北京时间 05:00 由 cron 以 root 运行，在 04:00 的每日清理之后（服务器用 UTC 的话写 0 21 * * *）
 set -uo pipefail
+PATH=/usr/local/bin:/usr/bin:/bin # cron 给的 PATH 里没有 /usr/local/bin，aws 和 ossutil 通常装在那里
 . /etc/niuniu/backup.env # COS_BUCKET（桶名）、OSS_BUCKET、R2_BUCKET、AGE_RECIPIENT（公钥）、DB
 to=r2:$R2_BUCKET day=$(date +%F-%H%M) dump=/data/backup/db.sql.gz.age failed=0
 mkdir -p /data/backup
@@ -235,9 +236,13 @@ aws cloudwatch put-metric-alarm --region ap-east-1 --alarm-name niuniu-backup --
 
 **恢复。** 上线前三样都真的恢复一次，没恢复过的备份不算备份。先停掉每日备份，全部恢复完再打开：对着空桶跑一次，会把 R2 上的备份全移进 `deleted/`。
 
+在转码机上执行。数据库要用 RDS 的管理员账号（会先删掉同名的表），私钥临时拷上去，用完删掉。演练时恢复到另一个库，例如先建一个 `niuniu_test`，不要写进正在用的 `niuniu`。
+
 ```sh
+. /etc/niuniu/backup.env
 # 数据库
-age -d -i <私钥文件> 2026-12-26-0500.sql.gz.age | gunzip | mysql niuniu
+rclone copy "r2:$R2_BUCKET/db/<文件名>" .
+age -d -i <私钥文件> <文件名> | gunzip | mysql -h <RDS 地址> -u <管理员> -p <库名>
 # 视频，到新的桶
 rclone copy "r2:$R2_BUCKET/video" "cos:$COS_BUCKET"
 # 图片和帖子视频，到新的桶。Cache-Control 不在备份里，要重新写上
@@ -245,7 +250,9 @@ rclone copy "r2:$R2_BUCKET/static" /data/backup/static
 ossutil sync /data/backup/static/ "oss://$OSS_BUCKET/" --cache-control "public, max-age=31536000, immutable"
 ```
 
-恢复静态桶之后，用前面“验证”的命令看一张图和一个帖子视频，`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
+- 桶被清空之后备份已经跑过的话，文件不在 `video`、`static` 下，在 `deleted/<那一天>/video`、`deleted/<那一天>/static` 下：把命令里的来源换成它，30 天内要拷走。
+- 换了新桶，先给两家云的子账号授权新桶，再改 `backup.env`、两台服务器的环境变量和 `ossutil config`，最后才打开每日备份。
+- 恢复静态桶之后，用前面“验证”的命令看一张图和一个帖子视频，`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
 
 ### 你离线保存的三把钥匙
 
