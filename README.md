@@ -8,7 +8,7 @@
 
 ```sh
 sudo apt-get install -y ffmpeg libvips-tools libheif-plugin-libde265
-docker run -d --name mysql-test -e MYSQL_ROOT_PASSWORD=test -p 3306:3306 mysql:8.0
+docker run -d --name mysql-test -e MYSQL_ROOT_PASSWORD=test -p 3306:3306 mysql:8.4
 TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 ```
 
