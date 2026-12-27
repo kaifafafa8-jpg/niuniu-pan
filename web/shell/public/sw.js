@@ -4,7 +4,7 @@
 const CACHE = 'shell'
 
 async function refresh() {
-  const page = await fetch('/', { cache: 'no-store', redirect: 'error' })
+  const page = await fetch('/', { redirect: 'error' }) // a browser does not open a kept page that was redirected
   const files = Array.from((await page.clone().text()).matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g), m => m[1])
   if (!page.ok || !files.length) throw new Error('not the shell')
   const cache = await caches.open(CACHE)

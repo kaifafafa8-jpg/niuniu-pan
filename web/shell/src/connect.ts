@@ -93,7 +93,7 @@ export function retry(request?: () => void) {
 // Back in the foreground. A phone keeps the app for days without starting it, so a start is not enough to hear of a new
 // domain. Not while the screen has a 重试 of its own, or nothing to do with the domain.
 export function lookAgain() {
-  if (state.value === 'ready' && !trouble.value && !waiting) round(false)
+  if (state.value === 'ready' && !waiting) round(false)
 }
 
 // 重新登录. The domain has just answered, so no other is asked; 重试 does that if this one is gone by now.
