@@ -114,12 +114,13 @@ window.__WORLD__ = (function () {
     return folder.videos.at(-1)
   }
   function folder(kol, name, at, titles = [], covers = 0, more) {
-    const f = { id: id(), kol, name, created_at: at, videos: [], no: null, before: null, published: null }
+    const f = { id: id(), kol, name, created_at: at, videos: [], no: null, before: null, gone: [], published: null }
     titles.forEach((title, i) => video(f, title, i < covers, at, more))
     folders.push(f)
     return f
   }
   // folder.no: the last verdict, if it was a no. folder.before: what was judged last, of a post that has been deleted.
+  // folder.gone: judged videos that the KOL has deleted since the last verdict.
   // live: what users see. next: sent in and not judged, or on its way there. seen: what was judged last. first: when it was
   // first sent in. since: the oldest thing in it that waits. stamp: changes with every change.
   function post(kol, folder, first, more) {
@@ -142,7 +143,9 @@ window.__WORLD__ = (function () {
   const shown = p => p.live && !p.hidden && !(p.kol.state === 3 && p.kol.posts_hidden)
   // The publish time belongs to the folder: when the post that first passed was sent in, then its newest video that has passed.
   // Neither an edit moves it, nor deleting the post and posting the same folder again: else one comma a day keeps it on top.
-  const publishTime = p => Math.max(p.folder.published ?? p.next.at, ...p.folder.videos.filter(v => v.status === 3 && v.review !== 'no').map(v => v.sent))
+  // Set whenever something of it becomes visible, or the next edit would move it later.
+  const newest = (from, videos) => Math.max(from, ...videos.map(v => v.sent))
+  const publish = p => (p.folder.published = newest(p.folder.published ?? p.live.at, p.folder.videos.filter(v => v.review === 'ok')))
   const rank = p => p.folder.published + HOURS[p.grade] * HOUR
   const feed = () => posts.filter(shown).sort((a, b) => rank(b) - rank(a))
 
@@ -159,13 +162,13 @@ window.__WORLD__ = (function () {
     const pictures = v.pictures.map(i => ({ small_url: i.small, url: i.url, change: had ? (had.has(i.url) ? 'same' : 'new') : old }))
     const gone = (before?.pictures ?? []).filter(i => !v.pictures.some(j => j.url === i.url)).map(i => ({ small_url: i.small, url: i.url, change: 'gone' }))
     return {
-      id: p.id, version: String(p.stamp), kind: what ?? 'new', kol: brief(p.kol), waiting_since: iso(p.since), publish_at: waiting ? iso(publishTime(p)) : null,
+      id: p.id, version: String(p.stamp), kind: what ?? 'new', kol: brief(p.kol), waiting_since: iso(p.since), publish_at: waiting ? iso(newest(p.folder.published ?? p.next.at, p.folder.videos.filter(v => v.status === 3 && v.review !== 'no'))) : null,
       live: p.live ? { published_at: iso(p.folder.published), grade: p.grade } : null, saves: p.saves,
       hidden: !p.live || shown(p) ? null : p.hidden ? 'kol' : 'stopped',
       rejected: p.folder.no && { ...p.folder.no, at: iso(p.folder.no.at), undo: p.undo?.stamp === p.stamp ? p.undo.row.id : null },
       text: v.text, text_before: before && before.text !== v.text ? before.text : null, pictures: [...pictures, ...gone],
       film: v.film && { url: v.film.url, poster_url: v.film.poster, change: before ? (before.film?.url === v.film.url ? 'same' : 'new') : old },
-      folder: p.folder.name,
+      folder: p.folder.name, videos_gone: waiting ? p.folder.gone : [],
       videos: p.folder.videos.filter(f => f.status === 3).map(f => ({ id: f.id, title: f.title, duration_sec: f.duration_sec, cover_url: f.cover_url, url: f.url, change: what && (f.seen ? 'same' : what === 'new' ? null : 'new'), reason: f.reason })),
     }
   }
@@ -182,7 +185,7 @@ window.__WORLD__ = (function () {
   }
   function judge(p, { grade, reason, videos = {} }, by, at = Date.now()) {
     const row = { id: id(), post: p, at, by: by.name, by_id: by.id, ...kindOf(p), grade, reason: grade ? null : reason, undone: false }
-    const before = { post: Object.fromEntries(FIELDS.map(f => [f, p[f]])), folder: { no: p.folder.no, published: p.folder.published }, videos: p.folder.videos.map(v => [v, { review: v.review, reason: v.reason, seen: v.seen }]) }
+    const before = { post: Object.fromEntries(FIELDS.map(f => [f, p[f]])), folder: { no: p.folder.no, gone: p.folder.gone, published: p.folder.published }, videos: p.folder.videos.map(v => [v, { review: v.review, reason: v.reason, seen: v.seen }]) }
     const wasLive = !!p.live, version = p.next ?? p.live
     for (const v of p.folder.videos.filter(v => v.status === 3)) {
       if (v.id in videos) Object.assign(v, videos[v.id] ? { review: 'no', reason: videos[v.id] } : { review: 'ok', reason: null })
@@ -192,12 +195,12 @@ window.__WORLD__ = (function () {
     }
     if (grade) {
       setGrade(p, grade, at)
-      p.folder.published = publishTime(p)
       if (p.next) Object.assign(p, { live: p.next, hidden: false })
+      publish(p)
     }
     if (p.next) Object.assign(p, { next: null, reason: grade ? null : reason })
     p.seen = version
-    p.folder.no = grade ? null : { reason, at, by: by.name }
+    Object.assign(p.folder, { no: grade ? null : { reason, at, by: by.name }, gone: [] })
     p.stamp++
     p.undo = { before, stamp: p.stamp, row }
     verdicts.push(row)
@@ -223,8 +226,8 @@ window.__WORLD__ = (function () {
       setGrade(p, grade, at)
       if (!p.live) {
         Object.assign(p, { live: p.seen, reason: null })
-        p.folder.published ??= p.seen.at
         p.folder.videos.forEach(v => v.review === 'waiting' && v.seen && (v.review = 'ok'))
+        publish(p)
         p.folder.no = null
       }
     } else {
@@ -394,6 +397,7 @@ window.__WORLD__ = (function () {
       const p = need(posts.find(p => p.folder.videos.some(v => v.id === x[1])))
       const v = p.folder.videos.find(v => v.id === x[1])
       Object.assign(v, body.reason ? { review: 'no', reason: body.reason } : { review: 'ok', reason: null })
+      if (p.live) publish(p)
       touch(p)
       return note(me.name, body.reason ? `${p.kol.name} 的视频「${v.title}」改为不通过（${body.reason}）` : `恢复 ${p.kol.name} 的视频「${v.title}」`)
     }
@@ -557,6 +561,7 @@ window.__WORLD__ = (function () {
         return kolVideo(v, f)
       }
       f.videos.splice(f.videos.indexOf(v), 1)
+      if (v.seen) f.gone = [...f.gone, v.title]
       const p = postOf(f)
       return void (p && touch(p))
     }

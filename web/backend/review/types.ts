@@ -20,6 +20,7 @@ export type Item = {
   film: Film | null
   folder: string
   videos: Video[]
+  videos_gone: string[] // titles of those the KOL has deleted since the last verdict
 }
 export type Picture = { small_url: string; url: string; change: 'new' | 'gone' | 'same' | null }
 export type Film = { url: string; poster_url: string | null; change: 'new' | 'same' | null }

@@ -1,5 +1,5 @@
 <script lang="ts">
-// Outlives a look at the other pages: what is still on its way to the server, what Z takes back, what was skipped.
+// Outlives a look at the other pages: what is still on its way to the server, and what was skipped.
 
 // The verdicts, the last one at the end: to take back, and to leave out of the queue until the server does.
 // id: the server has it. left: and the queue was read since; what is in there again after that was put back by somebody.
@@ -18,7 +18,7 @@ watch(queue, q => {
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ApiError, api, errorText } from '../../shared/client'
+import { ApiError, api, errorText, getToken } from '../../shared/client'
 import { gradeName } from '../../shared/grades'
 import { keys } from '../../shared/keys'
 import { queue, refresh } from '../queue'
@@ -78,12 +78,16 @@ function check() {
 }
 watch([waiting, sending], check)
 onMounted(check)
-onBeforeUnmount(() => (notice.value = ''))
+onBeforeUnmount(() => {
+  notice.value = ''
+  done.value = done.value.filter(d => !d.left) // may be changed over there: no longer for Z
+})
 
 // Verdicts are sent one after the other, and the screen does not wait for them: the next item is there with the key.
 function send(what: () => Promise<unknown>, refused: (e: unknown) => void) {
   sending.value++
-  line = line.then(what).catch(refused).then(refresh).then(() => void sending.value--)
+  const who = getToken() // not in the name of somebody who has logged in meanwhile
+  line = line.then(async () => void (getToken() === who && (await what()))).catch(refused).then(refresh).then(() => void sending.value--)
 }
 
 function judge(verdict: Verdict) {

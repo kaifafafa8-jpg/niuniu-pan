@@ -107,13 +107,13 @@ function waited(iso: string) {
 }
 const parts = computed(() => (item.text_before === null ? [{ text: item.text, change: null }] : diff(item.text_before, item.text)))
 const changes = computed(() => {
-  if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null) return ''
+  if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null && !item.videos_gone.length) return ''
   const count = (list: { change: string | null }[], change: string, sign: string) => {
     const n = list.filter(t => t.change === change).length
     return n ? `${sign}${n}` : ''
   }
   const pictures = [count(item.pictures, 'new', '+'), count(item.pictures, 'gone', '−')].filter(Boolean).join(' ')
-  const videos = count(item.videos, 'new', '+')
+  const videos = [count(item.videos, 'new', '+'), item.videos_gone.length && `−${item.videos_gone.length}`].filter(Boolean).join(' ')
   const list = [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '帖子里的视频', videos && `文件夹里的视频 ${videos}`]
   return list.filter(Boolean).join('，') || '没有，和上次一样'
 })
@@ -137,6 +137,7 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
       </header>
       <p v-if="item.rejected" class="err">{{ !desk && item.live ? '后来送审的没通过' : item.kind === 'repost' ? '这个文件夹上次不通过' : '上次不通过' }}：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）{{ !desk && item.live ? '。下面是之前通过的那版' : '' }}</p>
       <p v-if="desk && changes">改动：{{ changes }}</p>
+      <p v-if="item.videos_gone.length" class="gone" :title="item.videos_gone.join('、')">删掉的视频：{{ item.videos_gone.join('、') }}</p>
       <p v-if="time" class="muted">发布时间 {{ when(time) }}<template v-if="item.publish_at && item.publish_at !== time">，新视频通过后变成 {{ when(item.publish_at) }}</template></p>
       <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
         <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
@@ -214,6 +215,7 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
 .item > section { min-height: 0; margin: 0; padding: 14px 16px; display: flex; flex-direction: column; }
 .item p { margin: 0; }
 .item .old { opacity: .6; }
+.item .gone { flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .item .post header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .item .post header img { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
