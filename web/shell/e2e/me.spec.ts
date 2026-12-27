@@ -50,7 +50,7 @@ test('AC3_账号信息是用户ID和本地存的恢复码_可以复制', async (
   await page.getByRole('button', { name: '查看账号信息' }).click()
   await expect(sheet(page).locator('.value')).toContainText(['1', api.recovery])
   await expect(sheet(page).getByRole('img', { name: '恢复码的二维码' })).toBeVisible()
-  await sheet(page).getByRole('button', { name: '复制' }).last().click()
+  await sheet(page).getByRole('button', { name: '复制' }).nth(1).click()
   await expect(sheet(page).getByRole('button', { name: '已复制' })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(api.recovery)
   // The phone's back key closes the sheet and nothing else.

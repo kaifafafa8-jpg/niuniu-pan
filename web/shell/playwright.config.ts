@@ -8,11 +8,10 @@ export default defineConfig({
   globalSetup: './e2e/clip.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  use: { baseURL: 'http://localhost:4173', viewport: { width: 390, height: 844 }, hasTouch: true },
-  // A build of its own: the address of the other page is baked in, and dist/ is what gets deployed.
+  use: { baseURL: 'http://localhost:4173', viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: 'block' },
+  // A build of its own: dist/ is what gets deployed.
   webServer: {
     command: 'npx vite build --outDir node_modules/.e2e/dist && npx vite preview --outDir node_modules/.e2e/dist --port 4173 --strictPort',
-    env: { VITE_DISCOVER_URL: 'https://discover.test/' },
     url: 'http://localhost:4173',
   },
 })

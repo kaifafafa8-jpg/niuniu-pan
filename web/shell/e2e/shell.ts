@@ -1,27 +1,41 @@
 import { createCipheriv } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { test as base, expect, type BrowserContext, type Page, type Route } from '@playwright/test'
+import { test as base, expect, type BrowserContext, type Page, type Request, type Route } from '@playwright/test'
 import { stored } from '../../e2e-picture'
 import { clipDir, segmentCount } from './clip'
+import { signed, vector } from './list'
 
 export type Video = { id: string; title: string; duration_sec: number; cover_url: string | null; ready_at: string }
 export type Folder = { id: string; name: string; videos: Video[]; pinned: boolean; seen_at: string }
 
 // The days of these tests: a video is ready, the user looks into the folder, a new video, the next look.
-const READY = '2026-01-01T00:00:00Z', SEEN = '2026-01-02T00:00:00Z', NEW = '2026-01-03T00:00:00Z', NOW = '2026-01-04T00:00:00Z'
+const READY = '2026-01-01T00:00:00Z', SEEN = '2026-01-02T00:00:00Z', FRESH = '2026-01-03T00:00:00Z', NOW = '2026-01-04T00:00:00Z'
 
 let lastId = 0
 export const video = (title: string, more: Partial<Video> = {}): Video =>
   ({ id: String(++lastId), title, duration_sec: 720, cover_url: null, ready_at: READY, ...more })
-export const newVideo = (title: string) => video(title, { ready_at: NEW })
+export const newVideo = (title: string) => video(title, { ready_at: FRESH })
 export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: SEEN })
 
 const key = Buffer.from('an AES-128 key !')
 const plain = (code: string) => code.toUpperCase().replace(/[\s-]/g, '')
 const cdnHeaders = { 'Access-Control-Allow-Origin': '*' }
 
+// Two drive domains with one API service behind them, as during a switch. The built page is served on both.
+export const OLD = 'http://localhost:4173', NEW = 'https://drive-b.test'
+export const BACKUPS = ['https://backup.test/list', 'https://bucket.test/list']
+
 // The drive API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
 export class Api {
+  // The domain list everybody is given, except where lists says something else for one address.
+  list = signed({ v: 1, drive: OLD, backups: BACKUPS, mail: 'help@example.com' })
+  lists: Record<string, string> = {}
+  key = vector.key
+  find = 'https://discover.test'
+  // Domains that cannot be reached, by origin: the connection is refused at once, or there is never an answer.
+  blocked: Record<string, 'refused' | 'silent'> = {}
+  // Every GET /domains and /list, on any domain. calls has only the rest.
+  asked: Request[] = []
   user = { id: '1' }
   // Another account; logging in to it makes it the user, with a drive of its own.
   other = { id: '32', recovery: 'H6ZV-0QJ8-M3SA-7YEG', banned: false }
@@ -38,20 +52,46 @@ export class Api {
   cdnDown = false
   segments = 0 // asked from the CDN so far
   // Holds an answer back, already made up, until the promise settles.
-  hold: (call: string) => Promise<unknown> | undefined = () => undefined
+  hold: (call: string, origin: string) => Promise<unknown> | undefined = () => undefined
+
+  // As "admin domain set --drive" does it: a newer list, everywhere at once.
+  move(drive: string, v = 2) {
+    this.list = signed({ v, drive, backups: BACKUPS, mail: 'help@example.com' })
+  }
+  urls = () => this.asked.map(r => r.url().replace('/api/v1/domains', ''))
 
   async start(context: BrowserContext) {
+    await context.route(`${NEW}/**`, async r => {
+      const { pathname } = new URL(r.request().url())
+      await this.hold(`GET ${pathname}`, NEW)
+      return r.fulfill({ response: await r.fetch({ url: OLD + pathname }) })
+    })
     await context.route('**/api/v1/**', r => this.api(r))
+    for (const url of BACKUPS) await context.route(url, r => this.domains(r))
     await context.route('https://cdn.test/**', r => this.segment(r))
     await context.route('https://static.test/**', r => r.fulfill(stored(new URL(r.request().url()).pathname)))
     // The payment app opens over the shell, and the shell's page stays.
     await context.route('https://pay.test/**', r => r.fulfill({ status: 204 }))
-    // Stands for web/discover: it says ready and keeps what it hears.
-    await context.route('https://discover.test/', r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><h1>发现</h1><script>
+    // Stands for web/discover, on its two domains: it says ready and keeps what it hears.
+    await context.route(/^https:\/\/discover(-b)?\.test\/$/, r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><h1>发现</h1><script>
       heard = []
       addEventListener('message', e => heard.push(e.data))
-      parent.postMessage({ type: 'ready' }, 'http://localhost:4173')
+      parent.postMessage({ type: 'ready' }, location.ancestorOrigins[0])
     </script>` }))
+  }
+
+  private async domains(r: Route) {
+    const { origin, pathname } = new URL(r.request().url())
+    this.asked.push(r.request())
+    if (this.blocked[origin] === 'refused') return r.abort('connectionreset')
+    if (this.blocked[origin] === 'silent') return
+    await this.hold('GET /domains', origin)
+    const failure = this.fail('GET /domains')
+    if (failure === 'offline') return r.abort('internetdisconnected')
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+    if (failure) return r.fulfill({ status: failure[0], headers, json: { error: { code: failure[1], message: '' } } })
+    const list = this.lists[origin] ?? this.list
+    return r.fulfill(pathname === '/list' ? { headers, contentType: 'text/plain', body: list } : { headers, json: { list, key: this.key, find: this.find } })
   }
 
   private get me() {
@@ -72,16 +112,19 @@ export class Api {
     const url = new URL(r.request().url())
     const path = url.pathname.replace('/api/v1', '')
     const call = `${r.request().method()} ${path}`
+    if (call === 'GET /domains') return this.domains(r)
     const ok = async (body: unknown, status = 200) => {
-      await this.hold(call)
+      await this.hold(call, url.origin)
       return r.fulfill({ status, json: body })
     }
     const empty = async () => {
-      await this.hold(call)
+      await this.hold(call, url.origin)
       return r.fulfill({ status: 204 })
     }
     const err = (status: number, code: string) => ok({ error: { code, message: '' } }, status)
     this.calls.push(call)
+    if (this.blocked[url.origin] === 'refused') return r.abort('connectionreset')
+    if (this.blocked[url.origin] === 'silent') return
     const failure = this.fail(call)
     if (failure === 'offline') return r.abort('internetdisconnected')
     if (failure) return err(...failure)
@@ -167,7 +210,7 @@ export class Api {
   // Encrypted as the contract says: AES-128-CBC, the IV is the segment's number.
   private async segment(r: Route) {
     this.segments++
-    await this.hold('segment')
+    await this.hold('segment', 'https://cdn.test')
     if (this.cdnDown) return r.fulfill({ status: 403, headers: cdnHeaders })
     const n = Number(new URL(r.request().url()).pathname.match(/(\d+)\.ts$/)![1])
     const iv = Buffer.alloc(16)
@@ -192,9 +235,9 @@ export const test = base.extend<{ api: Api }>({
 export { expect }
 
 // What the 发现 page says to the shell, and what it has heard from it.
-const discover = (page: Page) => page.frames().find(f => f.url().startsWith('https://discover.test/'))!
-export const say = (page: Page, message: object) => discover(page).evaluate(m => parent.postMessage(m, 'http://localhost:4173'), message)
-export const heard = (page: Page) => discover(page).evaluate(() => (window as any).heard as { type: string }[])
+const discover = (page: Page) => page.frames().find(f => f.url().startsWith('https://discover'))!
+export const say = (page: Page, message: object) => discover(page).evaluate(m => parent.postMessage(m, location.ancestorOrigins[0]), message)
+export const heard = async (page: Page) => discover(page).evaluate(() => (window as any).heard as { type: string }[])
 export async function openDiscover(page: Page) {
   await page.goto('/')
   await expect.poll(() => discover(page) && heard(page)).toEqual([{ type: 'auth', discover_token: '1.signature' }])

@@ -1,10 +1,10 @@
 import { ref, shallowRef, watch, type Ref } from 'vue'
 
-// The shell keeps five things in localStorage on the drive domain: the recovery code, the session token, the two sort
-// choices and the order being paid. The recovery code is the account itself, so this page must never render
-// HTML that a KOL wrote (CI checks).
-const RECOVERY = 'recovery_code'
-const TOKEN = 'session_token'
+// The shell keeps seven things in localStorage on the drive domain: the recovery code, the session token, the two sort
+// choices, the order being paid, and the domain list with the key it is signed with (connect.ts). The recovery code is
+// the account itself, so this page must never render HTML that a KOL wrote (CI checks).
+export const RECOVERY = 'recovery_code'
+export const TOKEN = 'session_token'
 const ORDER = 'order'
 
 export class ApiError extends Error {
@@ -13,30 +13,30 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   const token = localStorage.getItem(TOKEN)
   if (token) headers.Authorization = `Bearer ${token}`
   if (body !== undefined) headers['Content-Type'] = 'application/json'
-  let res: Response
+  let res: Response, data
   try {
-    res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal })
+    if (res.status === 204) return undefined as T
+    data = await res.json().catch(e => { if (res.ok) throw e }) // broken off, or dropped, half way
   } catch {
     throw new ApiError('NETWORK', 0)
   }
-  if (res.status === 204) return undefined as T
-  const data = await res.json().catch(() => null)
   if (!res.ok) throw new ApiError(data?.error?.code ?? 'INTERNAL', res.status)
   return data as T
 }
 
 // The app is rendered only in state "ready"; every other state is one full-screen message.
 // kicked: the token was replaced by a login elsewhere. reset: the recovery code no longer works either
-// (an admin reset it). busy: rate limited. network: offline or a 5xx.
+// (an admin reset it). busy: rate limited. network: the domain answers, but not this request, or with a 5xx.
 export type State = 'boot' | 'ready' | 'network' | 'busy' | 'kicked' | 'reset' | 'banned'
 export const state = ref<State>('boot')
 
-function screenFor(e: unknown, on401: State): State {
+export function screenFor(e: unknown, on401: State): State {
   if (!(e instanceof ApiError)) return 'network'
   if (e.code === 'USER_BANNED') return 'banned'
   if (e.status === 401) return on401
@@ -61,37 +61,27 @@ function enter(r: Login) {
   state.value = 'ready'
 }
 
-// boot creates an account only when this device has no recovery code. With one, any failure keeps it:
-// creating a new user then would silently drop the old account and its membership (contract M1).
-export async function boot() {
-  state.value = 'boot'
-  try {
-    if (localStorage.getItem(RECOVERY)) {
-      me.value = await request<Me>('GET', '/me')
-      state.value = 'ready'
-    } else {
-      const r = await request<Login & { recovery_code: string }>('POST', '/users')
-      localStorage.setItem(RECOVERY, r.recovery_code)
-      enter(r)
-    }
-  } catch (e) {
-    state.value = screenFor(e, 'kicked')
-  }
+// The first request of the app. It creates an account only when this device has no recovery code. With one, any failure
+// keeps it: creating a new user then would silently drop the old account and its membership (contract M1).
+export async function firstRequest(signal: AbortSignal) {
+  if (!localStorage.getItem(RECOVERY)) {
+    const r = await request<Login & { recovery_code: string }>('POST', '/users', undefined, signal)
+    localStorage.setItem(RECOVERY, r.recovery_code)
+    enter(r)
+  } else if (localStorage.getItem(TOKEN)) {
+    me.value = await request<Me>('GET', '/me', undefined, signal)
+    state.value = 'ready'
+  } else await logIn(signal)
 }
 
-export async function relogin() {
-  const code = localStorage.getItem(RECOVERY)
-  if (!code) return void (state.value = 'reset')
-  state.value = 'boot'
-  try {
-    enter(await request<Login>('POST', '/sessions', { recovery_code: code }))
-  } catch (e) {
-    state.value = screenFor(e, 'reset')
-  }
+export async function logIn(signal: AbortSignal) {
+  enter(await request<Login>('POST', '/sessions', { recovery_code: localStorage.getItem(RECOVERY) }, signal))
 }
 
 // People type I, L and O for the digits they look like, and the server reads them so too.
 export const plainCode = (code: string) => code.toUpperCase().replace(/[\s-]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0')
+export const isCode = (plain: string) => /^[0-9A-HJKMNP-TV-Z]{16}$/.test(plain)
+export const shownCode = (plain: string) => plain.replace(/.{4}(?=.)/g, '$&-')
 export const ownCode = () => plainCode(localStorage.getItem(RECOVERY) ?? '')
 
 // Into another account. This device forgets the one it had, but only once the server knows the new one, and

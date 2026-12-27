@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-// Served by Nginx as static files at the root of https://<DRIVE_HOST>/, the host of the drive API.
+// Served by Nginx as static files at the root of every drive domain, next to the drive API.
 // The floor is iOS 15 and Android system WebView 90: the WebView is not updated by the app store on many
 // phones in China, and syntax newer than its engine leaves a white page. Syntax only, no polyfills.
 export default defineConfig({
@@ -12,8 +12,8 @@ export default defineConfig({
   preview: {
     headers: {
       'Content-Security-Policy':
-        "default-src 'self'; connect-src 'self' https://cdn.test https://static.test; img-src 'self' blob:; " +
-        "media-src 'self' blob: https://cdn.test; frame-src https://discover.test; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'self'; connect-src 'self' https:; img-src 'self' blob:; media-src 'self' blob: https:; " +
+        "frame-src https://discover.test https://discover-b.test; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     },
   },
 })

@@ -7,6 +7,7 @@ let kept = { vid: '', at: 0 }
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Hls from 'hls.js/light'
 import { state, type Video } from '../api'
+import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
 import { duration } from '../ui'
@@ -205,7 +206,8 @@ onBeforeUnmount(() => {
         />
         <div v-if="failed" class="failed" @click.stop>
           <p>播放失败</p>
-          <button :disabled="!!pending" @click="emit('play', vid)">重试</button>
+          <!-- By the time the drive has answered, another video may be playing. -->
+          <button :disabled="!!pending" @click="retry(() => failed && emit('play', vid))">重试</button>
         </div>
         <template v-else>
           <i v-if="waiting" class="spin centre" />
