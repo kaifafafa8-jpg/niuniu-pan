@@ -1,4 +1,4 @@
-// A Vite plugin for the previews of web/kol and web/shell. Their pictures are inside the file, as they are: nothing to
+// A Vite plugin for the previews of web/backend and web/shell. Their pictures are inside the file, as they are: nothing to
 // decrypt, everything else is the real picture.ts.
 export default {
   name: 'preview-picture', enforce: 'pre',

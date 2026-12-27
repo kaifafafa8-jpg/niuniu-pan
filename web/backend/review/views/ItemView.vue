@@ -1,0 +1,271 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
+import { duration, when } from '../../shared/format'
+import { grades } from '../../shared/grades'
+import { keys } from '../../shared/keys'
+import { diff } from '../diff'
+import { kinds, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
+import Player from './Player.vue'
+
+// All of one item on one screen: the post on the left, one thing of it large in the middle, its folder on the right, the
+// verdict at the bottom. Give it a :key, each item starts from its beginning. At the desk the number keys give the
+// verdict; elsewhere, where a post is only looked up, that would change what is online by accident.
+const { item, desk } = defineProps<{ item: Item; desk?: boolean }>()
+const emit = defineEmits<{ verdict: [Verdict]; mark: [id: string, reason: string | null] }>()
+defineSlots<{ left(): unknown; right(): unknown }>()
+
+// What there is to look at, in the order of the arrow keys: first what nobody has judged yet.
+type Thing = { key: string; change: string | null; picture?: Picture; film?: { url: string; poster: string | null }; video?: Video }
+const things = computed(() => {
+  const all: Thing[] = [
+    ...item.pictures.map((picture, i) => ({ key: `p${i}`, change: picture.change, picture })),
+    ...(item.film ? [{ key: 'film', change: item.film.change, film: { url: item.film.url, poster: item.film.poster_url } }] : []),
+    ...item.videos.map(video => ({ key: video.id, change: video.change, film: { url: video.url, poster: video.cover_url }, video })),
+  ].filter(t => t.change !== 'gone')
+  return [...all.filter(t => t.change !== 'same'), ...all.filter(t => t.change === 'same')]
+})
+const shown = ref(things.value[0]?.key)
+const gone = computed(() => item.pictures.find((p, i) => p.change === 'gone' && shown.value === `p${i}`))
+const thing = computed(() => (gone.value ? { key: shown.value!, change: 'gone', picture: gone.value } as Thing : things.value.find(t => t.key === shown.value)))
+const player = useTemplateRef('player')
+const words = useTemplateRef('words')
+
+const below = ref(false) // there is more of the text further down
+const measure = () => (below.value = words.value!.scrollHeight - words.value!.scrollTop - words.value!.clientHeight > 4)
+onMounted(measure)
+
+async function step(by: 1 | -1) {
+  const next = things.value[things.value.findIndex(t => t.key === shown.value) + by]
+  if (!next) return
+  shown.value = next.key
+  await nextTick()
+  document.querySelector('.files .on')?.scrollIntoView({ block: 'nearest' })
+}
+// Down is always the next thing to look at, and the rest of a long text comes before the next picture.
+const down = () => (below.value ? words.value!.scrollBy(0, words.value!.clientHeight - 40) : step(1))
+// Sideways through a film, and at its end on to the next thing: one key walks through everything.
+const side = (by: 1 | -1) => (player.value ? player.value.jump(by) : step(by))
+
+// How many tenths of each video were on the screen: after an interruption the reviewer sees where to go on.
+const tenths = ref<Record<string, number>>({})
+const seen = (key: string) => (tenths.value[key] = (tenths.value[key] ?? 0) + 1)
+
+const marks = ref<Record<string, string | null>>({})
+const why = (v: Video) => (v.id in marks.value ? marks.value[v.id] : v.reason)
+function mark(v: Video, reason: string | null) {
+  if (!desk) return emit('mark', v.id, reason)
+  if (reason === v.reason) delete marks.value[v.id]
+  else marks.value[v.id] = reason
+}
+
+const opened = performance.now()
+// The reasons take the place of the grades while one is asked for, for the whole item or for one video.
+const asking = ref<{ video?: Video; since: number }>()
+const own = ref<string | null>(null)
+const ownInput = useTemplateRef('ownInput')
+function ask(video?: Video) {
+  asking.value = { video, since: performance.now() }
+  own.value = null
+}
+function answer(reason: string) {
+  const { video } = asking.value!
+  asking.value = undefined
+  video ? mark(video, reason) : emit('verdict', { grade: 0, reason, videos: marks.value })
+}
+async function write() {
+  own.value = ''
+  await nextTick()
+  ownInput.value!.focus()
+}
+const judge = (grade: number) => emit('verdict', { grade, videos: marks.value })
+const toggle = (v: Video) => (why(v) ? mark(v, null) : ask(v))
+
+function digit(n: number) {
+  // The key of the last answer, pressed twice, must not judge what has only just appeared.
+  if (performance.now() - (asking.value?.since ?? opened) < 400) return
+  if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
+  if (desk && n < 6) n === 5 ? ask() : judge(n)
+}
+keys({
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`Digit${n}`, () => digit(n)])),
+  KeyV: () => desk && thing.value?.video && !asking.value && toggle(thing.value.video),
+  Escape: () => (asking.value = undefined),
+  Space: () => player.value?.toggle(),
+  KeyM: () => player.value?.mute(),
+  ArrowDown: down, ArrowUp: () => step(-1), ArrowRight: () => side(1), ArrowLeft: () => side(-1),
+})
+
+function waited(iso: string) {
+  const min = Math.max(1, Math.floor((Date.now() - Date.parse(iso)) / 60000))
+  return min < 60 ? `${min} 分钟` : min < 1440 ? `${Math.floor(min / 60)} 小时` : `${Math.floor(min / 1440)} 天`
+}
+const parts = computed(() => (item.text_before === null ? [{ text: item.text, change: null }] : diff(item.text_before, item.text)))
+const changes = computed(() => {
+  if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null) return ''
+  const count = (list: { change: string | null }[], change: string, sign: string) => {
+    const n = list.filter(t => t.change === change).length
+    return n ? `${sign}${n}` : ''
+  }
+  const pictures = [count(item.pictures, 'new', '+'), count(item.pictures, 'gone', '−')].filter(Boolean).join(' ')
+  const videos = count(item.videos, 'new', '+')
+  const list = [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '帖子里的视频', videos && `文件夹里的视频 ${videos}`]
+  return list.filter(Boolean).join('，') || '没有，和上次一样'
+})
+// What 5 does, for this one: only what was sent in is turned down, what is online stays.
+const no = computed(() =>
+  !desk ? (item.live ? `从【推荐】拿掉，存过的 ${item.saves} 人还能看` : '用户看不到')
+    : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
+</script>
+
+<template>
+  <div class="item">
+    <section class="post">
+      <header>
+        <img v-if="item.kol.avatar_url" v-picture="item.kol.avatar_url" alt="" />
+        <b>{{ item.kol.name }}</b>
+        <span v-if="desk" class="tag kind">{{ kinds[item.kind] }}</span>
+        <span v-if="desk" class="muted">等了 {{ waited(item.waiting_since) }}</span>
+        <span v-else class="tag">{{ item.live ? '用户看得到' : '用户看不到' }}</span>
+      </header>
+      <p v-if="item.rejected" class="err">{{ item.kind === 'repost' ? '这个文件夹' : '' }}上次不通过：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）</p>
+      <p v-if="desk && changes">改动：{{ changes }}</p>
+      <p v-if="!item.live" class="muted">{{ when(item.sent_at) }} 提交</p>
+      <p v-else class="muted">
+        发布时间 {{ when(item.live.published_at) }}<template v-if="desk && item.kind === 'edit'">，通过后变成 {{ when(item.sent_at) }}</template>
+      </p>
+      <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
+        <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
+        <span v-if="!item.text" class="muted">（没有正文）</span>
+      </div>
+      <p v-if="below" class="more">正文还没完，按 ↓</p>
+      <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos' }">
+        <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: shown === `p${i}`, gone: p.change === 'gone' }" @click="shown = `p${i}`">
+          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new' || p.change === 'gone'" class="flag">{{ p.change === 'new' ? '新' : '已删' }}</span>
+        </button>
+        <button v-if="item.film" :class="{ on: shown === 'film' }" @click="shown = 'film'">
+          <img v-picture="item.film.poster_url" alt="视频" /><span class="flag">{{ item.film.change === 'new' ? '新视频' : '视频' }}</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="board">
+      <img v-if="thing?.picture" :key="thing.key" v-picture="thing.picture.url" alt="" />
+      <Player v-else-if="thing?.film" ref="player" :key="thing.key" :url="thing.film.url" :poster="thing.film.poster" @tenth="seen(thing.key)" @end="step(1)" />
+      <p v-else class="muted">这条只有文字，文件夹也是空的。</p>
+      <div v-if="thing?.video" class="caption">
+        <span>{{ thing.video.title }}<span v-if="why(thing.video)" class="err">　不通过：{{ why(thing.video) }}</span></span>
+        <button @click="toggle(thing.video)">{{ why(thing.video) ? '撤回，这个视频可以' : '只是这个视频不通过' }}<kbd v-if="desk">V</kbd></button>
+      </div>
+    </section>
+
+    <section class="files">
+      <header><b>{{ item.folder }}</b><span class="muted">{{ item.videos.length }} 个视频</span></header>
+      <ol>
+        <!-- In the order of the arrow keys. The number is the place in the folder. -->
+        <li v-for="{ video: v } in things.filter(t => t.video)" :key="v!.id">
+          <button :class="{ on: shown === v!.id, old: v!.change === 'same', no: why(v!) }" @click="shown = v!.id">
+            <i>{{ item.videos.indexOf(v!) + 1 }}</i>
+            <img v-if="v!.cover_url" v-picture="v!.cover_url" alt="" /><span v-else class="none">无封面</span>
+            <span class="title" :title="v!.title">{{ v!.title }}</span>
+            <span v-if="why(v!)" class="err">不通过</span>
+            <span v-else-if="tenths[v!.id]">看了 {{ tenths[v!.id] }} 处</span>
+            <span v-else-if="v!.change === 'same'">上次看过</span>
+            <span v-else-if="v!.change === 'new'" class="fresh">新</span>
+            <span class="length">{{ duration(v!.duration_sec) }}</span>
+          </button>
+        </li>
+      </ol>
+    </section>
+
+    <footer :class="{ asking }">
+      <div class="left"><slot name="left" /></div>
+      <div v-if="asking" class="verdict">
+        <p>{{ asking.video ? `只是「${asking.video.title}」` : '整条' }}<br />不通过，为什么？</p>
+        <form v-if="own !== null" @submit.prevent="own.trim() && answer(own.trim())">
+          <input ref="ownInput" v-model="own" type="text" maxlength="50" placeholder="写给 KOL 看的原因，回车提交" @keydown.esc="$event.isComposing || (own = null)" />
+        </form>
+        <template v-else>
+          <button v-for="(r, i) in reasons" :key="r" @click="answer(r)"><kbd class="lead">{{ i + 1 }}</kbd>{{ r }}</button>
+          <button @click="write"><kbd class="lead">6</kbd>自己写</button>
+        </template>
+        <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
+      </div>
+      <div v-else class="verdict">
+        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="!desk && item.live?.grade === g.grade" @click="judge(g.grade)">
+          <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
+          <small>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
+        </button>
+        <button class="grade no" :disabled="!desk && !item.live" @click="ask()">
+          <b><kbd v-if="desk" class="lead">5</kbd>{{ desk || !item.live ? '不通过' : '下架' }}</b><small>{{ no }}</small>
+        </button>
+      </div>
+      <div class="right"><slot v-if="!asking" name="right" /></div>
+    </footer>
+  </div>
+</template>
+
+<style>
+.item { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / 420px minmax(0, 1fr) 400px; width: 100%; max-width: 1760px; max-height: 1000px; margin: 0 auto; }
+.item > section { min-height: 0; margin: 0; padding: 14px 16px; display: flex; flex-direction: column; }
+.item p { margin: 0; }
+.item .old { opacity: .6; }
+
+.item .post header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.item .post header img { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
+.item .post header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .post header .tag, .item .post header .muted { flex: none; }
+.item .kind { border-color: var(--clay); color: var(--clay); }
+.item .words { flex: 0 1 auto; min-height: 72px; margin-top: 8px; overflow-y: auto; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.item ins { background: var(--good-ground); text-decoration: none; }
+.item del { background: var(--danger-ground); color: var(--danger); }
+.item .more { color: var(--clay); font-size: 13px; }
+.item .thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+.item .thumbs button { position: relative; height: min(120px, 14vh); padding: 0; overflow: hidden; border-width: 2px; background: #f0eee6; }
+.item .thumbs button.on { border-color: var(--ink); }
+.item .thumbs img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.item .thumbs .gone img { opacity: .35; }
+.item .flag { position: absolute; left: 4px; top: 4px; padding: 0 6px; border-radius: 4px; background: rgba(31, 30, 29, .75); color: #fff; font-size: 12px; line-height: 18px; }
+
+.item .board { border: solid var(--line); border-width: 0 1px; }
+.item .board > img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.item .board .player { flex: 1; }
+.item .board > p { margin: auto; }
+.item .caption { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 34px; margin-top: 6px; }
+.item .caption > span { min-width: 0; overflow: hidden; max-height: 3.3em; }
+
+.item .files { padding: 14px 0 0; }
+.item .files header { display: flex; gap: 8px; justify-content: space-between; padding: 0 16px 8px; border-bottom: 1px solid var(--line); }
+.item .files header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .files header .muted { flex: none; }
+.item ol { flex: 1; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.item li button { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 16px 0 8px; border: none; border-radius: 0; background: none; font-size: 13px; text-align: left; }
+.item li button:hover { background: #f5f3ec; }
+.item li button.on { background: #ebe8dd; opacity: 1; }
+.item li i { width: 22px; flex: none; color: var(--muted); font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+.item li img, .item li .none { width: 40px; height: 22px; flex: none; border-radius: 3px; object-fit: cover; background: #f0eee6; color: var(--muted); font-size: 10px; line-height: 22px; text-align: center; }
+.item li .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.item li .title ~ span { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.item li .title ~ .fresh { color: var(--clay); }
+.item li .title ~ .err { color: var(--danger); }
+.item li .no .title { text-decoration: line-through; }
+
+.item footer { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto 1fr; gap: 16px; align-items: center; height: 72px; padding: 0 16px; border-top: 1px solid var(--line); }
+.item footer.asking { background: var(--danger-ground); }
+.item .left { min-width: 0; }
+.item .right { text-align: right; }
+.item .verdict { display: flex; gap: 8px; align-items: center; }
+.item .verdict p { max-width: 220px; overflow: hidden; color: var(--danger); font-size: 13px; }
+.item .verdict form { width: 420px; }
+.item .grade { min-width: 116px; padding: 5px 12px; line-height: 1.35; }
+.item .grade b, .item .grade small { display: block; }
+.item .grade b { font-size: 16px; }
+.item .grade small { color: var(--muted); }
+.item .grade.no { margin-left: 16px; border-color: var(--danger); color: var(--danger); }
+kbd { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--muted); font: 12px/16px inherit; text-align: center; }
+kbd.lead { margin: 0 6px 0 0; }
+
+@media (max-width: 1360px) {
+  .item { grid-template-columns: 350px minmax(0, 1fr) 330px; }
+  .item .grade { min-width: 96px; }
+}
+</style>

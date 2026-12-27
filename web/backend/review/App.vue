@@ -1,0 +1,38 @@
+<script setup lang="ts">
+import { onMounted } from 'vue'
+import { getToken, logout, poll } from '../shared/client'
+import { queue, refresh } from './queue'
+
+const TOP = 3 // 夯 a day, the reviewers' own rule. A reminder: the fourth one is not refused.
+onMounted(() => getToken() && refresh())
+poll(refresh, () => !!getToken())
+</script>
+
+<template>
+  <div v-if="$route.path !== '/login'" class="office">
+    <header class="top">
+      <b>审核后台</b>
+      <RouterLink to="/" exact-active-class="on">待审核 {{ queue?.items.length }}</RouterLink>
+      <RouterLink to="/live" active-class="on">用户看到的页面</RouterLink>
+      <RouterLink to="/history" active-class="on">已审记录</RouterLink>
+      <template v-if="queue">
+        <span class="today">今天我审了 {{ queue.done }}</span>
+        <span :class="{ err: queue.top > TOP }">今天的夯 {{ queue.top }} / {{ TOP }}</span>
+        <span class="muted">{{ queue.name }}</span>
+      </template>
+      <button class="quiet" @click="logout">退出登录</button>
+    </header>
+    <RouterView :key="$route.path" />
+  </div>
+  <main v-else><RouterView /></main>
+</template>
+
+<style>
+.office { display: flex; flex-direction: column; height: 100vh; }
+.top { display: flex; flex: none; gap: 20px; align-items: center; height: 46px; padding: 0 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.top b { font: 600 16px/1 var(--serif); }
+.top a { color: var(--muted); line-height: 46px; text-decoration: none; }
+.top a.on { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--ink); }
+.top .today { margin-left: auto; }
+.office .page { flex: 1; min-height: 0; padding: 24px 32px 48px; overflow-y: auto; }
+</style>

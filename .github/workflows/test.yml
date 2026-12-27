@@ -26,18 +26,20 @@ jobs:
       - run: go test -count=1 ./...
         env:
           TEST_MYSQL_DSN: root:test@tcp(127.0.0.1:3306)/
-  kol-web:
+  backend-web:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: web/kol
+        working-directory: web/backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: web/kol/package-lock.json
+          cache-dependency-path: web/backend/package-lock.json
+      # What a KOL writes is shown to reviewers and admins, whose tokens sit in localStorage: it must never become HTML.
+      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' admin kol review shared ../picture.ts"
       - run: npm ci
       - run: npm run build
   shell-web:

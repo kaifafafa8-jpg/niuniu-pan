@@ -1,0 +1,139 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError, api, errorText } from '../../shared/client'
+import { gradeName } from '../../shared/grades'
+import { keys } from '../../shared/keys'
+import { queue, refresh } from '../queue'
+import type { Item, Verdict } from '../types'
+import ItemView from './ItemView.vue'
+
+type Waiting = { id: string; version: string }
+const key = (q: Waiting) => `${q.id} ${q.version}`
+const same = (e: unknown, ...codes: string[]) => e instanceof ApiError && codes.includes(e.code)
+const name = (i: Item) => `${i.kol.name}：${i.text.trim().slice(0, 14) || i.folder}`
+
+const item = ref<Item>()
+const notice = ref('')
+
+// The verdicts of this visit, the last one at the end: to take back, and to leave out of the queue until the server does.
+const done = ref<{ item: Item; verdict: Verdict }[]>([])
+const last = computed(() => done.value.at(-1))
+// Skipped ones go to the end, for this reviewer until the page is closed: one hard case must not hold up the rest.
+const skipped = ref<string[]>([])
+const waiting = computed(() => {
+  const judged = new Set(done.value.map(d => key(d.item)))
+  const all = (queue.value?.items ?? []).filter(q => !judged.has(key(q)))
+  return [...all.filter(q => !skipped.value.includes(q.id)), ...skipped.value.flatMap(id => all.find(q => q.id === id) ?? [])]
+})
+
+// The next one is read ahead, so that it is there at once.
+const read = new Map<string, Promise<Item>>()
+function get(q: Waiting) {
+  if (!read.has(key(q))) read.set(key(q), api<Item>('GET', `/queue/${q.id}`).catch(e => (read.delete(key(q)), Promise.reject(e))))
+  return read.get(key(q))!
+}
+
+// Shows this item, or with none given the one that has waited longest.
+let wanted: Waiting | undefined
+async function open(q: Waiting | undefined = waiting.value[0]) {
+  wanted = q
+  item.value = undefined
+  if (!q) return
+  try {
+    const next = await get(q)
+    if (wanted !== q) return // meanwhile another one was asked for
+    item.value = next
+    const after = waiting.value.find(w => w.id !== q.id)
+    if (after) get(after).catch(() => {}) // asked for again when its turn comes
+  } catch (e) {
+    // NOT_FOUND: gone from the queue since it was read. The next refresh leaves it out.
+    if (!same(e, 'NOT_FOUND')) notice.value = errorText(e)
+  }
+}
+
+// The KOL and the other reviewers go on while an item is on the screen.
+function check() {
+  if (sending) return
+  if (!item.value) return void open()
+  const now = waiting.value.find(q => q.id === item.value!.id)
+  if (!now) notice.value = `「${name(item.value)}」刚被别人审完，或者被 KOL 删掉了，已换下一条。`
+  else if (now.version !== item.value.version) notice.value = 'KOL 刚改了这条，已换成新的内容，请重新看。'
+  else return
+  open(now)
+}
+watch(waiting, check)
+onMounted(check)
+
+// Verdicts are sent one after the other, and the screen does not wait for them: the next item is there with the key.
+let sending = 0
+let line = Promise.resolve()
+function send(what: () => Promise<unknown>, refused: (e: unknown) => void) {
+  sending++
+  line = line.then(what).catch(refused).then(refresh).then(() => {
+    sending--
+    check()
+  })
+}
+
+function judge(verdict: Verdict) {
+  const mine = { item: item.value!, verdict }
+  const { id, version } = mine.item
+  done.value.push(mine)
+  notice.value = ''
+  open()
+  send(() => api('PUT', `/queue/${id}`, { version, ...verdict }), e => {
+    done.value = done.value.filter(d => d.item !== mine.item)
+    const why = same(e, 'INVALID_STATE', 'NOT_FOUND') ? 'KOL 刚改了它，或者别人先审了' : errorText(e)
+    notice.value = `「${name(mine.item)}」的结果没有生效：${why}。还要审的话，它会再出现在这里。`
+  })
+}
+
+function undo() {
+  const mine = done.value.pop()
+  if (!mine) return
+  notice.value = ''
+  wanted = undefined
+  item.value = mine.item
+  send(() => api('DELETE', `/queue/${mine.item.id}/verdict`), e => {
+    notice.value = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '这条后来又有变化，撤销不了。请到【已审记录】里改。' : errorText(e)
+    open()
+  })
+}
+
+function skip() {
+  if (!item.value || waiting.value.length < 2) return
+  const { id } = item.value
+  skipped.value = [...skipped.value.filter(s => s !== id), id]
+  notice.value = ''
+  open()
+}
+keys({ KeyS: skip, KeyZ: undo })
+</script>
+
+<template>
+  <p v-if="notice" class="strip" role="status">{{ notice }}</p>
+  <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" desk @verdict="judge">
+    <template #left>
+      <p v-if="last" class="last" :class="{ err: !last.verdict.grade }">
+        <span>上一条{{ last.verdict.grade ? `已定为 ${gradeName(last.verdict.grade)}` : `不通过：${last.verdict.reason}` }}</span><small>{{ name(last.item) }}</small>
+      </p>
+    </template>
+    <template #right>
+      <button v-if="last" @click="undo">撤销上一条<kbd>Z</kbd></button>
+      <button :disabled="waiting.length < 2" @click="skip">跳过<kbd>S</kbd></button>
+    </template>
+  </ItemView>
+  <div v-else-if="queue && !waiting.length" class="none">
+    <h2>都审完了</h2>
+    <p class="muted">有新的会自动出现在这里。</p>
+    <button v-if="last" @click="undo">撤销上一条<kbd>Z</kbd></button>
+  </div>
+</template>
+
+<style>
+.strip { flex: none; margin: 0; padding: 6px 16px; background: var(--clay); color: #fff; text-align: center; }
+.last { display: grid; margin: 0; line-height: 1.4; }
+.last small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.item .right button { margin-left: 8px; }
+.none { margin: auto; text-align: center; }
+</style>

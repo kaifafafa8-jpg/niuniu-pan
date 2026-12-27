@@ -265,13 +265,15 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 `go build ./cmd/admin`，在服务器上用同一个 `MYSQL_DSN` 运行，用法见 `cmd/admin/main.go` 文件头。密码从标准输入读取。
 
-## KOL 后台网页（`web/kol`）
+## 三个后台的网页（`web/backend`）
 
-Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`。
+一个包，三个入口：`kol`（KOL 后台）、`review`（审核后台）、`admin`（管理后台），共用的部分在 `shared`。Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/backend/<入口>/dist`。
 
-部署在 `https://kol.backend/`。KOL 接口只在这个域名上，只接受 `https://kol.backend` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
+审核后台、管理后台，以及 KOL 后台的两步登录、审核状态、数据页，目前只有演示页，接口还没有：契约和后端在演示验收之后做，在那之前这一版不能部署。`node preview/build.mjs <输出.html>` 生成演示页，一个文件，双击就能打开，三个后台共用一份内存里的示例数据（要 ffmpeg，第一次要联网下载示例图片和短片）。
 
-- 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
+KOL 后台部署在 `https://kol.backend/`。KOL 接口只在这个域名上，只接受 `https://kol.backend` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
+
+- 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议），`qr`（二步验证的二维码，在浏览器里画，密钥不经过别人）。
 - 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。
 - 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。
 
