@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { readdirSync, readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
-import { BACKUPS, expect, folder, OLD, test as base, video } from './shell'
+import { BACKUPS, expect, folder, gate, OLD, tab, test as base, video } from './shell'
 import { signed } from './list'
 
 // 离线网页. A site of its own, with the built page and the headers it has in the other tests, that can be blocked and can
@@ -134,26 +134,24 @@ test('AC76_一次没取到_不影响以后取新的', async ({ page, site }) => 
 
 test('AC76_两次更新赶在一起_网页和它的文件仍然配套', async ({ page, site }) => {
   await opened(page, site)
-  let go = () => {}
-  const wait = () => new Promise<void>(done => (go = done))
+  const [first, sendFirst] = gate(), [second, sendSecond] = gate()
   // The first is on its way with the second version when the third one comes out, and a second page asks for that.
   site.deploy('二')
   const css = assets(site).find(f => f.endsWith('.css'))!
-  site.slow[css] = wait()
+  site.slow[css] = first
   await page.reload()
   await running(page)
   await expect.poll(() => site.asked).toContain(css)
-  const first = go
   site.deploy('三')
   const later = assets(site).find(f => f.endsWith('.css'))!
-  site.slow[later] = wait()
+  site.slow[later] = second
   const other = await page.context().newPage()
   await other.goto(site.origin)
   await other.waitForTimeout(500)
-  first()
+  sendFirst()
   await expect.poll(() => kept(page)).toContain(css)
   await page.waitForTimeout(500)
-  go()
+  sendSecond()
   await expect.poll(() => kept(page)).toEqual(['/', ...assets(site)].sort())
 })
 
@@ -165,7 +163,7 @@ test('Rule_OfflinePageStoresNoApi_接口的应答不经过它_也不存下来', 
   await running(page)
   const answers: [string, boolean][] = []
   page.on('response', r => answers.push([new URL(r.url()).pathname, r.fromServiceWorker()]))
-  await page.locator('.tabbar').getByText('网盘').click()
+  await tab(page, '网盘')
   await page.locator('.rows .name').click()
   await page.locator('.cards .title').click()
   await expect.poll(() => answers.some(([path]) => path.endsWith('.ts'))).toBe(true)

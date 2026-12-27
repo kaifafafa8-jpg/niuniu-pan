@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test'
-import { BACKUPS, comeBack, expect, folder, gate, heard, NEW, OLD, openDrive, say, tab, test, video, type Api } from './shell'
+import { BACKUPS, comeBack, expect, folder, gate, heard, NEW, OLD, say, tab, test, video, type Api } from './shell'
 import { publicKey, signed, vector } from './list'
 
 // 换域名. The page stands on OLD, the domain the icon opens, unless a test goes to NEW first.
@@ -27,6 +27,26 @@ const drawnAt = (page: Page) => page.evaluate(() => (window as any).drawnAt)
 async function stopClock(page: Page) {
   await page.clock.install()
   await page.clock.pauseAt(Date.now() + 1000)
+}
+
+// Opens an address that may differ from the one the page is at only behind the "#", which alone would not start the app
+// again.
+async function visit(page: Page, url: string) {
+  await page.goto('about:blank')
+  await page.goto(url)
+}
+
+function cutOff(api: Api, how: 'refused' | 'silent', ...urls: string[]) {
+  for (const url of urls) api.blocked[new URL(url).origin] = how
+}
+
+// An account, and a NEW that this phone has never been to. Gives the recovery code as a jump brings it.
+async function newcomer(page: Page, api: Api) {
+  api.move(NEW)
+  await page.goto(NEW)
+  await running(page)
+  await page.evaluate(() => localStorage.clear())
+  return api.recovery.replaceAll('-', '')
 }
 
 // The app has been opened on OLD before, so the phone holds an account, a list and the key.
@@ -190,7 +210,7 @@ test('AC70_三秒内有应答的不出现', async ({ page, api }) => {
 test('AC70_请求马上失败_不等三秒就问backup', async ({ page, api }) => {
   await opened(page)
   api.blocked[OLD] = 'refused'
-  for (const b of BACKUPS) api.blocked[new URL(b).origin] = 'silent'
+  cutOff(api, 'silent', ...BACKUPS)
   await stopClock(page)
   api.asked = []
   await page.reload()
@@ -448,6 +468,17 @@ test('AC73_域名通但启动请求没到_显示网络异常', async ({ page, ap
   drop()
   await expect(page.getByText('网络异常')).toBeVisible()
   await expect(lost(page)).toHaveCount(0)
+
+  // The other way round. Only the answer about the domains tells whether the domain is gone.
+  const [list, answer] = gate()
+  api.hold = call => (call === 'GET /domains' ? list : undefined)
+  api.asked = []
+  await page.reload()
+  await page.waitForTimeout(300)
+  expect(api.urls()).toEqual([OLD])
+  await expect(connecting(page)).toHaveCount(0)
+  answer()
+  await expect(page.getByText('网络异常')).toBeVisible()
 })
 
 test('AC73_连上之后backup才给出新地址_不打断_下次再去', async ({ page, api }) => {
@@ -475,7 +506,7 @@ test('AC73_启动请求先有应答_domains随后失败_不显示连接失败页
   await opened(page)
   const [me, answerMe] = gate(), [domains, answerDomains] = gate()
   api.hold = call => (call === 'GET /me' ? me : call === 'GET /domains' ? domains : undefined)
-  for (const b of BACKUPS) api.blocked[new URL(b).origin] = 'refused'
+  cutOff(api, 'refused', ...BACKUPS)
   await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
@@ -507,15 +538,10 @@ test('AC73_domains先失败_启动请求再有应答_backup都有了结果也不
 
 // 到达.
 test('AC74_带着恢复码到达_登录原来的账号_不新建用户', async ({ page, api }) => {
-  api.move(NEW)
-  await page.goto(NEW)
-  await running(page)
-  const code = api.recovery.replaceAll('-', '')
-  await page.evaluate(() => localStorage.clear())
+  const code = await newcomer(page, api)
   api.calls = []
   await watchAddress(page)
-  await page.goto('about:blank')
-  await page.goto(`${NEW}/#rc=${code}`)
+  await visit(page, `${NEW}/#rc=${code}`)
   await running(page)
   expect(await drawnAt(page)).toMatch(new RegExp(`^${NEW}/(#/)?$`))
   expect(page.url()).toBe(`${NEW}/#/`)
@@ -528,8 +554,7 @@ test('AC74_带着恢复码到达_登录原来的账号_不新建用户', async (
 test('AC74_这里已有账号的_不被带来的盖掉', async ({ page, api }) => {
   await opened(page)
   const code = await local(page, 'recovery_code')
-  await page.goto('about:blank')
-  await page.goto(`${OLD}/#rc=${api.other.recovery.replaceAll('-', '')}`)
+  await visit(page, `${OLD}/#rc=${api.other.recovery.replaceAll('-', '')}`)
   await running(page)
   expect(await local(page, 'recovery_code')).toBe(code)
   expect(api.user.id).toBe('1')
@@ -547,14 +572,10 @@ for (const bad of ['', '7K3QM9XD2HTWB4N', '7K3QM9XD2HTWB4NPP', '7K3QM9XD2HTWB4NU
 }
 
 test('AC74_带来的恢复码先规范化', async ({ page, api }) => {
-  api.move(NEW)
-  await page.goto(NEW)
+  const code = await newcomer(page, api)
+  await visit(page, `${NEW}/#rc=${api.recovery.toLowerCase()}`)
   await running(page)
-  await page.evaluate(() => localStorage.clear())
-  await page.goto('about:blank')
-  await page.goto(`${NEW}/#rc=${api.recovery.toLowerCase()}`)
-  await running(page)
-  expect(await local(page, 'recovery_code')).toBe(api.recovery.replaceAll('-', ''))
+  expect(await local(page, 'recovery_code')).toBe(code)
   expect(api.usersCreated).toBe(1)
 })
 
@@ -648,9 +669,8 @@ test('AC81_覆盖安装_从apk给的地址拿到新清单_跳过去', async ({ p
   const code = api.recovery
   // Two switches behind: the drive in the list on the phone and both backups are gone.
   api.move(NEW)
-  api.blocked = { [OLD]: 'refused', [new URL(BACKUPS[0]).origin]: 'refused', [new URL(BACKUPS[1]).origin]: 'refused' }
-  await page.goto('about:blank')
-  await page.goto(`${OLD}/#apk=${NEW}`)
+  cutOff(api, 'refused', OLD, ...BACKUPS)
+  await visit(page, `${OLD}/#apk=${NEW}`)
   await jumped(page)
   expect(api.usersCreated).toBe(1)
   expect((await kept(context, NEW)).recovery_code).toBe(code.replaceAll('-', ''))
@@ -661,10 +681,9 @@ for (const bad of ['http://drive-b.test', 'https://drive-b.test/x', 'drive-b.tes
   test(`AC81_不是https来源的apk当作没带_${bad.replace(/\W+/g, '_')}`, async ({ page, api }) => {
     await opened(page)
     api.move(NEW)
-    api.blocked = { [OLD]: 'refused', [new URL(BACKUPS[0]).origin]: 'refused', [new URL(BACKUPS[1]).origin]: 'refused' }
-    await page.goto('about:blank')
+    cutOff(api, 'refused', OLD, ...BACKUPS)
     api.asked = []
-    await page.goto(`${OLD}/#apk=${bad}`)
+    await visit(page, `${OLD}/#apk=${bad}`)
     await expect(lost(page)).toBeVisible()
     expect(page.url()).toBe(`${OLD}/#/`)
     expect(api.urls().sort()).toEqual([OLD, ...BACKUPS].sort())
@@ -673,10 +692,9 @@ for (const bad of ['http://drive-b.test', 'https://drive-b.test/x', 'drive-b.tes
 
 test('AC81_连接失败页的重试_仍然问apk给的地址', async ({ page, api }) => {
   await opened(page)
-  api.blocked = { [OLD]: 'refused', [NEW]: 'refused', [new URL(BACKUPS[0]).origin]: 'refused', [new URL(BACKUPS[1]).origin]: 'refused' }
+  cutOff(api, 'refused', OLD, NEW, ...BACKUPS)
   await watchAddress(page)
-  await page.goto('about:blank')
-  await page.goto(`${OLD}/#apk=${NEW}`)
+  await visit(page, `${OLD}/#apk=${NEW}`)
   await expect(lost(page)).toBeVisible()
   expect(await drawnAt(page)).toMatch(new RegExp(`^${OLD}/(#/)?$`))
   api.move(NEW)
@@ -711,8 +729,7 @@ for (const [name, forge] of forged) {
     // From a backup, and from the address a newer APK brings.
     api.lists = { [new URL(BACKUPS[0]).origin]: list, [NEW]: list }
     api.blocked[OLD] = 'refused'
-    await page.goto('about:blank')
-    await page.goto(`${OLD}/#apk=${NEW}`)
+    await visit(page, `${OLD}/#apk=${NEW}`)
     await expect(lost(page)).toBeVisible()
     expect(page.url()).toContain(OLD)
     expect(await local(page, 'domains')).toBe(before)
@@ -735,8 +752,7 @@ test('Rule_OnlySignedNewerListCounts_公钥只认本域名给的', async ({ page
   // The address from the APK is a backup: its list counts if our key signed it, its own key does not.
   await page.route(`${NEW}/api/v1/domains`, r => r.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: other }))
   api.blocked[OLD] = 'refused'
-  await page.goto('about:blank')
-  await page.goto(`${OLD}/#apk=${NEW}`)
+  await visit(page, `${OLD}/#apk=${NEW}`)
   await expect(lost(page)).toBeVisible()
   expect([await local(page, 'domain_key'), await local(page, 'domains')]).toEqual([vector.key, before])
   await page.unroute(`${NEW}/api/v1/domains`)
@@ -789,15 +805,10 @@ const failures: [string, (api: Api) => void, string][] = [
 ]
 for (const [name, spoil, text] of failures) {
   test(`Rule_JumpNeverCreatesUser_${name}`, async ({ page, api }) => {
-    api.move(NEW)
-    await page.goto(NEW)
-    await running(page)
-    const code = api.recovery.replaceAll('-', '')
-    await page.evaluate(() => localStorage.clear())
-    await page.goto('about:blank')
+    const code = await newcomer(page, api)
     spoil(api)
     api.calls = []
-    await page.goto(`${NEW}/#rc=${code}`)
+    await visit(page, `${NEW}/#rc=${code}`)
     await expect(page.getByText(text).first()).toBeVisible()
     expect(api.calls).not.toContain('POST /users')
     expect(await local(page, 'recovery_code')).toBe(code)
@@ -875,8 +886,7 @@ test('Rule_ProbeIsPlainGet_发给别的域名的请求什么都不多带', async
     }
   })
   api.blocked[OLD] = 'refused'
-  await page.goto('about:blank')
-  await page.goto(`${OLD}/#apk=${NEW}`)
+  await visit(page, `${OLD}/#apk=${NEW}`)
   await expect(lost(page)).toBeVisible()
   expect(await page.evaluate(() => (window as any).caching)).toMatchObject(
     Object.fromEntries([`${OLD}/api/v1/domains`, `${NEW}/api/v1/domains`, ...BACKUPS].map(url => [url, 'no-store'])))
@@ -978,6 +988,42 @@ test('重新登录的时候_还没到的find和清单照样用', async ({ page, 
   await jumped(page)
 })
 
+test('重新登录的时候_安静的一轮找到新地址但连不上_照样登录', async ({ page, api }) => {
+  await opened(page)
+  const [list, answerList] = gate(), [login, answerLogin] = gate()
+  api.hold = call => (call === 'GET /domains' ? list : call === 'POST /sessions' ? login : undefined)
+  await comeBack(page)
+  api.session = 'taken by another device'
+  await tab(page, '网盘')
+  api.move(NEW)
+  api.blocked[NEW] = 'silent'
+  await page.getByRole('button', { name: '重新登录' }).click()
+  answerList()
+  await expect.poll(api.urls).toContain(NEW)
+  answerLogin()
+  await running(page)
+  expect(page.url()).toContain(OLD)
+})
+
+test('重新登录的时候_已经跳走_不再留下凭证', async ({ page, api, context }) => {
+  await opened(page)
+  api.session = 'taken by another device'
+  const [login, answerLogin] = gate(), [list, answerList] = gate(), [there, open] = gate()
+  api.hold = (call, origin) => (call === 'POST /sessions' && origin === OLD ? login : call === 'GET /domains' && origin === OLD ? list : call === 'GET /' ? there : undefined)
+  await page.reload()
+  await page.getByRole('button', { name: '重新登录' }).click()
+  await expect.poll(() => api.calls).toContain('POST /sessions')
+  api.move(NEW)
+  answerList()
+  await expect.poll(api.urls).toContain(NEW)
+  await expect.poll(async () => (await kept(context, OLD)).session_token).toBeUndefined()
+  answerLogin()
+  await new Promise(r => setTimeout(r, 300))
+  open()
+  await jumped(page)
+  expect((await kept(context, OLD)).session_token).toBeUndefined()
+})
+
 test('重新登录没有应答_满十秒显示网络异常_由重试找到新地址', async ({ page, api }) => {
   await opened(page)
   api.session = 'taken by another device'
@@ -986,13 +1032,19 @@ test('重新登录没有应答_满十秒显示网络异常_由重试找到新地
   await expect(page.getByText('账号已在其他设备登录')).toBeVisible()
   api.move(NEW)
   api.blocked[OLD] = 'silent'
+  const [late, drop] = gate()
+  await page.route('**/api/v1/sessions', async r => {
+    await late
+    return r.abort('connectionreset').catch(() => {}) // the page may have given it up by then
+  }, { times: 1 })
   await page.getByRole('button', { name: '重新登录' }).click()
   await expect(page.locator('.brand')).toBeVisible()
   await page.clock.runFor(10100)
   await expect(page.getByText('网络异常')).toBeVisible()
   await again(page).click()
+  drop()
   await page.waitForTimeout(300)
-  await expect(page.locator('.brand')).toBeVisible() // and not what became of the login that was given up
+  await expect(page.locator('.brand')).toBeVisible() // whatever becomes of that login
   await page.clock.runFor(3100)
   await jumped(page)
   expect(api.usersCreated).toBe(1)
