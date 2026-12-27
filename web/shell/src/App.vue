@@ -24,10 +24,11 @@ const screens: Partial<Record<State, { text: string; action: [string, () => void
   banned: { text: '账号不可用，请联系管理员', action: ['切换账号', toSwitch] },
 }
 
-// The sheets lie over whatever is open, and stay up while a switch of account builds the pages below anew.
+// The sheets lie over whatever is open, and stay up while a switch of account builds the pages below anew. No switch
+// while a login may still be on its way: its answer, about the account before, would undo it.
 const sheet = computed(() =>
   state.value === 'ready' ? { buy: Purchase, account: Account, switch: Switch }[String(route.query.sheet)]
-  : state.value !== 'boot' && route.query.sheet === 'switch' ? Switch : undefined)
+  : !['boot', 'network'].includes(state.value) && route.query.sheet === 'switch' ? Switch : undefined)
 
 // The app was stopped, or thrown out, in the middle of a payment: go on waiting for it.
 watch(state, async s => {
