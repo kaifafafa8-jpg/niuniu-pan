@@ -79,6 +79,19 @@ func (b *COS) Put(ctx context.Context, key string, body io.ReadSeeker, contentTy
 	return err
 }
 
+// Read returns nil when there is no such object.
+func (b *COS) Read(ctx context.Context, key string) ([]byte, error) {
+	res, err := b.c.Object.Get(ctx, key, nil)
+	if cos.IsNotFoundError(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	return io.ReadAll(res.Body)
+}
+
 // Copy duplicates an object inside the bucket; its content type is copied with it.
 func (b *COS) Copy(ctx context.Context, from, to string) error {
 	_, _, err := b.c.Object.Copy(ctx, to, b.host+"/"+from, nil)
