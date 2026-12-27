@@ -120,7 +120,7 @@ const changes = computed(() => {
 const time = computed(() => item.live?.published_at ?? item.publish_at)
 // What 5 does, for this one: only what was sent in is turned down, what is online stays.
 const no = computed(() =>
-  !desk ? (item.live ? `${item.hidden ? '以后也不再显示' : '从【推荐】拿掉'}，存过的 ${item.saves} 人还能看` : '用户看不到')
+  !desk ? (item.live ? `谁都看不到，存过的 ${item.saves} 人也一样` : '用户看不到')
     : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.hidden ? '帖子照旧隐藏' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
 const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']))
 </script>
@@ -160,7 +160,7 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
       <p v-else class="muted">这条只有文字，文件夹也是空的。</p>
       <div v-if="thing?.video" class="caption">
         <span>{{ thing.video.title }}<span v-if="why(thing.video)" class="err">　不通过：{{ why(thing.video) }}</span></span>
-        <button @click="toggle(thing.video)">{{ why(thing.video) ? '撤回，这个视频可以' : '只是这个视频不通过' }}<kbd v-if="desk">V</kbd></button>
+        <button v-if="desk || item.live" @click="toggle(thing.video)">{{ why(thing.video) ? '撤回，这个视频可以' : '只是这个视频不通过' }}<kbd v-if="desk">V</kbd></button>
       </div>
     </section>
 

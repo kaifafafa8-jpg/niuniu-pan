@@ -232,6 +232,8 @@ window.__WORLD__ = (function () {
       }
     } else {
       Object.assign(p, { seen: p.live, live: null, reason })
+      // Nobody sees anything of the folder, whoever has saved it included, until the post passes again.
+      p.folder.videos.forEach(v => v.review === 'ok' && (v.review = 'waiting'))
       p.folder.no = { reason, at, by: by.name }
     }
     touch(p)
@@ -395,6 +397,7 @@ window.__WORLD__ = (function () {
     }
     if ((x = path.match(/^\/videos\/(\d+)\/verdict$/))) {
       const p = need(posts.find(p => p.folder.videos.some(v => v.id === x[1])))
+      if (!p.live) fail(409, 'INVALID_STATE')
       const v = p.folder.videos.find(v => v.id === x[1])
       Object.assign(v, body.reason ? { review: 'no', reason: body.reason } : { review: 'ok', reason: null })
       touch(p)
