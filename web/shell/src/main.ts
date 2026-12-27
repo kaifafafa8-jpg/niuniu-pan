@@ -39,4 +39,7 @@ const router = createRouter({
 // account. Browsers may ignore it.
 navigator.storage?.persist?.()
 
+// Keeps this page on the phone, for the day the domain is blocked. A browser without service workers does without.
+if (import.meta.env.PROD) navigator.serviceWorker?.register('/sw.js').catch(() => {})
+
 createApp(App).directive('picture', pictures('.queue, .sheet, .layer')).use(router).mount('#app')
