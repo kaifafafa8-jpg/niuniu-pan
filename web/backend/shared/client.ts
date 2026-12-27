@@ -47,8 +47,8 @@ type Page<T> = { items: T[]; next_cursor: string | null }
 const pagePath = (path: string, cursor: string | null) =>
   `${path}${path.includes('?') ? '&' : '?'}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 
-// fetchAll walks every page. Only for the folder picker of a new post and a folder's own name, which
-// need the whole folder list; lists on screen use pager.
+// fetchAll walks every page, for a picker that needs the whole list and for one thing that may be anywhere in it. Lists on
+// screen use pager.
 export async function fetchAll<T>(path: string): Promise<T[]> {
   const items: T[] = []
   let cursor: string | null = null

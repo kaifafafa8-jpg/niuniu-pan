@@ -11,6 +11,7 @@ class Api {
   puts: Put[] = []
   refuse?: string // the code of the answer to a verdict
   offline = false
+  slow = false // a verdict gets no answer yet
   out = false // the login has ended
   at: string | null = '' // what the page said last that the reviewer has in front of him
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
@@ -29,6 +30,7 @@ class Api {
       if (route.request().method() === 'PUT') {
         const { version, ...body } = route.request().postDataJSON()
         this.puts.push({ id, token: route.request().headers().authorization, body: { version, ...body } })
+        if (this.slow) return
         if (this.refuse) return answer(409, { error: { code: this.refuse, message: '' } })
         this.queue = this.queue.filter(q => q[0] !== id)
         return answer(204)
@@ -244,7 +246,7 @@ test('Rule_NextItem_别人刚拿走的_让给他_已经审完的_马上换下一
   await expect(words(page)).toHaveText('第 5 条')
 })
 
-test('Rule_HeldVerdict_留着的那个夯也算进提醒', async ({ page, api: _ }) => {
+test('Rule_HeldVerdict_留着的和路上的夯也算进提醒', async ({ page, api }) => {
   await expect(page.getByText('今天的夯 2 / 3')).toBeVisible()
   await expect(page.getByText('今天已经')).toBeHidden()
   await judge(page, '1', '1')
@@ -252,6 +254,13 @@ test('Rule_HeldVerdict_留着的那个夯也算进提醒', async ({ page, api: _
   await expect(page.getByText('今天已经 3 个')).toBeVisible()
   await page.keyboard.press('z')
   await expect(page.getByText('今天的夯 2 / 3')).toBeVisible()
+  api.slow = true
+  await judge(page, '1', '1')
+  await judge(page, '2', '1')
+  await expect.poll(() => api.puts.length).toBe(1)
+  await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
+  await page.clock.runFor(5000) // and the queue has been read again
+  await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
 })
 
 test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
@@ -259,6 +268,7 @@ test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
   await expect(words(page)).toHaveText('第 1 条')
   await page.clock.runFor(500)
   await page.getByRole('button', { name: '夯' }).dblclick()
+  await expect(page.getByRole('button', { name: '夯' })).toBeDisabled() // until there is an answer
   await page.clock.runFor(1000)
   expect(api.puts).toHaveLength(1)
 })

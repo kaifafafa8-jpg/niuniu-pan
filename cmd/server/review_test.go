@@ -889,12 +889,25 @@ func TestRule_QueueSaysWhoLooks(t *testing.T) {
 	if got, want := by(a, f[1]), "<nil> <nil> "+b.name; got != want { // no longer at the first
 		t.Fatalf("a sees %s, want %s", got, want)
 	}
-	if got, want := by(b, "x"), "<nil> "+a.name+" <nil>"; got != want {
-		t.Fatalf("b sees %s, want %s", got, want)
+	// Both have the same one on the screen: it is that of who was first, whoever asks again, and then of the other.
+	for range 2 {
+		if got, want := by(b, f[1]), "<nil> "+a.name+" <nil>"; got != want {
+			t.Fatalf("b, who came second, sees %s, want %s", got, want)
+		}
+		if got := by(a, f[1]); got != none {
+			t.Fatalf("a, who was first, sees %s", got)
+		}
 	}
-	e.now = e.now.Add(31 * time.Second)
-	if got := by(b, ""); got != none {
-		t.Fatalf("half a minute later b sees %s", got)
+	by(a, f[0])
+	by(b, f[1])
+	if got, want := by(a, f[1]), "<nil> "+b.name+" <nil>"; got != want {
+		t.Fatalf("a, who had left it, sees %s, want %s", got, want)
+	}
+	e.now = e.now.Add(20 * time.Second)
+	by(b, "") // the other tab does not make it last longer
+	e.now = e.now.Add(11 * time.Second)
+	if got := by(a, ""); got != none {
+		t.Fatalf("half a minute later a sees %s", got)
 	}
 	// It keeps nobody out.
 	by(a, f[0])

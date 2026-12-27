@@ -15,10 +15,9 @@ const failed = ref(false)
 async function load() {
   item.value = await api<Item>('GET', `/folders/${id}`)
 }
-let busy = false
+const busy = ref(false) // no second click goes through until the page shows what the first one did
 async function act(what: () => Promise<unknown>, said: string) {
-  if (busy) return // a double click
-  busy = true
+  busy.value = true
   try {
     await what()
     message.value = said
@@ -29,7 +28,7 @@ async function act(what: () => Promise<unknown>, said: string) {
     failed.value = true
   }
   await load().catch(() => {}) // what went wrong is on the screen already
-  busy = false
+  busy.value = false
 }
 onMounted(() => load().catch(e => ((message.value = errorText(e)), (failed.value = true))))
 
@@ -46,8 +45,8 @@ const again = () => act(() => api('POST', `/folders/${id}/again`, { version: ite
 </script>
 
 <template>
-  <ItemView v-if="item" :key="item.version" :item="item" @verdict="verdict" @mark="mark">
-    <template #left><button @click="$router.back()">返回</button>　<button v-if="item.again" @click="again">放回待审核</button>　<span :class="{ err: failed }">{{ message }}</span></template>
+  <ItemView v-if="item" :key="item.version" :item="item" :locked="busy" @verdict="verdict" @mark="mark">
+    <template #left><button @click="$router.back()">返回</button>　<button v-if="item.again" :disabled="busy" @click="again">放回待审核</button>　<span :class="{ err: failed }">{{ message }}</span></template>
   </ItemView>
   <p v-else-if="message" class="page"><button @click="$router.back()">返回</button>　<span class="err">{{ message }}</span></p>
 </template>

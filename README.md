@@ -35,7 +35,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 ### 数据库（AWS RDS 香港，MySQL 8.4）
 
-安全组只放行主服务器和转码机。用 RDS 的管理员账号执行：
+安全组只放行主服务器和转码机。用 RDS 的管理员账号执行。装过旧版本的测试环境，先停掉两个程序，执行 `DROP DATABASE niuniu;`，再清空视频桶和静态桶（为什么见契约“版本记录”的 v1.13）。`CREATE USER IF NOT EXISTS` 遇到已经有的账号不会改密码，要换密码用 `ALTER USER … IDENTIFIED BY '…'`。
 
 ```sql
 CREATE DATABASE niuniu CHARACTER SET utf8mb4;
@@ -45,7 +45,7 @@ CREATE USER IF NOT EXISTS backup IDENTIFIED BY '…';  -- 每日备份用
 GRANT SELECT ON niuniu.* TO backup;
 
 -- 下面的要等 API 第一次启动、把表建好之后再执行
-CREATE USER IF NOT EXISTS worker IDENTIFIED BY '…';  -- 转码机用。已经有这个账号时，密码不变
+CREATE USER IF NOT EXISTS worker IDENTIFIED BY '…';  -- 转码机用
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先收回以前给的；GRANT 只会加，不会减
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
 GRANT SELECT, UPDATE ON niuniu.posts TO worker;
@@ -294,18 +294,24 @@ EOF
 sshd -t && systemctl reload ssh
 ```
 
-SSH 只在 kol.backend 的那个 IP 上应答。不关掉别的，每个公网 IP 的 22 端口都会拿出同一把主机密钥，扫一遍就知道这些域名（包括还没启用的备用域名）是同一台机器。用防火墙挡，不用 sshd 的 `ListenAddress`：Ubuntu 24.04 由 systemd 替 sshd 监听，配置里有 `Match` 时，旧一点的 openssh 会不理它。你自己和部署程序的 SSH 也要改用这个 IP，**先用它连上一次，再执行**，否则会把自己关在外面。
+SSH 只在 kol.backend 的那个 IP 上应答。不关掉别的，每个公网 IP 的 22 端口都会拿出同一把主机密钥，扫一遍就知道这些域名（包括还没启用的备用域名）是同一台机器。用防火墙挡，不用 sshd 的 `ListenAddress`：Ubuntu 24.04 由 systemd 替 sshd 监听，配置里有 `Match` 时，旧一点的 openssh 会不理它。你自己和部署程序的 SSH 也要改用这个 IP。这个文件就是这台机器全部的防火墙规则，加载时会清掉别的，所以不要同时用 ufw；别的端口由 AWS 安全组管。
 
 ```sh
-cat >> /etc/nftables.conf <<'EOF'
+apt-get install -y nftables
+cat > /etc/nftables.conf <<'EOF'
+flush ruleset
 table inet ssh_only_here {
   chain input {
     type filter hook input priority 0;
-    tcp dport 22 ip daddr != <kol.backend 的内网 IP> drop
+    ip daddr <kol.backend 的内网 IP，ip a 里看到的那个> tcp dport 22 accept
+    tcp dport 22 drop
   }
 }
 EOF
-nft -c -f /etc/nftables.conf && systemctl enable --now nftables && systemctl reload nftables
+# 先定好两分钟后自动撤掉，再加载：IP 写错了会把自己关在外面
+nft -c -f /etc/nftables.conf && systemd-run --unit=ssh-undo --on-active=2min /usr/sbin/nft flush ruleset && nft -f /etc/nftables.conf
+# 两分钟内另开一个窗口，用 kol.backend 的公网 IP 登录，在那里执行下面这条，规则才留下来。登不上就等它撤掉，改好重来
+systemctl stop ssh-undo.timer && systemctl enable --now nftables
 # 在自己的电脑上执行：每一个都必须连不上
 for ip in <主服务器别的每一个公网 IP>; do nc -vz -w 5 $ip 22; done
 ```
@@ -460,7 +466,7 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 三个入口各自部署在 `https://kol.backend/`、`https://review.backend/`、`https://admin.backend/`，每个后台的接口只在自己的域名上，只接受自己这个来源：浏览器本地存储互相隔离，一个后台的凭证另一个读不到。
 
-端到端测试只有一个文件，测审核结论先留在页面里 10 秒的规则（`Rule_HeldVerdict`）：这期间它只存在于页面里，后端测不到。后台的其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
+端到端测试只有一个文件，测只存在于审核后台页面里、后端测不到的规则：结论先留在页面里 10 秒、换下一条的时机、双击只算一次。后台的其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
 
 ```sh
 npx playwright install --with-deps chromium

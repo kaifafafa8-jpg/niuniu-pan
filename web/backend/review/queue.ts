@@ -23,7 +23,7 @@ async function read(n: number) {
   if (n !== seq) return latest // overtaken: who waits for this one gets the answer that counts
   if (!answer || getToken() !== token) return // logged out meanwhile
   queue.value = answer
-  away.value = away.value.filter(id => onWay.has(id))
+  away.value = away.value.filter(g => onWay.has(g))
 }
 export const refresh = () => (latest = read(++seq))
 
@@ -45,31 +45,29 @@ export function takeBack() {
   return given
 }
 export let sent: Promise<void> = Promise.resolve() // when the last one has been answered
-const onWay = new Set<string>() // folders whose verdict the server has not answered yet
-const away = ref<string[]>([]) // those, and the ones it answered since the queue was read: still in there
+const onWay = new Set<Given>() // the server has not answered yet
+const away = shallowRef<Given[]>([]) // those, and the ones it answered since the queue was read: still in there
 export function send() {
   const given = takeBack()
   const token = getToken()
   if (!given || !token) return // logged out by the server: the folder still waits, for whoever is next
   const { id, version } = given.item
-  onWay.add(id)
-  away.value = [...away.value, id]
+  onWay.add(given)
+  away.value = [...away.value, given]
   const answered = async (error?: unknown) => {
-    onWay.delete(id)
+    onWay.delete(given)
     if (getToken() === token) await refresh()
     if (!error || getToken() !== token) return // the second: logged out
-    away.value = away.value.filter(a => a !== id) // still to be judged, also when the queue could not be read
+    away.value = away.value.filter(g => g !== given) // still to be judged, also when the queue could not be read
     refused.value = { ...given, error }
   }
   sent = api('PUT', `/queue/${id}`, { version, ...given.verdict }, true).then(() => answered(), answered)
 }
 document.addEventListener('visibilitychange', () => document.hidden && send())
 
-// 夯 of today with the one that is still held. An edit or new videos do not count again.
-export const top = computed(() => {
-  const { item, verdict } = held.value ?? {}
-  return (queue.value?.top ?? 0) + Number(verdict?.grade === 1 && item!.kind !== 'edit' && item!.kind !== 'videos')
-})
-
+// Judged on this page, which the queue as it was read last does not know.
+const given = computed(() => (held.value ? [...away.value, held.value] : away.value))
+// 夯 of today with those. An edit or new videos do not count again.
+export const top = computed(() => (queue.value?.top ?? 0) + given.value.filter(({ item, verdict }) => verdict.grade === 1 && item.kind !== 'edit' && item.kind !== 'videos').length)
 // What is left to judge.
-export const waiting = computed(() => (queue.value?.items ?? []).filter(q => q.id !== held.value?.item.id && !away.value.includes(q.id)))
+export const waiting = computed(() => (queue.value?.items ?? []).filter(q => !given.value.some(g => g.item.id === q.id)))

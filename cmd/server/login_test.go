@@ -209,7 +209,7 @@ func TestAC83_CodesOfThePhone(t *testing.T) {
 	e := newEnv(t)
 	m := e.newMember("review")
 	m.begin()
-	e.now = e.now.Add(10 * time.Minute)
+	e.now = e.now.Truncate(10 * time.Minute).Add(13 * time.Minute)
 	try := func(off int64) (int, map[string]any) {
 		t.Helper()
 		return m.step("/code", map[string]string{"ticket": m.enter("code"), "code": m.code(off)})
@@ -240,7 +240,7 @@ func TestAC83_CodesOfThePhone(t *testing.T) {
 	e.now = e.now.Add(119 * time.Second)
 	st, out = try(0)
 	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-	// The ten minutes are those of the clock, not from the fifth on.
+	// The ten minutes are those of the clock, not from the first or the fifth on.
 	e.now = e.now.Add(time.Second)
 	if st, out := try(0); st != http.StatusOK || alerts() != 1 {
 		t.Fatalf("in the next ten minutes = %d %v, log %s", st, out, logs)
