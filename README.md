@@ -294,11 +294,11 @@ EOF
 sshd -t && systemctl reload ssh
 ```
 
-SSH 只在 kol.backend 的那个 IP 上应答。不关掉别的，每个公网 IP 的 22 端口都会拿出同一把主机密钥，扫一遍就知道这些域名（包括还没启用的备用域名）是同一台机器。用防火墙挡，不用 sshd 的 `ListenAddress`：Ubuntu 24.04 由 systemd 替 sshd 监听，配置里有 `Match` 时，旧一点的 openssh 会不理它。你自己和部署程序的 SSH 也要改用这个 IP。这个文件就是这台机器全部的防火墙规则，加载时会清掉别的，所以不要同时用 ufw；别的端口由 AWS 安全组管。
+SSH 只在 kol.backend 的那个 IP 上应答。不关掉别的，每个公网 IP 的 22 端口都会拿出同一把主机密钥，扫一遍就知道这些域名（包括还没启用的备用域名）是同一台机器。用防火墙挡，不用 sshd 的 `ListenAddress`：Ubuntu 24.04 由 systemd 替 sshd 监听，配置里有 `Match` 时，旧一点的 openssh 会不理它。你自己和部署程序的 SSH 也要改用这个 IP。`/etc/nftables.conf` 就是这台机器全部的防火墙规则，加载时会清掉别的，所以不要同时用 ufw；别的端口由 AWS 安全组管。
 
 ```sh
 apt-get install -y nftables
-cat > /etc/nftables.conf <<'EOF'
+cat > /etc/nftables.conf.new <<'EOF'
 flush ruleset
 table inet ssh_only_here {
   chain input {
@@ -308,10 +308,10 @@ table inet ssh_only_here {
   }
 }
 EOF
-# 先定好两分钟后自动撤掉，再加载：IP 写错了会把自己关在外面
-nft -c -f /etc/nftables.conf && systemd-run --unit=ssh-undo --on-active=2min /usr/sbin/nft flush ruleset && nft -f /etc/nftables.conf
-# 两分钟内另开一个窗口，用 kol.backend 的公网 IP 登录，在那里执行下面这条，规则才留下来。登不上就等它撤掉，改好重来
-systemctl stop ssh-undo.timer && systemctl enable --now nftables
+# 先定好两分钟后自动换回原来的规则，再加载新的：IP 写错了会把自己关在外面
+nft -c -f /etc/nftables.conf.new && systemd-run --unit=ssh-undo --on-active=2min /usr/sbin/nft -f /etc/nftables.conf && nft -f /etc/nftables.conf.new
+# 两分钟内另开一个窗口，用 kol.backend 的公网 IP 登录，在那里执行下面这条，新规则才留下来。登不上就等它换回去，改好重来
+systemctl stop ssh-undo.timer && mv /etc/nftables.conf.new /etc/nftables.conf && systemctl enable --now nftables
 # 在自己的电脑上执行：每一个都必须连不上
 for ip in <主服务器别的每一个公网 IP>; do nc -vz -w 5 $ip 22; done
 ```

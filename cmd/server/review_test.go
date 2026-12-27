@@ -894,9 +894,9 @@ func TestRule_QueueSaysWhoLooks(t *testing.T) {
 		if got, want := by(b, f[1]), "<nil> "+a.name+" <nil>"; got != want {
 			t.Fatalf("b, who came second, sees %s, want %s", got, want)
 		}
-		if got := by(a, f[1]); got != none {
-			t.Fatalf("a, who was first, sees %s", got)
-		}
+	}
+	if got := by(a, f[1]); got != none {
+		t.Fatalf("a, who was first, sees %s", got)
 	}
 	by(a, f[0])
 	by(b, f[1])
@@ -904,6 +904,11 @@ func TestRule_QueueSaysWhoLooks(t *testing.T) {
 		t.Fatalf("a, who had left it, sees %s, want %s", got, want)
 	}
 	e.now = e.now.Add(20 * time.Second)
+	by(b, f[1])
+	e.now = e.now.Add(20 * time.Second)
+	if got, want := by(a, ""), "<nil> "+b.name+" <nil>"; got != want {
+		t.Fatalf("b says again that it is his, a sees %s, want %s", got, want)
+	}
 	by(b, "") // the other tab does not make it last longer
 	e.now = e.now.Add(11 * time.Second)
 	if got := by(a, ""); got != none {

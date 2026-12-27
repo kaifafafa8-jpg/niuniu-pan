@@ -11,7 +11,8 @@ class Api {
   puts: Put[] = []
   refuse?: string // the code of the answer to a verdict
   offline = false
-  slow = false // a verdict gets no answer yet
+  slow?: (() => void)[] // verdicts that get no answer until these are called
+  top = 2
   out = false // the login has ended
   at: string | null = '' // what the page said last that the reviewer has in front of him
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
@@ -21,24 +22,25 @@ class Api {
   asked = 0
 
   async start(page: Page) {
-    await page.route('**/api/v1/review/**', route => {
+    await page.route('**/api/v1/review/**', async route => {
       if (this.offline) return route.abort('internetdisconnected')
       const url = new URL(route.request().url()), id = url.pathname.split('/')[5]
       const answer = (status: number, json?: object) => route.fulfill({ status, json })
       if (this.out) return answer(401, { error: { code: 'UNAUTHENTICATED', message: '' } })
-      if (url.pathname.endsWith('/folders/1/verdict')) return void this.puts.push({ id, token: '', body: route.request().postDataJSON() }) // no answer yet
       if (route.request().method() === 'PUT') {
         const { version, ...body } = route.request().postDataJSON()
         this.puts.push({ id, token: route.request().headers().authorization, body: { version, ...body } })
-        if (this.slow) return
+        await new Promise<void>(go => this.slow?.push(go) ?? go())
         if (this.refuse) return answer(409, { error: { code: this.refuse, message: '' } })
+        if (url.pathname.includes('/folders/')) return answer(204)
         this.queue = this.queue.filter(q => q[0] !== id)
+        this.top += Number(body.grade === 1)
         return answer(204)
       }
       if (!id && url.pathname.endsWith('/queue')) {
         this.at = url.searchParams.get('at')
         this.told ||= !!this.at?.split(',').includes(this.taken)
-        return answer(200, { name: '小红', top: 2, find: 'https://find.test', items: this.queue.map(([id, version]) => ({ id, version, by: this.told && id === this.taken ? '小李' : null })) })
+        return answer(200, { name: '小红', top: this.top, find: 'https://find.test', items: this.queue.map(([id, version]) => ({ id, version, by: this.told && id === this.taken ? '小李' : null })) })
       }
       if (id && id === this.gone && ++this.asked === 2) this.queue = this.queue.filter(q => q[0] !== id)
       const waiting = id !== this.gone && this.queue.find(q => q[0] === id)
@@ -254,16 +256,27 @@ test('Rule_HeldVerdict_留着的和路上的夯也算进提醒', async ({ page, 
   await expect(page.getByText('今天已经 3 个')).toBeVisible()
   await page.keyboard.press('z')
   await expect(page.getByText('今天的夯 2 / 3')).toBeVisible()
-  api.slow = true
+  api.slow = []
   await judge(page, '1', '1')
   await judge(page, '2', '1')
   await expect.poll(() => api.puts.length).toBe(1)
   await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
   await page.clock.runFor(5000) // and the queue has been read again
   await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
+  api.slow[0]() // the server counts it now, and the page no longer
+  await expect.poll(() => api.queue.length).toBe(3)
+  await page.clock.runFor(1000)
+  await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
+  api.refuse = 'INVALID_STATE'
+  await page.clock.runFor(10000)
+  await expect.poll(() => api.slow!.length).toBe(2)
+  api.slow[1]()
+  await expect(page.getByRole('status')).toContainText('没有生效')
+  await expect(page.getByText('今天的夯 3 / 3')).toBeVisible()
 })
 
 test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
+  api.slow = []
   await page.goto('/#/folders/1')
   await expect(words(page)).toHaveText('第 1 条')
   await page.clock.runFor(500)
@@ -271,4 +284,7 @@ test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
   await expect(page.getByRole('button', { name: '夯' })).toBeDisabled() // until there is an answer
   await page.clock.runFor(1000)
   expect(api.puts).toHaveLength(1)
+  api.slow[0]()
+  await expect(page.getByText('已改为 夯')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'NPC' })).toBeEnabled()
 })
