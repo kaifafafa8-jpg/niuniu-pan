@@ -20,16 +20,25 @@ test('AC2_重启后仍是同一个用户', async ({ page, context, api }) => {
 test('Rule_首次打开失败可以重试', async ({ page, api }) => {
   api.fail = () => 'offline'
   await page.goto('/')
-  await expect(page.getByText('网络异常')).toBeVisible()
+  await expect(page.getByText('连接失败')).toBeVisible()
   api.fail = () => undefined
   await page.getByRole('button', { name: '重试' }).click()
   await expect(page.locator('.tabbar')).toBeVisible()
   expect(api.usersCreated).toBe(1)
 })
 
+test('Rule_启动请求的应答断在半路_算没有应答', async ({ page, api }) => {
+  await page.goto('/')
+  await expect(page.locator('.tabbar')).toBeVisible()
+  await page.route('**/api/v1/me', r => r.fulfill({ contentType: 'application/json', body: '{"id": "1", "is_mem' }))
+  await page.reload()
+  await expect(page.getByText('网络异常')).toBeVisible()
+  expect(api.usersCreated).toBe(1)
+})
+
 // With credentials on the device nothing may create a new user: it would silently drop the membership.
 const refusals: [string, ReturnType<Api['fail']>, string, string][] = [
-  ['断网', 'offline', '网络异常', '重试'],
+  ['请求没到', 'offline', '网络异常', '重试'],
   ['服务器出错', [500, 'INTERNAL'], '网络异常', '重试'],
   ['限流', [429, 'RATE_LIMITED'], '操作太频繁，请稍后再试', '重试'],
   ['在其他设备登录', [401, 'UNAUTHENTICATED'], '账号已在其他设备登录', '重新登录'],
@@ -67,7 +76,6 @@ test('Rule_有恢复码时绝不新建用户_即使登录凭证没了', async ({
   await expect(page.locator('.tabbar')).toBeVisible()
   await page.evaluate(() => localStorage.removeItem('session_token'))
   await page.reload()
-  await page.getByRole('button', { name: '重新登录' }).click()
   await expect(page.locator('.tabbar')).toBeVisible()
   expect(await page.evaluate(stored, 'recovery_code')).toBe(api.recovery)
   expect(api.usersCreated).toBe(1)

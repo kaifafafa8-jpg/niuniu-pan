@@ -6,6 +6,9 @@ import Folder from './views/Folder.vue'
 import Player from './views/Player.vue'
 import Save from './views/Save.vue'
 import { pictures } from '../../picture'
+import { arrive } from './connect'
+
+arrive()
 
 // Hash history: Nginx serves the built files as they are, with no fallback rule to keep in sync.
 // Sub-pages are nested so the pages under them stay mounted: going back keeps the scroll position.

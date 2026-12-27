@@ -51,8 +51,8 @@ test('AC36_播放出错可以重试_从出错的位置继续', async ({ page, ap
   await jump(page, '前进 10m').click()
   await expect(page.getByText('播放失败')).toBeVisible({ timeout: 60_000 })
 
-  // Still no network: 重试 says so and stays.
-  api.fail = () => 'offline'
+  // The drive is there but this request fails: 重试 says so and stays.
+  api.fail = call => (call.endsWith('/play') ? 'offline' : undefined)
   await page.getByRole('button', { name: '重试' }).click()
   await expect(page.getByRole('status')).toHaveText('播放失败，请重试')
 

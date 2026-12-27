@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, call, errorText, type Video } from '../api'
+import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import Sheet from '../Sheet.vue'
 import { back, justSaved, tab } from '../ui'
@@ -67,7 +68,7 @@ const tap = () => (step.value === 'idle' ? save() : view())
     </template>
     <div v-else class="hollow">
       <p v-if="!error" class="loading">加载中…</p>
-      <p v-else class="err">{{ error }}<button v-if="!gone" class="plain" @click="load">重试</button></p>
+      <p v-else class="err">{{ error }}<button v-if="!gone" class="plain" @click="retry(load)">重试</button></p>
     </div>
     <p v-if="folder && error" class="err">{{ error }}</p>
     <button class="primary go" :disabled="!folder || gone" @click="step !== 'saving' && tap()">
