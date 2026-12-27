@@ -44,7 +44,10 @@ async function submit() {
   } catch (e) {
     error.value = errorText(e)
     code.value = ''
-    if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') step.value = 'login' // too slow, or reset or stopped meanwhile
+    if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') {
+      step.value = 'login' // too slow, or reset or stopped meanwhile
+      password.value = again.value = ''
+    }
   } finally {
     busy.value = false
   }

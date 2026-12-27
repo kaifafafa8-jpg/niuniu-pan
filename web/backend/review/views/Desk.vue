@@ -1,5 +1,23 @@
+<script lang="ts">
+// Outlives a look at the other pages: what is still on its way to the server, what Z takes back, what was skipped.
+
+// The verdicts, the last one at the end: to take back, and to leave out of the queue until the server does.
+// id: the server has it. left: and the queue was read since; what is in there again after that was put back by somebody.
+type Done = { item: Item; verdict: Verdict; id?: string; left?: boolean }
+const done = ref<Done[]>([])
+// Skipped ones go to the end, for this reviewer until the page is closed: one hard case must not hold up the rest.
+const skipped = ref<string[]>([])
+const notice = ref('')
+const sending = ref(0)
+let line = Promise.resolve()
+watch(queue, q => {
+  if (!q) done.value = skipped.value = [] // logged out
+  done.value.forEach(d => (d.left = !!d.id))
+})
+</script>
+
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ApiError, api, errorText } from '../../shared/client'
 import { gradeName } from '../../shared/grades'
 import { keys } from '../../shared/keys'
@@ -14,16 +32,8 @@ const name = (i: Item) => `${i.kol.name}：${i.text.trim().slice(0, 14) || i.fol
 
 const item = ref<Item>()
 const marks = ref<Verdict['videos']>({}) // what this reviewer had said about its videos, after an undo
-const notice = ref('')
 
-// The verdicts of this visit, the last one at the end: to take back, and to leave out of the queue until the server does.
-// id: the server has it. left: and the queue is without it; what is in there again after that was put back by somebody.
-type Done = { item: Item; verdict: Verdict; id?: string; left?: boolean }
-const done = ref<Done[]>([])
-watch(queue, q => done.value.forEach(d => (d.left ||= !!d.id && !q?.items.some(i => key(i) === key(d.item)))))
 const last = computed(() => done.value.at(-1))
-// Skipped ones go to the end, for this reviewer until the page is closed: one hard case must not hold up the rest.
-const skipped = ref<string[]>([])
 const waiting = computed(() => {
   const judged = new Set(done.value.filter(d => !d.left).map(d => key(d.item)))
   const all = (queue.value?.items ?? []).filter(q => !judged.has(key(q)))
@@ -58,36 +68,32 @@ async function open(q: Waiting | undefined = waiting.value[0]) {
 
 // The KOL and the other reviewers go on while an item is on the screen.
 function check() {
-  if (sending) return
   if (!item.value) return void open()
+  if (sending.value) return
   const now = waiting.value.find(q => q.id === item.value!.id)
   if (!now) notice.value = `「${name(item.value)}」刚被别人审完，或者被 KOL 删掉了，已换下一条。`
   else if (now.version !== item.value.version) notice.value = '这条刚有变化，已换成最新的，请重新看。'
   else return
   open(now)
 }
-watch(waiting, check)
+watch([waiting, sending], check)
 onMounted(check)
+onBeforeUnmount(() => (notice.value = ''))
 
 // Verdicts are sent one after the other, and the screen does not wait for them: the next item is there with the key.
-let sending = 0
-let line = Promise.resolve()
 function send(what: () => Promise<unknown>, refused: (e: unknown) => void) {
-  sending++
-  line = line.then(what).catch(refused).then(refresh).then(() => {
-    sending--
-    check()
-  })
+  sending.value++
+  line = line.then(what).catch(refused).then(refresh).then(() => void sending.value--)
 }
 
 function judge(verdict: Verdict) {
-  const mine: Done = { item: item.value!, verdict }
+  const mine: Done = reactive({ item: item.value!, verdict })
   const { id, version } = mine.item
   done.value.push(mine)
   notice.value = ''
   open()
   send(async () => (mine.id = (await api<{ id: string }>('PUT', `/queue/${id}`, { version, ...verdict })).id), e => {
-    done.value = done.value.filter(d => d.item !== mine.item)
+    done.value = done.value.filter(d => d !== mine)
     const why = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(e)
     notice.value = `「${name(mine.item)}」的结果没有生效：${why}。还要审的话，它会再出现在这里。`
   })
@@ -102,7 +108,9 @@ function undo() {
   marks.value = mine.verdict.videos
   // Without an id it was refused: what stands now is the verdict of somebody else.
   send(async () => mine.id && api('DELETE', `/verdicts/${mine.id}`), e => {
-    notice.value = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '这条后来又有变化，撤销不了。请到【已审记录】里改。' : errorText(e)
+    const late = same(e, 'INVALID_STATE', 'NOT_FOUND')
+    if (!late) done.value.push(mine)
+    notice.value = late ? '这条后来又有变化，撤销不了。请到【已审记录】里改。' : errorText(e)
     open()
   })
 }

@@ -46,7 +46,7 @@ watch([q, grade], () => {
         <td class="name">{{ r.kol }}</td>
         <td>{{ r.kind === 'change' ? '事后修改' : kinds[r.kind] }}</td>
         <td :class="{ err: !r.grade && !r.undone }">
-          <component :is="r.undone ? 's' : 'span'" class="result" :title="r.reason">{{ r.grade ? gradeName(r.grade) : `不通过：${r.reason}` }}</component><span v-if="r.undone" class="muted">　已撤销</span>
+          <component :is="r.undone ? 's' : 'span'" class="result">{{ r.grade ? gradeName(r.grade) : `不通过：${r.reason}` }}</component><span v-if="r.undone" class="muted">　已撤销</span>
         </td>
         <td>{{ r.by }}</td>
       </tr>
@@ -57,5 +57,5 @@ watch([q, grade], () => {
 </template>
 
 <style>
-.result { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.result { display: inline-block; max-width: 240px; white-space: normal; overflow-wrap: anywhere; }
 </style>
