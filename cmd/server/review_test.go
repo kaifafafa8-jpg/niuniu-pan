@@ -219,7 +219,8 @@ func TestAC91_RejectedEditKeepsOld(t *testing.T) {
 		t.Fatalf("passed: %v, video %s", p, we.videoRow(v))
 	}
 
-	// A post that was taken down cannot be put back once its KOL has begun a newer version, whatever becomes of that.
+	// A post that was taken down cannot wait for the desk once its KOL has begun a newer version, whatever becomes of that.
+	// It can be put online: a takedown by mistake must not last until the KOL is done.
 	id = we.postOf(f)
 	_, tokens = we.edit(k, id, "next", 1, 2, 0)
 	we.change(f, 0)
@@ -229,11 +230,16 @@ func TestAC91_RejectedEditKeepsOld(t *testing.T) {
 			t.Fatalf("with an edit in status %d: %v", status, it)
 		}
 		again(http.StatusConflict)
+		we.change(f, 4)
+		if p := we.kolPostByFolder(k, f); p["id"] != id || p["text"] != "better" || p["status"] != 5.0 || p["edit_status"] != float64(status) {
+			t.Fatalf("online again: the KOL sees %v", p)
+		}
+		we.change(f, 0)
 	}
 	we.uploadAll(tokens, png, "")
 	again(http.StatusConflict)
 
-	// Nor online: what the reviewer is shown is the new version. That one takes its place with the verdict.
+	// Once the new version waits it is what the reviewer is shown, so nothing here puts the old one online.
 	we.desk("PUT", "/folders/"+f+"/verdict", we.verdict(f, 4, nil), http.StatusConflict)
 	we.judge(f, 0)
 	if p := we.kolPostByFolder(k, f); p["id"] == id || p["text"] != "next" || p["status"] != 7.0 || p["edit_status"] != nil || we.rows(`kol_id = ?`, k.id) != 1 {
@@ -562,9 +568,9 @@ func TestAC95_RestoreOnlySeenVideos(t *testing.T) {
 	}
 }
 
-// While a post is not online there are no readers to keep the old version for: it goes as soon as all of the new one is
-// there, and only that one is judged.
-func TestRule_EditOfflineReplacesWhenComplete(t *testing.T) {
+// Only the newest version of a post that is not online is judged. The one before has no readers: it goes with the edit when
+// that has nothing to upload, else with the verdict, because until then the files may fail to come.
+func TestRule_EditOfflineJudgesNewest(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()

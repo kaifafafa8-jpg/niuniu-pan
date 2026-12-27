@@ -139,8 +139,9 @@ const note = computed(() => {
   if (desk) return item.rejected && `上次不通过：${blame.value}`
   if (item.kind === 'edit') return '下面是等审核的新版，要到【待审核】里审。这里改的是线上的那版'
   if (item.kind) return item.live ? '有新视频等审核，要到【待审核】里审' : '正在等审核，要到【待审核】里审'
-  if (item.rejected) return item.live ? `后来送审的没通过：${blame.value}。下面是线上的那版` : `不通过：${blame.value}`
-  return item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
+  if (item.live) return item.rejected ? `后来送审的没通过：${blame.value}。下面是线上的那版` : item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
+  const newer = item.status === 4 || (refused.value && !item.again)
+  return [item.rejected && `不通过：${blame.value}`, newer && 'KOL 在改新的一版，传好之前不审'].filter(Boolean).join('。')
 })
 const blame = computed(() => item.rejected && `${item.rejected.reason}（${when(item.rejected.at)} ${item.rejected.by}）`)
 // One that is new since the last verdict waits for the desk.
