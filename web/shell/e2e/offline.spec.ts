@@ -14,14 +14,18 @@ const types: Record<string, string> = { html: 'text/html', js: 'text/javascript'
 class Site {
   files: Record<string, string> = {}
   blocked = false // as most often: no answer, and no error either
+  status: Record<string, number> = {}
+  slow: Record<string, Promise<void>> = {}
   policy = ''
   asked: string[] = []
-  server: Server = createServer((req, res) => {
-    this.asked.push(req.url!)
+  server: Server = createServer(async (req, res) => {
+    const path = req.url!
+    this.asked.push(path)
     if (this.blocked) return
-    const body = this.files[req.url!]
+    const body = this.files[path]
+    await this.slow[path]
     if (body === undefined) return void res.writeHead(404).end()
-    res.writeHead(200, { 'Content-Type': types[req.url!.split('.').at(-1)!] ?? 'text/html', 'Content-Security-Policy': this.policy }).end(body)
+    res.writeHead(this.status[path] ?? 200, { 'Content-Type': types[path.split('.').at(-1)!] ?? 'text/html', 'Content-Security-Policy': this.policy, Location: '/moved' }).end(body)
   })
   get origin() {
     return `http://localhost:${(this.server.address() as AddressInfo).port}`
@@ -34,7 +38,7 @@ class Site {
   }
   // Every version has its name in the title and other names for its files, as the hashes give them.
   deploy(version: string, without?: string) {
-    const name = (file: string) => file.replace('index-', `index-${{ 一: 'a', 二: 'b' }[version]}`)
+    const name = (file: string) => file.replace('index-', `index-${{ 一: 'a', 二: 'b', 三: 'c' }[version]}`)
     this.files = {
       '/': readFileSync(new URL('index.html', dist), 'utf8').replace('牛牛网盘', version).replaceAll('/index-', name('/index-')),
       '/sw.js': readFileSync(new URL('sw.js', dist), 'utf8'),
@@ -94,7 +98,8 @@ test('AC76_发了新版_第二次打开用上新版', async ({ page, site }) => 
 for (const [name, spoil] of [
   ['少一个文件', (s: Site) => s.deploy('二', '.css')],
   ['不是外壳的网页', (s: Site) => (s.files = { ...s.files, '/': '<h1>维护中</h1>' })],
-  ['报错', (s: Site) => { delete s.files['/'] }],
+  ['报错', (s: Site) => { s.deploy('二'); s.status['/'] = 503 }],
+  ['转到别的地址', (s: Site) => { s.deploy('二'); s.files['/moved'] = s.files['/']; s.status['/'] = 302 }],
 ] as const) {
   test(`AC76_新版没有存齐_仍然用旧的_${name}`, async ({ page, site }) => {
     await opened(page, site)
@@ -112,6 +117,45 @@ for (const [name, spoil] of [
     expect(await kept(page)).toEqual(expect.arrayContaining(['/', ...old]))
   })
 }
+
+test('AC76_一次没取到_不影响以后取新的', async ({ page, site }) => {
+  await opened(page, site)
+  site.status['/'] = 503
+  site.asked = []
+  await page.reload()
+  await running(page)
+  await expect.poll(() => site.asked).toContain('/')
+  site.status = {}
+  site.deploy('二')
+  await page.reload()
+  await running(page)
+  await expect.poll(() => kept(page)).toEqual(['/', ...assets(site)].sort())
+})
+
+test('AC76_两次更新赶在一起_网页和它的文件仍然配套', async ({ page, site }) => {
+  await opened(page, site)
+  let go = () => {}
+  const wait = () => new Promise<void>(done => (go = done))
+  // The first is on its way with the second version when the third one comes out, and a second page asks for that.
+  site.deploy('二')
+  const css = assets(site).find(f => f.endsWith('.css'))!
+  site.slow[css] = wait()
+  await page.reload()
+  await running(page)
+  await expect.poll(() => site.asked).toContain(css)
+  const first = go
+  site.deploy('三')
+  const later = assets(site).find(f => f.endsWith('.css'))!
+  site.slow[later] = wait()
+  const other = await page.context().newPage()
+  await other.goto(site.origin)
+  await other.waitForTimeout(500)
+  first()
+  await expect.poll(() => kept(page)).toContain(css)
+  await page.waitForTimeout(500)
+  go()
+  await expect.poll(() => kept(page)).toEqual(['/', ...assets(site)].sort())
+})
 
 test('Rule_OfflinePageStoresNoApi_接口的应答不经过它_也不存下来', async ({ page, api, site }) => {
   const f = folder('家常菜合集', video('红烧肉.mp4'))

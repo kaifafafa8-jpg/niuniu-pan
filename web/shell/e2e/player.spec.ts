@@ -85,6 +85,22 @@ test('AC36_重试过之后又回到开头_再出错从开头继续', async ({ pa
   await at(page, 0)
 })
 
+test('AC36_点了重试_等的时候换了别的视频_不打断它', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  await page.locator('video').dispatchEvent('error')
+  const [late, answer] = gate()
+  api.hold = call => (call === 'GET /domains' ? late : undefined)
+  await page.getByRole('button', { name: '重试' }).click()
+  await page.locator('.queue').getByText('第2集.mp4').click()
+  await playing(page)
+  api.calls = []
+  answer()
+  await page.waitForTimeout(300)
+  await expect(page.locator('.player-title')).toHaveText('第2集.mp4')
+  expect(api.calls.filter(c => c.endsWith('/play'))).toEqual([])
+})
+
 test('AC34_看到一半会员到期_重试时弹窗并退回列表', async ({ page, api }) => {
   api.folders = [series()]
   await openPlayer(page, api.folders[0])

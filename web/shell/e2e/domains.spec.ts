@@ -464,6 +464,21 @@ test('AC73_启动请求先有应答_domains随后失败_不显示连接失败页
   await expect(lost(page)).toHaveCount(0)
 })
 
+test('AC73_domains先失败_启动请求再有应答_backup都有了结果也不显示连接失败页', async ({ page, api }) => {
+  await opened(page)
+  const [me, answerMe] = gate(), [backup, answerBackup] = gate()
+  api.fail = call => (call === 'GET /domains' ? 'offline' : undefined)
+  api.hold = (call, origin) => (call === 'GET /me' ? me : origin !== OLD ? backup : undefined)
+  await page.reload()
+  await expect(connecting(page)).toBeVisible()
+  answerMe()
+  await expect(connecting(page)).toHaveCount(0)
+  answerBackup()
+  await page.waitForTimeout(300)
+  await expect(page.locator('.tabbar')).toBeVisible()
+  await expect(lost(page)).toHaveCount(0)
+})
+
 // 到达.
 test('AC74_带着恢复码到达_登录原来的账号_不新建用户', async ({ page, api }) => {
   api.move(NEW)
