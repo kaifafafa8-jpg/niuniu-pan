@@ -219,46 +219,41 @@ func TestAC91_RejectedEditKeepsOld(t *testing.T) {
 		t.Fatalf("passed: %v, video %s", p, we.videoRow(v))
 	}
 
-	// A post that was taken down cannot be put back while a new version is on its way or waits already.
+	// A post that was taken down cannot be put back once its KOL has begun a newer version, whatever becomes of that.
 	id = we.postOf(f)
 	_, tokens = we.edit(k, id, "next", 1, 2, 0)
 	we.change(f, 0)
-	again(http.StatusConflict)
-	we.exec(`UPDATE posts SET status = 2 WHERE edit_of = ?`, id)
-	again(http.StatusConflict)
-	we.exec(`UPDATE posts SET status = 1 WHERE edit_of = ?`, id)
+	for _, status := range []int{2, 3, 1} {
+		we.exec(`UPDATE posts SET status = ? WHERE edit_of = ?`, status, id)
+		if it := we.item(f); it["again"] != false || it["kind"] != nil {
+			t.Fatalf("with an edit in status %d: %v", status, it)
+		}
+		again(http.StatusConflict)
+	}
 	we.uploadAll(tokens, png, "")
 	again(http.StatusConflict)
-	we.exec(`UPDATE posts SET status = 3 WHERE edit_of = ?`, id)
+
+	// Nor online: what the reviewer is shown is the new version. That one takes its place with the verdict.
+	we.desk("PUT", "/folders/"+f+"/verdict", we.verdict(f, 4, nil), http.StatusConflict)
+	we.judge(f, 0)
+	if p := we.kolPostByFolder(k, f); p["id"] == id || p["text"] != "next" || p["status"] != 7.0 || p["edit_status"] != nil || we.rows(`kol_id = ?`, k.id) != 1 {
+		t.Fatalf("the KOL sees %v, %d rows", p, we.rows(`kol_id = ?`, k.id))
+	}
 	again(http.StatusNoContent)
 	if p := we.kolPostByFolder(k, f); we.queue(k) != f+":again" || p["reason"] != nil {
 		t.Fatalf("queue %q, the KOL sees %v", we.queue(k), p)
 	}
 
-	// With both of them turned down it is the one that was last.
-	row := func(of string) string {
-		t.Helper()
-		return we.text(`SELECT GROUP_CONCAT(status ORDER BY edit_of IS NOT NULL) FROM posts WHERE `+of, id)
-	}
-	both := func() string { t.Helper(); return row(`? IN (id, edit_of)`) }
-	we.now = we.now.Add(time.Minute)
-	we.exec(`UPDATE posts SET status = 4, created_at = ? WHERE edit_of = ?`, we.now, id)
-	we.exec(`UPDATE posts SET status = 7 WHERE id = ?`, id)
-	we.judge(f, 0)
-	again(http.StatusNoContent)
-	if got := both(); got != "7,4" {
-		t.Fatalf("the edit was last: %s", got)
-	}
+	// A post taken down after its edit was turned down: the takedown was last. The edit cannot join it in the queue.
 	we.judge(f, 4)
 	id = we.postOf(f)
 	we.edit(k, id, "last", 0, 0)
 	we.judge(f, 0)
 	we.change(f, 0)
 	again(http.StatusNoContent)
-	if got := both(); got != "4,7" {
-		t.Fatalf("the takedown was last: %s", got)
+	if got := we.text(`SELECT GROUP_CONCAT(status ORDER BY edit_of IS NOT NULL) FROM posts WHERE ? IN (id, edit_of)`, id); got != "4,7" || we.queue(k) != f+":again" {
+		t.Fatalf("statuses %s, queue %q", got, we.queue(k))
 	}
-	// Now the post waits, and the edit cannot join it: the folder would have two versions to judge.
 	if we.item(f)["again"] != false {
 		t.Fatal("the edit is still offered")
 	}
@@ -567,35 +562,76 @@ func TestAC95_RestoreOnlySeenVideos(t *testing.T) {
 	}
 }
 
-// While a post is not online there are no readers to keep the old version for.
-func TestRule_EditOfflineReplacesAtOnce(t *testing.T) {
-	e := newEnv(t)
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	id := e.livePost(k, f, 1, 3)
-	e.change(f, 0)
+// While a post is not online there are no readers to keep the old version for: it goes as soon as all of the new one is
+// there, and only that one is judged.
+func TestRule_EditOfflineReplacesWhenComplete(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	k := we.newKol()
+	f := we.kolFolder(k, "f")
+	id := we.livePost(k, f, 1, 3)
+	we.change(f, 0)
 	for _, from := range []float64{7, 4} {
-		if p := e.kolPostByFolder(k, f); p["status"] != from {
+		if p := we.kolPostByFolder(k, f); p["status"] != from {
 			t.Fatalf("status %v, want %v", p["status"], from)
 		}
-		n := len(e.kolPostByFolder(k, f)["image_urls"].([]any)) - 1
-		p, _ := e.edit(k, id, "fewer", 1, n, []int{0, 1}[:n]...)
-		if p["id"] == id || p["status"] != 4.0 || p["edit_status"] != nil || p["reason"] != nil || e.rows(`kol_id = ?`, k.id) != 1 {
-			t.Fatalf("after the edit: %v, %d rows", p, e.rows(`kol_id = ?`, k.id))
+		n := len(we.kolPostByFolder(k, f)["image_urls"].([]any)) - 1
+		p, _ := we.edit(k, id, "fewer", 1, n, []int{0, 1}[:n]...)
+		if p["id"] == id || p["status"] != 4.0 || p["edit_status"] != nil || p["reason"] != nil || we.rows(`kol_id = ?`, k.id) != 1 {
+			t.Fatalf("after the edit: %v, %d rows", p, we.rows(`kol_id = ?`, k.id))
 		}
-		e.waitNoFiles(e.postPrefix(id))
+		we.waitNoFiles(we.postPrefix(id))
 		id = p["id"].(string)
 	}
+
+	// With files to upload the old version stays, but nobody judges what the KOL no longer wants.
+	kept := func(status, editStatus float64) {
+		t.Helper()
+		p := we.kolPostByFolder(k, f)
+		if p["id"] != id || p["text"] != "fewer" || p["status"] != status || p["edit_status"] != editStatus || we.queue(k) != "" || we.item(f)["again"] != false {
+			t.Fatalf("queue %q, the KOL sees %v", we.queue(k), p)
+		}
+		we.media(p)
+	}
+	verdict := we.verdict(f, 4, nil) // of a reviewer who has the old version before them
+	p, _ := we.edit(k, id, "more", 1, 2, 0)
+	if p["id"] != id || p["status"] != 4.0 || p["edit_status"] != 1.0 {
+		t.Fatalf("the edit answers %v", p)
+	}
+	kept(4, 1)
+	we.desk("PUT", "/queue/"+f, verdict, http.StatusConflict)
+	we.desk("PUT", "/queue/"+f, we.verdict(f, 4, nil), http.StatusConflict)
+	we.exec(`UPDATE posts SET status = 2 WHERE edit_of = ?`, id)
+	kept(4, 2)
+	// Its files never came, or were no good: the KOL edits once more.
+	we.exec(`UPDATE posts SET status = 3 WHERE edit_of = ?`, id)
+	kept(4, 3)
+	for grade, status := range []float64{7, 5} {
+		_, tokens := we.edit(k, id, "more", 1, 2, 0)
+		we.uploadAll(tokens, png, "")
+		if p := we.kolPostByFolder(k, f); p["id"] != id || p["edit_status"] != 4.0 || !strings.HasPrefix(we.queue(k), f+":") || we.item(f)["text"] != "more" {
+			t.Fatalf("queue %q for %v, the KOL sees %v", we.queue(k), we.item(f), p)
+		}
+		we.judge(f, grade)
+		p := we.kolPostByFolder(k, f)
+		if p["id"] == id || p["text"] != "more" || p["status"] != status || p["edit_status"] != nil || (p["reason"] == nil) != (grade > 0) || we.rows(`kol_id = ?`, k.id) != 1 {
+			t.Fatalf("grade %d: the KOL sees %v, %d rows", grade, p, we.rows(`kol_id = ?`, k.id))
+		}
+		we.waitNoFiles(we.postPrefix(id))
+		we.media(p)
+		id = p["id"].(string)
+	}
+
 	// It is let through after all while the edit is copying what it keeps: now there are readers.
-	e.judge(f, 0)
-	e.static.PutErr = func(string) error {
-		e.static.PutErr = nil
-		e.change(f, 4)
+	we.change(f, 0)
+	we.static.PutErr = func(string) error {
+		we.static.PutErr = nil
+		we.change(f, 4)
 		return nil
 	}
-	p, _ := e.edit(k, id, "late", 1, 1, 0)
-	if p["id"] != id || p["status"] != 5.0 || p["edit_status"] != 4.0 || p["text"] != "fewer" || e.queue(k) != f+":edit" {
-		t.Fatalf("the edit that came too late: %v, queue %q", p, e.queue(k))
+	p, _ = we.edit(k, id, "late", 1, 1, 0)
+	if p["id"] != id || p["status"] != 5.0 || p["edit_status"] != 4.0 || p["text"] != "more" || we.queue(k) != f+":edit" {
+		t.Fatalf("the edit that came too late: %v, queue %q", p, we.queue(k))
 	}
 }
 

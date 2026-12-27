@@ -92,13 +92,14 @@ func (f *folder) subject() *post {
 }
 
 // waiting returns since when the folder waits for a verdict; not ok when it does not. It does not while a new version is
-// still being uploaded: that will be the one to judge.
+// still being uploaded: that will be the one to judge. If that fails, a post that is not online goes on waiting for its
+// KOL and not for a verdict: what is there is what the KOL no longer wants.
 func (f *folder) waiting() (since time.Time, ok bool) {
 	j := f.subject()
 	if j == nil {
 		return since, false
 	}
-	if j.Status == discover.StatusWaiting && (j == f.Edit || f.Edit == nil || f.Edit.Status > discover.StatusProcessing) {
+	if j.Status == discover.StatusWaiting && (j == f.Edit || f.Edit == nil || f.Edit.Status == discover.StatusRefused) {
 		return j.CreatedAt, true
 	}
 	if j.online() && (f.Edit == nil || f.Edit.Status > discover.StatusProcessing) {

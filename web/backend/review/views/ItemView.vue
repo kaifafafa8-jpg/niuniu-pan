@@ -137,7 +137,7 @@ const state = computed(() => (item.live ? { kol: 'KOL 自己隐藏了', stopped:
   : refused.value ? '不通过，用户看不到' : item.status === null ? '帖子已删除' : '帖子还没通过'))
 const note = computed(() => {
   if (desk) return item.rejected && `上次不通过：${blame.value}`
-  if (item.kind === 'edit' || (item.kind && refused.value)) return `下面是等审核的新版，要到【待审核】里审。这里改的是${item.live ? '线上' : '没通过'}的那版`
+  if (item.kind === 'edit') return '下面是等审核的新版，要到【待审核】里审。这里改的是线上的那版'
   if (item.kind) return item.live ? '有新视频等审核，要到【待审核】里审' : '正在等审核，要到【待审核】里审'
   if (item.rejected) return item.live ? `后来送审的没通过：${blame.value}。下面是线上的那版` : `不通过：${blame.value}`
   return item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
@@ -218,7 +218,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
         <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
       </div>
       <div v-else class="verdict">
-        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused)" @click="judge(g.grade)">
+        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused || !!item.kind)" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
           <small v-if="desk && g.grade === 1 && top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ top }} 个</small>
           <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>

@@ -267,13 +267,14 @@ func (s *Store) Judge(ctx context.Context, folderID uint64, version string, grad
 		return 0, err
 	}
 	j, was, live, replaced := f.subject(), f.Post.online(), f.Post.ID, uint64(0)
-	switch {
-	case grade > 0 && j == f.Edit:
-		if err = Replace(ctx, tx, folderID, f.Post.ID, j.ID, f.Post.PinnedAt); err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, grade = ? WHERE id = ?`, discover.StatusPublished, grade, j.ID)
+	if j == f.Edit && (grade > 0 || !was) { // the old version has no readers from now on, or had none anyway
+		if err = Replace(ctx, tx, folderID, f.Post.ID, j.ID, f.Post.PinnedAt); err != nil {
+			return 0, err
 		}
 		live, replaced = j.ID, f.Post.ID
-	case grade > 0 && was: // new videos only; the post stays hidden if it is
+	}
+	switch {
+	case grade > 0 && j.online(): // new videos only; the post stays hidden if it is
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET grade = ? WHERE id = ?`, grade, j.ID)
 	case grade > 0:
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, grade = ?, reason = NULL WHERE id = ?`, discover.StatusPublished, grade, j.ID)
@@ -405,7 +406,7 @@ func (s *Store) Change(ctx context.Context, folderID uint64, version string, gra
 				err = setVideo(ctx, tx, v, videoWaiting, nil, now)
 			}
 		}
-	case f.Post != nil && f.Post.Status == discover.StatusRefused && grade > 0 && !f.Stopped:
+	case f.Post != nil && f.Post.Status == discover.StatusRefused && grade > 0 && !f.Stopped && f.subject() == f.Post: // or the reviewer sees another
 		what = "恢复"
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, grade = ?, reason = NULL WHERE id = ?`, discover.StatusPublished, grade, f.Post.ID)
 		for _, v := range f.Videos {
@@ -482,11 +483,7 @@ func (s *Store) Again(ctx context.Context, folderID uint64, version string, staf
 		return err
 	}
 	defer tx.Rollback()
-	latest, err := lastVerdict(ctx, tx, folderID, kindChange)
-	if err != nil {
-		return err
-	}
-	p := f.refused(latest)
+	p := f.refused()
 	if p == nil || f.version() != version {
 		return ErrInvalidState
 	}
@@ -500,16 +497,14 @@ func (s *Store) Again(ctx context.Context, folderID uint64, version string, staf
 	return tx.Commit()
 }
 
-// refused is what Again can put back. Nothing while a newer version is on its way or waits already. With the post and its
-// edit both turned down it is the one that was last: the edit if the last verdict was on what the KOL sent in then.
-func (f *folder) refused(latest *verdict) *post {
-	post := f.Post != nil && f.Post.Status == discover.StatusRefused
+// refused is what Again can put back. Not a post whose KOL has begun a newer version, whatever has become of that. With both
+// of them turned down the post was the last: a new version of a post that is not online takes its place with the verdict.
+func (f *folder) refused() *post {
 	edit := f.Edit != nil && f.Edit.Status == discover.StatusRefused
 	switch {
-	case edit && f.Post.Status == discover.StatusWaiting: // put back before, and what the desk judges next
-	case edit && (!post || latest.Kind != kindChange && latest.SentAt.Equal(f.Edit.CreatedAt)):
+	case edit && f.Post.online():
 		return f.Edit
-	case post && (edit || f.Edit == nil || f.Edit.Status == discover.StatusFailed):
+	case f.Post != nil && f.Post.Status == discover.StatusRefused && (edit || f.Edit == nil):
 		return f.Post
 	}
 	return nil

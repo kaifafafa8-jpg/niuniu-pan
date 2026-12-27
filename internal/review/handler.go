@@ -254,7 +254,7 @@ func change(last *verdict, seen bool) *string {
 }
 
 func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.Time) item {
-	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Saves: saves, Folder: f.Name, Again: f.refused(latest) != nil,
+	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Saves: saves, Folder: f.Name, Again: f.refused() != nil,
 		Pictures: []picture{}, Videos: []itemVideo{}, VideosGone: []string{}}
 	since, waits := f.waiting()
 	if waits {

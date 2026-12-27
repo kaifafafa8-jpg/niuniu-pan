@@ -628,10 +628,11 @@ func (s *Store) CreateEdit(ctx context.Context, kolID, postID uint64, c postCont
 	return uint64(n), ended, tx.Commit()
 }
 
-// SendEdit is the second half of an edit, when the files it keeps are in place. A post that is not online has no readers
-// to keep the old version for, so the edit takes its place at once. complete: nothing is left to upload, so the edit
-// waits for its review from now on. It returns the post as its KOL now sees it and the id of the row that is gone, 0 for
-// none, whose files are the caller's to delete. ErrNotFound: the post is gone, or was edited once more.
+// SendEdit is the second half of an edit, when the files it keeps are in place. complete: nothing is left to upload, so
+// the edit waits for its review from now on, and takes the place of a post that is not online, which has no readers to
+// keep the old version for. While files are missing the old one stays, because they may never come. It returns the post as
+// its KOL now sees it and the id of the row that is gone, 0 for none, whose files are the caller's to delete. ErrNotFound:
+// the post is gone, or was edited once more.
 func (s *Store) SendEdit(ctx context.Context, kolID, postID, editID uint64, complete bool) (p postRow, gone uint64, err error) {
 	tx, p, err := s.lockPost(ctx, kolID, postID)
 	if err != nil {
@@ -645,12 +646,12 @@ func (s *Store) SendEdit(ctx context.Context, kolID, postID, editID uint64, comp
 		if _, err := tx.ExecContext(ctx, `UPDATE posts SET status = ? WHERE id = ?`, discover.StatusWaiting, editID); err != nil {
 			return p, 0, err
 		}
-	}
-	if p.PublishedAt == nil {
-		if err := review.Replace(ctx, tx, p.FolderID, postID, editID, p.PinnedAt); err != nil {
-			return p, 0, err
+		if p.PublishedAt == nil {
+			if err := review.Replace(ctx, tx, p.FolderID, postID, editID, p.PinnedAt); err != nil {
+				return p, 0, err
+			}
+			postID, gone = editID, postID
 		}
-		postID, gone = editID, postID
 	}
 	if p, err = s.post(ctx, tx, kolID, postID); err != nil {
 		return p, 0, err

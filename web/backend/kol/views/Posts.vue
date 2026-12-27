@@ -75,7 +75,7 @@ const state = (p: KolPost): State =>
 function editState(p: KolPost): State | null {
   if (p.edit_status === null) return null
   const old = p.status === 5 ? '，线上还是旧版' : ''
-  const advice = `请重新编辑${old}`
+  const advice = `请重新编辑${p.status === 4 ? '，传好之前不会审核' : old}`
   if (p.edit_status === 3) return { text: `新版${failure(p) ?? '处理失败'}，${advice}`, bad: true }
   // Taken down since: the reason is the post's.
   if (p.edit_status === 7) return { text: p.status === 7 ? '新版也不通过' : `新版不通过：${p.reason}${old}`, bad: true }
@@ -140,7 +140,7 @@ function remove(p: KolPost) {
        Reload on close: the post may have been replaced under a new id meanwhile, by an edit on another device. -->
   <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="$event.isComposing || close()" @cancel.self.prevent="close" @close="editing = undefined, load()">
     <h3 id="edit-title">编辑帖子</h3>
-    <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : editing.edit_status === 7 ? `上一次修改没通过审核${editing.status === 7 ? '' : `：${editing.reason}`}。` : '上一次修改没有成功。' }}这里是{{ { 5: '线上的版本', 7: '被下架的版本' }[editing.status] ?? '旧版' }}。</p>
+    <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : editing.edit_status === 7 ? `上一次修改没通过审核${editing.status === 7 ? '' : `：${editing.reason}`}。` : '上一次修改没有成功。' }}这里是{{ { 5: '线上的版本', 7: '没通过的版本' }[editing.status] ?? '旧版' }}。</p>
     <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close()">
       <button type="button" @click="close">取消</button>
       <span class="muted">{{ editing.status === 5 ? '审核通过前，用户看到的还是旧版。' : '' }}{{ editing.status === 6 ? '通过后，帖子恢复显示。' : '' }}{{ editing.published_at ? '编辑不改变发布时间，文件夹加了新视频才会更新。' : '' }}</span>
