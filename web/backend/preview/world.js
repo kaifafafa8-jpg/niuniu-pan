@@ -483,9 +483,9 @@ window.__WORLD__ = (function () {
 
   // ---- the back office of a KOL
 
-  // 5 only when somebody is going to look at it: not while its post has not been sent in, or was turned down.
-  const videoStatus = (v, p) => (v.status !== 3 ? v.status : v.review === 'no' ? 6 : v.review === 'waiting' && (p?.live || p?.next) ? 5 : 3)
-  const kolVideo = (v, f) => ({ id: v.id, title: v.title, duration_sec: v.status === 3 ? v.duration_sec : null, cover_url: v.cover_url, status: videoStatus(v, postOf(f)), size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
+  // 5 also while its post has not been sent in, or was turned down: what has not passed is visible to nobody.
+  const videoStatus = v => (v.status !== 3 ? v.status : { ok: 3, waiting: 5, no: 6 }[v.review])
+  const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: v.status === 3 ? v.duration_sec : null, cover_url: v.cover_url, status: videoStatus(v), size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   const progress = p => (!p.next.ready ? p.next.state : p.folder.videos.some(v => v.status === 2) ? 2 : 4)
   function kolPost(p) {
     const v = p.live ?? p.next ?? p.seen
@@ -546,10 +546,10 @@ window.__WORLD__ = (function () {
         if (body.video_ids.length !== f.videos.length || body.video_ids.some(v => !f.videos.some(w => w.id === v))) fail(409, 'INVALID_STATE')
         return void f.videos.sort((a, b) => body.video_ids.indexOf(a.id) - body.video_ids.indexOf(b.id))
       }
-      if (m === 'GET') return page(f.videos, query, v => kolVideo(v, f))
+      if (m === 'GET') return page(f.videos, query, kolVideo)
       if (!trim(body.title)) fail(400, 'INVALID_ARGUMENT', 'title')
       const v = video(f, trim(body.title), false, Date.now(), { status: 1, size_bytes: body.size_bytes })
-      return { video: kolVideo(v, f), upload: upload('video', { f, v, changedFolder }, body.size_bytes) }
+      return { video: kolVideo(v), upload: upload('video', { f, v, changedFolder }, body.size_bytes) }
     }
     if ((x = path.match(/^\/videos\/(\d+)(\/cover-upload)?$/))) {
       const [f, v] = findVideo(x[1])
@@ -557,7 +557,7 @@ window.__WORLD__ = (function () {
       if (m === 'PATCH') {
         if (!trim(body.title)) fail(400, 'INVALID_ARGUMENT', 'title')
         v.title = trim(body.title)
-        return kolVideo(v, f)
+        return kolVideo(v)
       }
       f.videos.splice(f.videos.indexOf(v), 1)
       if (v.seen) f.gone = [...f.gone, v.title]

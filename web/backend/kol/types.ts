@@ -9,7 +9,7 @@ export type KolVideo = {
   id: string; title: string; duration_sec: number | null; cover_url: string | null; status: number; size_bytes: number
   created_at: string; reason: string | null
 }
-export const videoStatus: Record<number, string> = { 1: '上传中', 2: '转码中', 3: '可播放', 4: '失败', 5: '待审核', 6: '不通过' }
+export const videoStatus: Record<number, string> = { 1: '上传中', 2: '转码中', 3: '可播放', 4: '失败', 5: '未审核', 6: '不通过' }
 
 export type KolPost = {
   id: string; text: string; media_type: number; image_small_urls: string[]; video_url: string | null
