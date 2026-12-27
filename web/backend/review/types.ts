@@ -8,7 +8,7 @@ export type Item = {
   kind: 'new' | 'repost' | 'edit' | 'videos' | 'again'
   kol: { id: string; name: string; avatar_url: string | null }
   waiting_since: string
-  sent_at: string // the publish time it gets when it passes
+  publish_at: string | null // while it waits: the publish time it has once all of it passes
   live: { published_at: string; grade: number } | null // what users see now
   hidden: 'kol' | 'stopped' | null // online and yet not shown: by the KOL, or because the KOL was stopped with all posts
   saves: number // users who have the folder in their drive

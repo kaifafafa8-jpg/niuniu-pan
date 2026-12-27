@@ -117,6 +117,7 @@ const changes = computed(() => {
   const list = [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '帖子里的视频', videos && `文件夹里的视频 ${videos}`]
   return list.filter(Boolean).join('，') || '没有，和上次一样'
 })
+const time = computed(() => item.live?.published_at ?? item.publish_at)
 // What 5 does, for this one: only what was sent in is turned down, what is online stays.
 const no = computed(() =>
   !desk ? (item.live ? `${item.hidden ? '以后也不再显示' : '从【推荐】拿掉'}，存过的 ${item.saves} 人还能看` : '用户看不到')
@@ -136,10 +137,7 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
       </header>
       <p v-if="item.rejected" class="err">{{ !desk && item.live ? '后来送审的没通过' : item.kind === 'repost' ? '这个文件夹上次不通过' : '上次不通过' }}：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）{{ !desk && item.live ? '。下面是之前通过的那版' : '' }}</p>
       <p v-if="desk && changes">改动：{{ changes }}</p>
-      <p v-if="!item.live" class="muted">{{ when(item.sent_at) }} 提交</p>
-      <p v-else class="muted">
-        发布时间 {{ when(item.live.published_at) }}<template v-if="desk && item.kind === 'edit'">，通过后变成 {{ when(item.sent_at) }}</template>
-      </p>
+      <p v-if="time" class="muted">发布时间 {{ when(time) }}<template v-if="item.publish_at && item.publish_at !== time">，新视频通过后变成 {{ when(item.publish_at) }}</template></p>
       <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
         <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
         <span v-if="!item.text" class="muted">（没有正文）</span>

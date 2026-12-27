@@ -109,11 +109,12 @@ window.__WORLD__ = (function () {
     const { kol } = folder, film = films[kol.key] ?? films.show
     const cover = photos[kol.covers[folder.videos.length % kol.covers.length]]
     // 1 uploading, 2 being transcoded, 3 ready, 4 failed. review: waiting, ok, no. seen: was there at an earlier verdict.
-    folder.videos.push({ id: id(), title, duration_sec: film.sec, url: film.url, cover_url: covered ? cover.url : null, status: 3, review: 'waiting', reason: null, seen: false, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: at, ...more })
+    // sent: when its upload was complete.
+    folder.videos.push({ id: id(), title, duration_sec: film.sec, url: film.url, cover_url: covered ? cover.url : null, status: 3, review: 'waiting', reason: null, seen: false, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: at, sent: at, ...more })
     return folder.videos.at(-1)
   }
   function folder(kol, name, at, titles = [], covers = 0, more) {
-    const f = { id: id(), kol, name, created_at: at, videos: [], no: null, before: null }
+    const f = { id: id(), kol, name, created_at: at, videos: [], no: null, before: null, published: null }
     titles.forEach((title, i) => video(f, title, i < covers, at, more))
     folders.push(f)
     return f
@@ -139,7 +140,10 @@ window.__WORLD__ = (function () {
 
   const HOURS = [0, 48, 24, 12, 0]
   const shown = p => p.live && !p.hidden && !(p.kol.state === 3 && p.kol.posts_hidden)
-  const rank = p => p.published + HOURS[p.grade] * HOUR
+  // The publish time belongs to the folder: when the post that first passed was sent in, then its newest video that has passed.
+  // Neither an edit moves it, nor deleting the post and posting the same folder again: else one comma a day keeps it on top.
+  const publishTime = p => Math.max(p.folder.published ?? p.next.at, ...p.folder.videos.filter(v => v.status === 3 && v.review !== 'no').map(v => v.sent))
+  const rank = p => p.folder.published + HOURS[p.grade] * HOUR
   const feed = () => posts.filter(shown).sort((a, b) => rank(b) - rank(a))
 
   const brief = k => ({ id: k.id, name: k.name, avatar_url: k.avatar_url })
@@ -155,8 +159,8 @@ window.__WORLD__ = (function () {
     const pictures = v.pictures.map(i => ({ small_url: i.small, url: i.url, change: had ? (had.has(i.url) ? 'same' : 'new') : old }))
     const gone = (before?.pictures ?? []).filter(i => !v.pictures.some(j => j.url === i.url)).map(i => ({ small_url: i.small, url: i.url, change: 'gone' }))
     return {
-      id: p.id, version: String(p.stamp), kind: what ?? 'new', kol: brief(p.kol), waiting_since: iso(p.since), sent_at: iso(v.at),
-      live: p.live ? { published_at: iso(p.published), grade: p.grade } : null, saves: p.saves,
+      id: p.id, version: String(p.stamp), kind: what ?? 'new', kol: brief(p.kol), waiting_since: iso(p.since), publish_at: waiting ? iso(publishTime(p)) : null,
+      live: p.live ? { published_at: iso(p.folder.published), grade: p.grade } : null, saves: p.saves,
       hidden: !p.live || shown(p) ? null : p.hidden ? 'kol' : 'stopped',
       rejected: p.folder.no && { ...p.folder.no, at: iso(p.folder.no.at), undo: p.undo?.stamp === p.stamp ? p.undo.row.id : null },
       text: v.text, text_before: before && before.text !== v.text ? before.text : null, pictures: [...pictures, ...gone],
@@ -170,7 +174,7 @@ window.__WORLD__ = (function () {
 
   const kindOf = p => ({ kind: kind(p), text: (p.next ?? p.live).text, folder: p.folder.name, kol: p.kol.name })
   const grade_name = g => ['', '夯', '顶级', '人上人', 'NPC'][g]
-  const FIELDS = ['live', 'next', 'seen', 'grade', 'reason', 'hidden', 'published', 'since', 'top', 'stamp']
+  const FIELDS = ['live', 'next', 'seen', 'grade', 'reason', 'hidden', 'since', 'top', 'stamp']
   function setGrade(p, grade, at) {
     // Counts for the day it became 夯: an edit that keeps it does not take another place of that day.
     if (grade === 1 && !(p.live && p.grade === 1)) p.top = at
@@ -178,7 +182,7 @@ window.__WORLD__ = (function () {
   }
   function judge(p, { grade, reason, videos = {} }, by, at = Date.now()) {
     const row = { id: id(), post: p, at, by: by.name, by_id: by.id, ...kindOf(p), grade, reason: grade ? null : reason, undone: false }
-    const before = { post: Object.fromEntries(FIELDS.map(f => [f, p[f]])), no: p.folder.no, videos: p.folder.videos.map(v => [v, { review: v.review, reason: v.reason, seen: v.seen }]) }
+    const before = { post: Object.fromEntries(FIELDS.map(f => [f, p[f]])), folder: { no: p.folder.no, published: p.folder.published }, videos: p.folder.videos.map(v => [v, { review: v.review, reason: v.reason, seen: v.seen }]) }
     const wasLive = !!p.live, version = p.next ?? p.live
     for (const v of p.folder.videos.filter(v => v.status === 3)) {
       if (v.id in videos) Object.assign(v, videos[v.id] ? { review: 'no', reason: videos[v.id] } : { review: 'ok', reason: null })
@@ -188,7 +192,8 @@ window.__WORLD__ = (function () {
     }
     if (grade) {
       setGrade(p, grade, at)
-      if (p.next) Object.assign(p, { live: p.next, published: p.next.at, hidden: false })
+      p.folder.published = publishTime(p)
+      if (p.next) Object.assign(p, { live: p.next, hidden: false })
     }
     if (p.next) Object.assign(p, { next: null, reason: grade ? null : reason })
     p.seen = version
@@ -206,7 +211,7 @@ window.__WORLD__ = (function () {
     if (p.undo?.row !== row || p.undo.stamp !== p.stamp) fail(409, 'INVALID_STATE')
     const { before } = p.undo
     Object.assign(p, before.post, { undo: null })
-    p.folder.no = before.no
+    Object.assign(p.folder, before.folder)
     before.videos.forEach(([v, was]) => Object.assign(v, was))
     row.undone = true
     note(by.name, `撤销对 ${p.kol.name} 的${title(p)}的审核`)
@@ -217,7 +222,8 @@ window.__WORLD__ = (function () {
     if (grade) {
       setGrade(p, grade, at)
       if (!p.live) {
-        Object.assign(p, { live: p.seen, published: p.seen.at, reason: null })
+        Object.assign(p, { live: p.seen, reason: null })
+        p.folder.published ??= p.seen.at
         p.folder.videos.forEach(v => v.review === 'waiting' && v.seen && (v.review = 'ok'))
         p.folder.no = null
       }
@@ -391,7 +397,7 @@ window.__WORLD__ = (function () {
       touch(p)
       return note(me.name, body.reason ? `${p.kol.name} 的视频「${v.title}」改为不通过（${body.reason}）` : `恢复 ${p.kol.name} 的视频「${v.title}」`)
     }
-    if (path === '/live') return page(feed(), query, p => ({ id: p.id, kol: p.kol.name, text: p.live.text, folder: p.folder.name, published_at: iso(p.published), grade: p.grade, saves: p.saves }))
+    if (path === '/live') return page(feed(), query, p => ({ id: p.id, kol: p.kol.name, text: p.live.text, folder: p.folder.name, published_at: iso(p.folder.published), grade: p.grade, saves: p.saves }))
     if ((x = path.match(/^\/verdicts\/(\d+)$/))) return undo(need(verdicts.find(v => v.id === x[1])), me)
     if (path === '/verdicts') {
       const q = trim(query.get('q')), grade = query.get('grade')
@@ -482,7 +488,7 @@ window.__WORLD__ = (function () {
     const v = p.live ?? p.next ?? p.seen
     return {
       id: p.id, text: v.text, media_type: v.type, image_small_urls: v.pictures.map(i => i?.small ?? ''), video_url: v.film?.url ?? null, folder: { id: p.folder.id, name: p.folder.name },
-      published_at: p.live ? iso(p.published) : null, pinned: !!p.pinned, status: p.live ? (p.hidden ? 6 : 5) : p.next ? progress(p) : 7,
+      published_at: p.live ? iso(p.folder.published) : null, pinned: !!p.pinned, status: p.live ? (p.hidden ? 6 : 5) : p.next ? progress(p) : 7,
       edit_status: !p.live ? null : p.next ? progress(p) : p.reason ? 7 : null, reason: p.reason,
     }
   }
@@ -591,7 +597,7 @@ window.__WORLD__ = (function () {
     const { kind, target } = uploads[token]
     if (kind === 'video') {
       const { f, v, changedFolder } = target
-      v.status = 2
+      Object.assign(v, { status: 2, sent: Date.now() })
       changedFolder(f)
       return void setTimeout(() => ((v.status = 3), changedFolder(f)), 8000)
     }
@@ -630,12 +636,12 @@ window.__WORLD__ = (function () {
     }
     if (path !== '/feed') fail(401, 'UNAUTHENTICATED')
     const of = query.get('kol_id')
-    const list = of ? feed().filter(p => p.kol.id === of).sort((a, b) => b.pinned - a.pinned || b.published - a.published) : feed()
+    const list = of ? feed().filter(p => p.kol.id === of).sort((a, b) => b.pinned - a.pinned || b.folder.published - a.folder.published) : feed()
     return page(list, query, p => {
       const { live: v } = p, urls = v.pictures.map(i => i.url)
       return {
         id: p.id, kol: brief(p.kol), text: v.text, media_type: v.type, image_urls: urls, image_small_urls: urls, video_url: v.film?.url ?? null, video_poster_url: v.film?.poster ?? null,
-        media_sizes: (v.film ? [v.film] : v.pictures).map(({ size: [width, height] }) => ({ width, height })), folder: { id: p.folder.id, name: p.folder.name }, pinned: !!p.pinned, published_at: iso(p.published),
+        media_sizes: (v.film ? [v.film] : v.pictures).map(({ size: [width, height] }) => ({ width, height })), folder: { id: p.folder.id, name: p.folder.name }, pinned: !!p.pinned, published_at: iso(p.folder.published),
       }
     })
   }

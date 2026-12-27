@@ -85,7 +85,7 @@ const setHidden = (p: KolPost, hidden: boolean) => run(error, load, () => api('P
 const setPinned = (p: KolPost, pinned: boolean) => run(error, load, () => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
 
 function remove(p: KolPost) {
-  if (!confirm('删除这条帖子？文件夹和已保存它的用户不受影响。')) return
+  if (!confirm(`删除这条帖子？文件夹和已保存它的用户不受影响。${p.published_at ? '再用这个文件夹发帖，发布时间不变。' : ''}`)) return
   run(error, load, async () => {
     // Not api.remove: NOT_FOUND may also mean that an edit has just replaced the post under a new id.
     await api('DELETE', `/posts/${p.id}`)
@@ -141,7 +141,7 @@ function remove(p: KolPost) {
     <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : editing.edit_status === 7 ? `上一次修改没通过审核：${editing.reason}。` : '上一次修改没有成功。' }}这里是线上的版本。</p>
     <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close()">
       <button type="button" @click="close">取消</button>
-      <span class="muted">{{ editing.status === 5 ? '审核通过前，用户看到的还是旧版。' : '' }}通过后，{{ editing.status === 6 ? '帖子恢复显示，' : '' }}发布时间变成现在。</span>
+      <span class="muted">{{ editing.status === 5 ? '审核通过前，用户看到的还是旧版。' : '' }}{{ editing.status === 6 ? '通过后，帖子恢复显示。' : '' }}编辑不改变发布时间，文件夹加了新视频才会更新。</span>
     </PostForm>
   </dialog>
 </template>

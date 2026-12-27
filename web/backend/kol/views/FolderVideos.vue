@@ -179,7 +179,7 @@ function stopSorting() {
         <span class="muted">mp4、mov、mkv 或 webm，单个不超过 4GB，可多选。上传期间不要关闭页面。</span>
       </div>
       <p class="muted">封面可选：jpg、png、webp 或 heic，不超过 20MB，会居中裁成 16:9。没有封面的视频，用户看到的是占位图。</p>
-      <p class="muted">视频和帖子一起审核。帖子发布以后再传的视频单独审核，通过后用户才看得到。</p>
+      <p class="muted">视频和帖子一起审核。帖子发布以后再传的视频单独审核，通过后用户才看得到，帖子的发布时间也会更新。</p>
       <p v-if="error" class="err">{{ error }}</p>
       <div v-if="videos.length" class="scroll"><table>
         <tr><th>封面</th><th>标题</th><th>状态</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
