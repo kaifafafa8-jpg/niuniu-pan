@@ -146,7 +146,6 @@
   window.URL = class extends RealURL {
     constructor(url, base) { super(url === 'null' ? 'https://drive.demo' : url, base) }
   }
-  Object.defineProperty(navigator, 'serviceWorker', { value: undefined })
 
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {

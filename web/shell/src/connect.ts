@@ -96,13 +96,13 @@ export function lookAgain() {
   if (state.value === 'ready' && !waiting) round(false)
 }
 
-// 重新登录. The domain has just answered, so no other is asked; 重试 does that if this one is gone by now.
+// 重新登录. The domain has just answered, so no other is asked; 重试 does that if this one is gone by now. The round goes
+// on: its answer, with the 发现 page in it, may not be here yet.
 export function relogin() {
-  const signal = next(false)
+  const { signal } = current
   state.value = 'boot'
-  again = undefined
-  setTimeout(() => { if (!signal.aborted && state.value === 'boot') state.value = 'network' }, 10000)
-  logIn(signal).catch(e => { if (!signal.aborted) state.value = screenFor(e, 'reset') })
+  const timer = setTimeout(() => { if (!signal.aborted) state.value = 'network' }, 10000)
+  logIn(signal).catch(e => { if (!signal.aborted) state.value = screenFor(e, 'reset') }).finally(() => clearTimeout(timer))
 }
 
 // Without a recovery code only this domain is asked, for an account. The icon goes on opening this domain: an account it
@@ -166,7 +166,6 @@ function ask(want: string, loud: boolean) {
         const drive = list && await keep(list, signal)
         if (drive && !connected && !same(drive, want)) ask(drive, loud)
       }).catch(() => {}).finally(() => { left!--; if (!signal.aborted) giveUp() })
-    giveUp()
   }
 
   async function answered(d: Partial<Domains>) {

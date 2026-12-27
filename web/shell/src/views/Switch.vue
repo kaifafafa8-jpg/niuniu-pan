@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ApiError, errorText, isCode, me, plainCode, state, switchTo } from '../api'
+import { ApiError, errorText, isCode, me, plainCode, shownCode, state, switchTo } from '../api'
 import Credential from '../Credential.vue'
 import { readQr } from '../qr'
 import Sheet from '../Sheet.vue'
@@ -47,7 +47,7 @@ async function scan() {
   const text = plainCode(await readQr(file).catch(() => ''))
   if (gone) return
   if (!isCode(text)) return void (error.value = '没有在图片里找到恢复码的二维码，请换一张或手动输入')
-  code.value = text.match(/.{4}/g)!.join('-')
+  code.value = shownCode(text)
   submit()
 }
 </script>
