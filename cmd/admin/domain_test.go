@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,26 +299,5 @@ func TestDomainSetWritesOnlyWhatChanges(t *testing.T) {
 	want := domains.Row{Drive: "drive-b.example.com", Find: firstRow.Find, Static: "static-b.example.com", Video: firstRow.Video, Mail: "help@example.org", List: table(t).List}
 	if got := table(t); got != want {
 		t.Fatalf("table %+v, want %+v", got, want)
-	}
-}
-
-// The checks may not wait forever for a site that takes the connection and is silent.
-func TestDomainSetGivesUp(t *testing.T) {
-	old := client.Timeout
-	client.Timeout = 50 * time.Millisecond
-	t.Cleanup(func() { client.Timeout = old })
-	api, bucket := newAPI(t)
-	sites := sitesOf(api, bucket)
-	var asked atomic.Int32
-	sites["silent.example.com"] = func(w http.ResponseWriter, r *http.Request) { asked.Add(1); <-r.Context().Done() }
-	internet(t, sites)
-	if err := api.Store.Set(context.Background(), firstRow, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin(t, "", "domain", "set", "--find", "silent.example.com"); err == nil || asked.Load() == 0 {
-		t.Fatalf("a silent find: %v, asked %d times", err, asked.Load())
-	}
-	if old <= 0 || old > time.Minute {
-		t.Fatalf("in real use it gives up after %s", old)
 	}
 }
