@@ -71,6 +71,19 @@ for (const [name, failure, text, action] of refusals) {
   })
 }
 
+test('Rule_网络异常时只能重试_切换账号的弹窗等进去了再出现', async ({ page, api }) => {
+  await page.goto('/')
+  await expect(page.locator('.tabbar')).toBeVisible()
+  api.fail = call => (call === 'GET /me' ? 'offline' : undefined)
+  await page.goto('/#/?sheet=switch')
+  await page.reload()
+  await expect(page.locator('.screen')).toContainText('网络异常')
+  await expect(page.getByRole('button')).toHaveText(['重试'])
+  api.fail = () => undefined
+  await page.getByRole('button').click()
+  await expect(page.locator('.sheet')).toBeVisible()
+})
+
 test('Rule_有恢复码时绝不新建用户_即使登录凭证没了', async ({ page, api }) => {
   await page.goto('/')
   await expect(page.locator('.tabbar')).toBeVisible()
