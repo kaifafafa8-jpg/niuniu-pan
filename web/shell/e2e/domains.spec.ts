@@ -15,6 +15,20 @@ async function kept(context: BrowserContext, origin: string) {
   return Object.fromEntries(items.map(i => [i.name, i.value]))
 }
 
+// Where the page is at the moment there is something to see.
+const watchAddress = (page: Page) => page.addInitScript(() => new MutationObserver((_, o) => {
+  if (!document.querySelector('.brand')) return
+  ;(window as any).drawnAt = location.href
+  o.disconnect()
+}).observe(document, { childList: true, subtree: true }))
+const drawnAt = (page: Page) => page.evaluate(() => (window as any).drawnAt)
+
+// From here on time passes only when the test says so, however slow the machine is.
+async function stopClock(page: Page) {
+  await page.clock.install()
+  await page.clock.pauseAt(Date.now() + 1000)
+}
+
 // The app has been opened on OLD before, so the phone holds an account, a list and the key.
 async function opened(page: Page) {
   await page.goto(OLD)
@@ -142,7 +156,7 @@ test('AC69_新域名的网页还没打开时_不冒出别的画面', async ({ pa
 test('AC70_三秒没有应答才出现连接中', async ({ page, api }) => {
   await opened(page)
   api.blocked[OLD] = 'silent'
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await expect(page.locator('.brand')).toBeVisible()
   await page.clock.runFor(2000)
@@ -160,7 +174,7 @@ test('AC70_三秒内有应答的不出现', async ({ page, api }) => {
   await opened(page)
   const [late, open] = gate()
   api.hold = () => late
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await expect(page.locator('.brand')).toBeVisible()
   await page.clock.runFor(2000)
@@ -177,7 +191,7 @@ test('AC70_请求马上失败_不等三秒就问backup', async ({ page, api }) =
   await opened(page)
   api.blocked[OLD] = 'refused'
   for (const b of BACKUPS) api.blocked[new URL(b).origin] = 'silent'
-  await page.clock.install()
+  await stopClock(page)
   api.asked = []
   await page.reload()
   await expect(connecting(page)).toBeVisible({ timeout: 2500 })
@@ -189,7 +203,7 @@ test('AC70_请求马上失败_不等三秒就问backup', async ({ page, api }) =
 test('AC70_回到前台的那一次始终不出现', async ({ page, api }) => {
   await opened(page)
   api.blocked[OLD] = 'silent'
-  await page.clock.install()
+  await stopClock(page)
   api.asked = []
   await comeBack(page)
   await page.clock.runFor(3100)
@@ -226,7 +240,7 @@ test('AC71_backup给了新地址_新地址有了应答才跳转', async ({ page,
   await opened(page)
   api.move(NEW)
   api.blocked = { [OLD]: 'silent', [NEW]: 'silent' }
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
   await expect.poll(api.urls).toContain(NEW)
@@ -246,7 +260,7 @@ test('AC71_连接失败页之后才到的应答_照样进去', async ({ page, ap
   await opened(page)
   const [late, open] = gate()
   api.hold = (_, origin) => (origin === OLD ? late : undefined)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
   await page.clock.runFor(7000)
@@ -263,7 +277,7 @@ test('AC71_连接失败页之后_backup给出新地址_留到新地址有应答�
   api.move(NEW)
   api.blocked[OLD] = 'silent'
   api.hold = (_, origin) => (origin === NEW ? drive : backup)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
   await page.clock.runFor(7000)
@@ -282,7 +296,7 @@ test('AC71_点了重试_上一轮迟到的应答不再用', async ({ page, api }
   const [late, open] = gate()
   api.lists[OLD] = signed({ v: 5, drive: NEW, backups: BACKUPS, mail: 'help@example.com' })
   api.hold = (_, origin) => (origin === OLD ? late : undefined)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
   await page.clock.runFor(7000)
@@ -329,6 +343,18 @@ test('AC72_断网时只有上半部分', async ({ page, api }) => {
   await expect(page.locator('.lost')).not.toContainText('恢复码')
 })
 
+test('AC72_有恢复码但没有清单_只有上半部分', async ({ page, api }) => {
+  api.fail = call => (call === 'GET /domains' ? [502, ''] : undefined)
+  await page.goto(OLD)
+  await running(page)
+  expect([await local(page, 'recovery_code'), await local(page, 'domains')]).toEqual([api.recovery, null])
+  api.blocked[OLD] = 'refused'
+  await page.reload()
+  await expect(lost(page)).toBeVisible()
+  await expect(page.getByRole('button')).toHaveText(['重试'])
+  await expect(page.locator('.lost')).not.toContainText('恢复码')
+})
+
 test('AC72_重试连上之后回到原处_并重试原来的请求', async ({ page, api }) => {
   const f = folder('家常菜合集', video('红烧肉.mp4'))
   api.folders = [f]
@@ -342,7 +368,7 @@ test('AC72_重试连上之后回到原处_并重试原来的请求', async ({ pa
   await expect(page.locator('.sub h1')).toBeAttached() // the page stays below it
   api.blocked = {}
   api.calls = []
-  await page.clock.install()
+  await stopClock(page)
   await page.locator('.lost').getByRole('button', { name: '重试' }).click()
   await expect(lost(page)).toHaveCount(0)
   await expect(page.locator('.sub h1')).toHaveText('家常菜合集')
@@ -359,7 +385,7 @@ for (const [name, failure, text] of errors) {
     await opened(page)
     api.asked = []
     api.fail = () => failure
-    await page.clock.install()
+    await stopClock(page)
     await page.reload()
     await expect(page.locator('.screen')).toContainText(text)
     await expect(page.getByRole('button')).toHaveText(['重试'])
@@ -378,7 +404,7 @@ test('AC73_域名通但启动请求没有应答_满十秒显示网络异常_迟�
   await opened(page)
   const [late, open] = gate()
   api.hold = call => (call === 'GET /me' ? late : undefined)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await expect(page.locator('.brand')).toBeVisible()
   await page.clock.runFor(3100)
@@ -395,7 +421,7 @@ test('AC73_启动请求先有应答_不等domains', async ({ page, api }) => {
   const [late, open] = gate()
   api.hold = call => (call === 'GET /domains' ? late : undefined)
   api.move(NEW)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await running(page)
   await page.clock.runFor(3100)
@@ -430,7 +456,7 @@ test('AC73_连上之后backup才给出新地址_不打断_下次再去', async (
   api.move(NEW)
   api.lists[OLD] = 'nothing'
   api.hold = (call, origin) => (call === 'GET /me' ? me : origin !== OLD && origin !== NEW ? backup : call === 'GET /domains' && origin === OLD ? new Promise(() => {}) : undefined)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
   await expect(connecting(page)).toBeVisible()
@@ -450,7 +476,7 @@ test('AC73_启动请求先有应答_domains随后失败_不显示连接失败页
   const [me, answerMe] = gate(), [domains, answerDomains] = gate()
   api.hold = call => (call === 'GET /me' ? me : call === 'GET /domains' ? domains : undefined)
   for (const b of BACKUPS) api.blocked[new URL(b).origin] = 'refused'
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await page.clock.runFor(3100)
   await expect(connecting(page)).toBeVisible()
@@ -487,16 +513,11 @@ test('AC74_带着恢复码到达_登录原来的账号_不新建用户', async (
   const code = api.recovery.replaceAll('-', '')
   await page.evaluate(() => localStorage.clear())
   api.calls = []
-  // Where the page is at the moment there is something to see.
-  await page.addInitScript(() => new MutationObserver((_, o) => {
-    if (!document.querySelector('.brand')) return
-    ;(window as any).drawnAt = location.href
-    o.disconnect()
-  }).observe(document, { childList: true, subtree: true }))
+  await watchAddress(page)
   await page.goto('about:blank')
   await page.goto(`${NEW}/#rc=${code}`)
   await running(page)
-  expect(await page.evaluate(() => (window as any).drawnAt)).toMatch(new RegExp(`^${NEW}/(#/)?$`))
+  expect(await drawnAt(page)).toMatch(new RegExp(`^${NEW}/(#/)?$`))
   expect(page.url()).toBe(`${NEW}/#/`)
   expect(await local(page, 'recovery_code')).toBe(code)
   expect(api.calls.filter(c => c.startsWith('POST'))).toEqual(['POST /sessions'])
@@ -614,7 +635,7 @@ test('AC80_没取到find_显示加载失败和重试', async ({ page, api }) => 
 test('AC80_find满十秒没有应答_显示加载失败', async ({ page, api }) => {
   await opened(page)
   api.hold = call => (call === 'GET /domains' ? new Promise(() => {}) : undefined)
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await running(page)
   await expect(page.locator('.discover .loading')).toBeVisible()
@@ -653,9 +674,11 @@ for (const bad of ['http://drive-b.test', 'https://drive-b.test/x', 'drive-b.tes
 test('AC81_连接失败页的重试_仍然问apk给的地址', async ({ page, api }) => {
   await opened(page)
   api.blocked = { [OLD]: 'refused', [NEW]: 'refused', [new URL(BACKUPS[0]).origin]: 'refused', [new URL(BACKUPS[1]).origin]: 'refused' }
+  await watchAddress(page)
   await page.goto('about:blank')
   await page.goto(`${OLD}/#apk=${NEW}`)
   await expect(lost(page)).toBeVisible()
+  expect(await drawnAt(page)).toMatch(new RegExp(`^${OLD}/(#/)?$`))
   api.move(NEW)
   delete api.blocked[NEW]
   await again(page).click()
@@ -698,18 +721,28 @@ for (const [name, forge] of forged) {
 
 test('Rule_OnlySignedNewerListCounts_公钥只认本域名给的', async ({ page, api, context }) => {
   await opened(page)
-  // An error, or a key that is none, leaves the one on the phone alone.
-  for (const spoil of [() => (api.fail = call => (call === 'GET /domains' ? [500, 'INTERNAL'] : undefined)), () => { api.fail = () => undefined; api.key = 'AAAA' }]) {
-    spoil()
+  const before = await local(page, 'domains')
+  // An error, whatever comes with it, or a key that is none, leaves the one on the phone alone.
+  const other = { key: publicKey('08'.repeat(32)), list: signed({ v: 9, drive: NEW, backups: BACKUPS, mail: 'evil@example.com' }, '08'.repeat(32)), find: api.find }
+  for (const answer of [{ status: 500, json: other }, { json: { ...other, key: 'AAAA' } }]) {
+    await page.route(`${OLD}/api/v1/domains`, r => r.fulfill(answer), { times: 1 })
     await page.reload()
     await running(page)
     await page.waitForTimeout(300)
-    expect(await local(page, 'domain_key')).toBe(vector.key)
+    expect([await local(page, 'domain_key'), await local(page, 'domains')]).toEqual([vector.key, before])
+    await expect(page.locator('iframe')).toHaveCount(answer.status ? 0 : 1)
   }
-  // Another domain is only asked whether it is there.
-  api.move(NEW)
-  api.key = publicKey('08'.repeat(32))
+  // The address from the APK is a backup: its list counts if our key signed it, its own key does not.
+  await page.route(`${NEW}/api/v1/domains`, r => r.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: other }))
   api.blocked[OLD] = 'refused'
+  await page.goto('about:blank')
+  await page.goto(`${OLD}/#apk=${NEW}`)
+  await expect(lost(page)).toBeVisible()
+  expect([await local(page, 'domain_key'), await local(page, 'domains')]).toEqual([vector.key, before])
+  await page.unroute(`${NEW}/api/v1/domains`)
+  // The domain it goes to is only asked whether it is there.
+  api.move(NEW)
+  api.key = other.key
   await page.reload()
   await page.waitForURL(`${NEW}/**`)
   expect((await kept(context, OLD)).domain_key).toBe(vector.key)
@@ -807,7 +840,7 @@ test('Rule_NoCodeNoJump_三秒显示连接中_十秒显示连接失败_迟到的
   const [first, answerFirst] = gate(), [second, answerSecond] = gate()
   const waits = [first, second]
   api.hold = call => (call === 'POST /users' ? waits.shift() : undefined)
-  await page.clock.install()
+  await stopClock(page)
   await page.goto(OLD)
   await page.clock.runFor(2000)
   await expect(connecting(page)).toHaveCount(0)
@@ -919,10 +952,36 @@ test('回到前台_点了重试还在等的时候_停在连接失败页的时候
   expect(api.urls()).toEqual([])
 })
 
+test('重新登录的时候_还没到的find和清单照样用', async ({ page, api }) => {
+  await opened(page)
+  api.session = 'taken by another device'
+  const [late, answer] = gate()
+  api.hold = call => (call === 'GET /domains' ? late : undefined)
+  await stopClock(page)
+  await page.reload()
+  await page.getByRole('button', { name: '重新登录' }).click()
+  await running(page)
+  await expect(page.locator('iframe')).toHaveCount(0)
+  answer()
+  await expect(page.locator('iframe')).toHaveAttribute('src', api.find)
+  await page.clock.runFor(10100) // by which a login has to be answered: this one was
+  await running(page)
+
+  api.session = 'taken by another device'
+  const [later, answerLater] = gate()
+  api.hold = (call, origin) => (call === 'GET /domains' && origin === OLD ? later : undefined)
+  api.move(NEW)
+  await page.reload()
+  await page.getByRole('button', { name: '重新登录' }).click()
+  await running(page)
+  answerLater()
+  await jumped(page)
+})
+
 test('重新登录没有应答_满十秒显示网络异常_由重试找到新地址', async ({ page, api }) => {
   await opened(page)
   api.session = 'taken by another device'
-  await page.clock.install()
+  await stopClock(page)
   await page.reload()
   await expect(page.getByText('账号已在其他设备登录')).toBeVisible()
   api.move(NEW)
@@ -932,9 +991,25 @@ test('重新登录没有应答_满十秒显示网络异常_由重试找到新地
   await page.clock.runFor(10100)
   await expect(page.getByText('网络异常')).toBeVisible()
   await again(page).click()
+  await page.waitForTimeout(300)
+  await expect(page.locator('.brand')).toBeVisible() // and not what became of the login that was given up
   await page.clock.runFor(3100)
   await jumped(page)
   expect(api.usersCreated).toBe(1)
+})
+
+test('清单里的地址和本域名写法不同_还是本域名', async ({ page, api }) => {
+  await opened(page)
+  api.move('HTTP://LOCALHOST:4173')
+  await page.reload()
+  await running(page)
+  await expect.poll(() => local(page, 'domains')).toBe(api.list)
+  api.asked = []
+  await page.reload() // now it is the first address to ask
+  await running(page)
+  await page.waitForTimeout(300)
+  expect(api.urls()).toEqual([OLD])
+  expect(await local(page, 'session_token')).toBe(api.session)
 })
 
 test('drive换回以前用过的域名_自动登录', async ({ page, api }) => {
