@@ -37,9 +37,12 @@ type Handler struct {
 	changed chan struct{} // tells Publish that current holds another list
 }
 
-// StaticHost and VideoHost are the ones in use now, at most 10 seconds behind the table.
+// Current is what is in use, at most 10 seconds behind the table, or further if what the table says was refused.
+func (h *Handler) Current() Row { return *h.current.Load() }
+
 func (h *Handler) StaticHost() string { return h.current.Load().Static }
 func (h *Handler) VideoHost() string  { return h.current.Load().Video }
+func (h *Handler) FindHost() string   { return h.current.Load().Find }
 
 // Domains is what a shell asks its own drive domain and the one it is about to move to.
 func (h *Handler) Domains(w http.ResponseWriter, r *http.Request) {

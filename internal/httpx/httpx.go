@@ -33,7 +33,11 @@ var (
 	ErrNotFound         = &AppError{Code: "NOT_FOUND", Status: http.StatusNotFound, Message: "不存在"}
 	ErrNotSavable       = &AppError{Code: "NOT_SAVABLE", Status: http.StatusConflict, Message: "该文件夹暂不可保存"}
 	ErrRateLimited      = &AppError{Code: "RATE_LIMITED", Status: http.StatusTooManyRequests, Message: "请求太频繁"}
-	ErrKolLoginFailed   = &AppError{Code: "KOL_LOGIN_FAILED", Status: http.StatusUnauthorized, Message: "账号或密码错误"}
+	ErrLoginFailed      = &AppError{Code: "LOGIN_FAILED", Status: http.StatusUnauthorized, Message: "账号或密码错误"}
+	ErrCodeWrong        = &AppError{Code: "CODE_WRONG", Status: http.StatusUnauthorized, Message: "验证码不对"}
+	ErrAccountDisabled  = &AppError{Code: "ACCOUNT_DISABLED", Status: http.StatusForbidden, Message: "账号已停用"}
+	ErrAccountTaken     = &AppError{Code: "ACCOUNT_TAKEN", Status: http.StatusConflict, Message: "账号名已经有人用了"}
+	ErrNotReachable     = &AppError{Code: "NOT_REACHABLE", Status: http.StatusConflict, Message: "新地址没有通过检查"}
 	ErrFolderHasPost    = &AppError{Code: "FOLDER_HAS_POST", Status: http.StatusConflict, Message: "文件夹已挂了帖子"}
 	ErrInvalidState     = &AppError{Code: "INVALID_STATE", Status: http.StatusConflict, Message: "当前状态不允许这个操作"}
 	errInternal         = &AppError{Code: "INTERNAL", Status: http.StatusInternalServerError, Message: "服务端错误"}
@@ -119,8 +123,8 @@ func CheckOrigin(next http.Handler) http.Handler {
 }
 
 type reqInfo struct {
-	id            string
-	userID, kolID uint64
+	id                     string
+	userID, kolID, staffID uint64
 }
 
 type infoKey struct{}
@@ -136,6 +140,13 @@ func SetUserID(ctx context.Context, id uint64) {
 func SetKolID(ctx context.Context, id uint64) {
 	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
 		info.kolID = id
+	}
+}
+
+// SetStaffID records the id of a reviewer or admin for the request log line.
+func SetStaffID(ctx context.Context, id uint64) {
+	if info, ok := ctx.Value(infoKey{}).(*reqInfo); ok {
+		info.staffID = id
 	}
 }
 
@@ -175,6 +186,9 @@ func Log(next http.Handler) http.Handler {
 		}
 		if info.kolID != 0 {
 			attrs = append(attrs, "kol_id", info.kolID)
+		}
+		if info.staffID != 0 {
+			attrs = append(attrs, "staff_id", info.staffID)
 		}
 		slog.Info("request", attrs...)
 	})

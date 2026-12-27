@@ -55,12 +55,12 @@ func TestRule_NewUploadReplacesOld(t *testing.T) {
 	if w := we.patch(c.Header().Get("Location"), 0, png); w.Code != http.StatusNoContent {
 		t.Fatalf("new upload = %d %s", w.Code, w.Body)
 	}
-	if st := we.postStatus(post["id"].(string)); st != 5 {
-		t.Fatalf("post status %d, want 5", st)
+	if st := we.postStatus(post["id"].(string)); st != 4 {
+		t.Fatalf("post status %d, want 4", st)
 	}
 }
 
-// A post is published once every image is stored and its size written ("图片帖什么时候算传齐"). The post's row
+// A post goes in for review once every image is stored and its size written ("图片帖什么时候算传齐"). The post's row
 // lock keeps images that finish together from overwriting each other's size.
 func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	we := newWorkerEnv(t)
@@ -113,9 +113,9 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	if n := len(we.static.Keys(we.postPrefix(id) + "img/2")); n != 2 || we.postStatus(id) != 1 {
 		t.Fatalf("%d objects of image 2, post status %d; want 2 and 1", n, we.postStatus(id))
 	}
-	we.runQueue(we.w, func() bool { return we.postStatus(id) == 5 })
+	we.runQueue(we.w, func() bool { return we.postStatus(id) == 4 })
 	if got := we.mediaSizes(id); got != "5x6 64x48 64x48" {
-		t.Fatalf("published with sizes %s", got)
+		t.Fatalf("sent in with sizes %s", got)
 	}
 
 	// The same for a video.
@@ -123,16 +123,14 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	post, tokens = we.kolPost(k, we.kolFolder(k, "v"), "", 2, 1)
 	id = post["id"].(string)
 	we.upload(tokens[0], mp4)
-	we.db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool {
-		return strings.HasPrefix(q, "UPDATE posts SET media_sizes = ?")
-	}, false))
+	we.db.setFault(failOnce(statusUpdate("posts", 4), false))
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
 	we.db.setFault(nil)
 	if n := len(we.static.Keys(we.postPrefix(id))); n != 2 || we.postStatus(id) != 2 {
 		t.Fatalf("%d objects of the video, post status %d; want 2 and 2", n, we.postStatus(id))
 	}
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	if got := we.mediaSizes(id); we.postStatus(id) != 5 || got == "-" {
+	if got := we.mediaSizes(id); we.postStatus(id) != 4 || got == "-" {
 		t.Fatalf("processed again: status %d, sizes %s", we.postStatus(id), got)
 	}
 }
@@ -151,12 +149,14 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 	}
 
 	sideways := withExif(t, makeImage(t, "s.jpg", 400, 300), exifOrientation, 6)
-	_, tokens := we.kolPost(k, we.kolFolder(k, "images"), "", 1, 2)
+	images := we.kolFolder(k, "images")
+	_, tokens := we.kolPost(k, images, "", 1, 2)
 	for i, img := range [][]byte{sideways, makeImage(t, "wide.png", 4096, 1000)} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
+	we.pass(images)
 	p := feedPost()
 	if got := sizesOf(p); got != "300x400 2048x500" || p["video_poster_url"] != nil {
 		t.Fatalf("images: sizes %s, poster %v", got, p["video_poster_url"])
@@ -180,6 +180,7 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 			t.Fatalf("%s = %d %s", c.name, w.Code, w.Body)
 		}
 		we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
+		we.pass(we.folderOfPost(post["id"].(string)))
 		p := feedPost()
 		if p["id"] != post["id"] || sizesOf(p) != c.want {
 			t.Fatalf("%s: post %v has sizes %s, want %s", c.name, p["id"], sizesOf(p), c.want)
@@ -331,7 +332,7 @@ func TestRule_ImageLimits(t *testing.T) {
 			if w.Code != c.status {
 				t.Fatalf("%s = %d %s", c.name, w.Code, w.Body)
 			}
-			want = 5
+			want = 4
 		} else {
 			expectTusErr(t, w, c.status, "MEDIA_INVALID")
 		}

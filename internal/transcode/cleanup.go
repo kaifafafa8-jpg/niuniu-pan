@@ -124,7 +124,7 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 }
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
-// video that is gone or never became playable, avatar files that are not the KOL's current one, cover
+// video that is gone, failed or never uploaded, avatar files that are not the KOL's current one, cover
 // files that are not the video's current one, and media of posts that are gone or failed.
 // Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
 // alert is logged; with DeleteOrphans off it only logs what it would delete.
@@ -203,8 +203,8 @@ func orphansByPage(ctx context.Context, b media.Bucket, prefix string, cutoff ti
 // errTooMany stops a listing once the sweep is over its cap anyway.
 var errTooMany = errors.New("over the orphan cap")
 
-// orphanPosts lists old post media whose post is gone or failed. Posts uploading, processing, published
-// or hidden keep theirs. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
+// orphanPosts lists old post media whose post is gone or failed; every other post keeps its own, a refused one too, since
+// its KOL edits it. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
 // not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
 // media. A key with no post id in it is an orphan.
 func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
@@ -245,8 +245,8 @@ func postIDOf(key string) (uint64, bool) {
 	return parseID(s)
 }
 
-// orphanSegments lists old segments of videos that are neither queued (segments may be uploading right
-// now) nor playable. A video's segments span pages, so its verdict is kept across them. Keys with no
+// orphanSegments lists old segments of videos that are gone, failed or were never uploaded. While a video is queued its
+// segments may be on their way right now, and one that was turned down is still looked at by its reviewer. A video's segments span pages, so its verdict is kept across them. Keys with no
 // video id are left alone.
 func (w *Worker) orphanSegments(ctx context.Context, cutoff time.Time) ([]string, error) {
 	known := map[uint64]bool{} // id -> orphan
@@ -263,8 +263,8 @@ func (w *Worker) orphanSegments(ctx context.Context, cutoff time.Time) ([]string
 			return nil, err
 		}
 		for _, id := range ids {
-			st := statuses[id]
-			known[id] = st != videoQueued && st != videoPlayable
+			st := statuses[id] // 0 when it is gone
+			known[id] = st < videoQueued || st == videoFailed
 		}
 		var out []string
 		for _, o := range page {

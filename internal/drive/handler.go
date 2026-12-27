@@ -255,9 +255,9 @@ func parseID(w http.ResponseWriter, r *http.Request, s string) (uint64, bool) {
 	return id, true
 }
 
-// playTTL is how long a play URL, and every URL it leads to, stays valid. Membership is judged only when
+// PlayTTL is how long a play URL, and every URL it leads to, stays valid. Membership is judged only when
 // /play issues it, so this is also the grace an expiring member gets for a playback already started.
-const playTTL = 6 * time.Hour
+const PlayTTL = 6 * time.Hour
 
 // Play issues the signed m3u8 URL, to members only. Ban was checked by the middleware. The video must be
 // playable and in a folder this user saved, so a member cannot walk sequential ids into folders they never
@@ -283,7 +283,7 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrMemberRequired)
 		return
 	}
-	exp := now.Add(playTTL)
+	exp := now.Add(PlayTTL)
 	vid, uid, e := strconv.FormatUint(videoID, 10), strconv.FormatUint(u.ID, 10), strconv.FormatInt(exp.Unix(), 10)
 	q := url.Values{"uid": {uid}, "sid": {u.Sid()}, "exp": {e}, "sig": {sign.Sign(h.M3u8Key, vid, uid, u.Sid(), e)}}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -324,7 +324,7 @@ func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
 	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, idStr, p.uid, p.sid, p.exp)}}
 	keyURL := "https://" + r.Host + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
 	videoHost := h.VideoHost()
-	out, err := rewritePlaylist(*playlist, keyURL, func(n int) string {
+	out, err := RewritePlaylist(*playlist, keyURL, func(n int) string {
 		return media.SegmentURL(videoHost, h.VideoAuthKey, p.videoID, n, p.expAt)
 	})
 	if err != nil {
@@ -409,7 +409,7 @@ func (h *Handler) authorizeHLS(w http.ResponseWriter, r *http.Request, p hlsPara
 
 var errBadPlaylist = errors.New("stored playlist has a segment without #EXTINF")
 
-// rewritePlaylist turns the transcoder's stored playlist into what a player gets: every #EXT-X-KEY is
+// RewritePlaylist turns the transcoder's stored playlist into what a player gets: every #EXT-X-KEY is
 // replaced by one pointing at keyURL, the n-th segment (0-based, matching MEDIA-SEQUENCE 0 and the IV
 // derived from it) becomes segURL(n), and the list always ends with #EXT-X-ENDLIST.
 //
@@ -417,7 +417,7 @@ var errBadPlaylist = errors.New("stored playlist has a segment without #EXTINF")
 // stored URIs are ignored because the n-th segment is uploaded as videos/{id}/{n}.ts; no IV attribute is
 // needed (the contract derives the IV from the sequence number, so any stored IV= is dropped with its
 // #EXT-X-KEY line); MPEG-TS segments only, so no #EXT-X-MAP.
-func rewritePlaylist(stored, keyURL string, segURL func(n int) string) (string, error) {
+func RewritePlaylist(stored, keyURL string, segURL func(n int) string) (string, error) {
 	var b strings.Builder
 	sc := bufio.NewScanner(strings.NewReader(stored))
 	keyWritten, haveInf := false, false

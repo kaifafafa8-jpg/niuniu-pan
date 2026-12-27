@@ -38,7 +38,7 @@ async function once(name, make) {
   }
   return to
 }
-const original = key => once(`${key}.jpg`, async to => {
+export const original = key => once(`${key}.jpg`, async to => {
   const [set, id] = photos[key]
   const res = await fetch(`https://open-images-dataset.s3.amazonaws.com/${set}/${id}.jpg`)
   if (!res.ok) throw new Error(`${key}: ${res.status}`)

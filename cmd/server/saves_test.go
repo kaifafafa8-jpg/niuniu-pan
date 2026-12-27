@@ -33,10 +33,20 @@ func (e *env) folderWithPost(postStatus int) (kolID, folderID string) {
 		fmt.Sprintf("kol%d-%d", kolSeq, time.Now().UnixNano()), fmt.Sprintf("KOL %d", kolSeq), e.now)
 	f := e.exec(`INSERT INTO folders (kol_id, name, created_at) VALUES (?, 'folder', ?)`, k, e.now)
 	if postStatus != 0 {
-		e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
-			VALUES (?, ?, 't', 0, 0, ?, ?)`, k, f, postStatus, e.now)
+		e.addPost(fmt.Sprint(k), fmt.Sprint(f), postStatus)
 	}
 	return fmt.Sprint(k), fmt.Sprint(f)
+}
+
+// addPost inserts a text post in any status, those that only a verdict gives included.
+func (e *env) addPost(kolID, folderID string, status int) string {
+	e.t.Helper()
+	var publishedAt, grade any
+	if status == 5 || status == 6 || status == 8 {
+		publishedAt, grade = e.now, 4
+	}
+	return fmt.Sprint(e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, published_at, grade, created_at)
+		VALUES (?, ?, 't', 0, 0, ?, ?, ?, ?)`, kolID, folderID, status, publishedAt, grade, e.now))
 }
 
 func (e *env) addVideo(folderID, title string, status int) string {
@@ -87,7 +97,7 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "folder")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	st, out := e.save(u.token, f)
 	expectSaved(t, st, out)
 
@@ -379,7 +389,7 @@ func TestAC51_FolderShownBeforeSaving(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	var vids []string
 	for i := range 21 {
 		vids = append(vids, e.addVideo(f, fmt.Sprint(i), 3))
@@ -431,7 +441,7 @@ func TestRule_FolderPreview(t *testing.T) {
 		st, out := preview(other, f)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
-	for _, status := range []int{0, 1, 2, 3} {
+	for _, status := range []int{0, 1, 2, 3, 4, 7, 8} {
 		_, g := e.folderWithPost(status)
 		st, out := preview(saver, g)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
@@ -440,6 +450,16 @@ func TestRule_FolderPreview(t *testing.T) {
 		st, out := preview(saver, id)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
+	// Taken down, it is empty for those who saved it too.
+	k := e.newKol()
+	g := e.folderOfPost(e.published(k))
+	e.addVideo(g, "v", 3)
+	e.save(saver.token, g)
+	e.change(g, 0)
+	if st, out := preview(saver, g); st != http.StatusOK || out["video_count"] != 0.0 || len(out["videos"].([]any)) != 0 {
+		t.Fatalf("taken down = %d %v", st, out)
+	}
+	e.exec(`DELETE FROM user_saves WHERE folder_id = ?`, g)
 	// Looking is not opening.
 	if s := e.list(saver.token, "/api/v1/saves")[0]; s["has_update"] != true || s["seen_at"] != s["saved_at"] {
 		t.Fatalf("after the previews: %v", s)
@@ -555,7 +575,7 @@ func TestRule_UpdateMark(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	a, b := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
 	c := e.addVideo(f, "transcoding", 2) // its upload began before the save, and will not be ready until after it
 	e.save(u.token, f)

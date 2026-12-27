@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>牛牛网盘 三个后台（演示）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; font: 13px/1.5 -apple-system, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; }
+  #bar { display: flex; flex: none; gap: 4px; align-items: center; height: 40px; padding: 0 12px; background: #1f1e1d; color: #b8b5aa; white-space: nowrap; }
+  #bar button { padding: 4px 10px; border: 1px solid transparent; border-radius: 6px; background: none; color: #e9e6dc; font: inherit; cursor: pointer; }
+  #bar button:hover { background: #3a3835; }
+  #bar .tab { font-weight: 600; }
+  #bar .tab.on { background: #faf9f5; color: #1f1e1d; }
+  #bar .act { border-color: #55524c; }
+  #bar i { width: 1px; height: 20px; margin: 0 8px; background: #55524c; }
+  #bar .end { margin-left: auto; }
+  #said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  iframe { flex: 1; min-height: 0; width: 100%; border: none; background: #faf9f5; }
+  iframe[hidden] { display: none; }
+  #said:not(:empty) { color: #f2c9a8; }
+</style>
+</head>
+<body>
+<div id="bar"><span>演示</span><i></i></div>
+</body>
+</html>

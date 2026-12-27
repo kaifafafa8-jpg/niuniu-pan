@@ -23,7 +23,8 @@ async function load(cursor = '') {
   busy = true
   failed.value = false
   if (!cursor) {
-    loadFollowed()
+    // Not for the page of a KOL: the row under it would come back in another order.
+    if (!props.own || !followed.value) loadFollowed()
     emit('fresh')
   }
   try {

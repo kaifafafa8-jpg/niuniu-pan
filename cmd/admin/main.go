@@ -1,7 +1,9 @@
 // Command admin is the operator CLI (contract D4). It runs on the server and is never exposed over HTTP.
 //
-//	admin kol create --account A --name N [--fans-base 0]   (password on stdin)
-//	admin kol set --id ID [--password] [--fans-base N]      (--password reads the new one from stdin)
+//	admin staff create --account A --name N       (an admin; reviewers and KOLs are made in the admin office)
+//	admin staff reset --account A                 (an admin or a reviewer)
+//	admin staff stop --account A
+//	admin staff start --account A
 //	admin user extend --id ID --days N
 //	admin user set-expiry --id ID --at 2026-12-31T00:00:00Z
 //	admin user ban --id ID
@@ -9,12 +11,9 @@
 //	admin user reset-recovery --id ID
 //	admin domain show
 //	admin domain set [--drive H] [--find H] [--static H] [--video H] [--mail M] [--no-check]
-//
-// Pipe the password in so it never appears in shell history or ps: read -rs P; printf %s "$P" | admin ...
 package main
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"errors"
@@ -22,21 +21,20 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
 
 func main() {
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err == nil {
-		err = run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, db, time.Now)
+		err = run(context.Background(), os.Args[1:], os.Stdout, db, time.Now)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -62,34 +60,28 @@ func openDB(dsn string) (*sql.DB, error) {
 // maxDays keeps the expiry inside DATETIME; no real grant comes close.
 const maxDays = 36500
 
-var errUsage = errors.New("usage: admin kol create|set, admin user extend|set-expiry|ban|unban|reset-recovery, admin domain show|set (see source header)")
+var errUsage = errors.New("usage: admin staff create|reset|stop|start, admin user extend|set-expiry|ban|unban|reset-recovery, admin domain show|set (see source header)")
 
-func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, db *sql.DB, now func() time.Time) error {
+func run(ctx context.Context, args []string, stdout io.Writer, db *sql.DB, now func() time.Time) error {
 	if len(args) < 2 {
 		return errUsage
 	}
 	fs := flag.NewFlagSet(args[0]+" "+args[1], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := new(uint64)
-	if args[0] != "domain" && args[0]+" "+args[1] != "kol create" {
+	if args[0] == "user" {
 		fs.Uint64Var(id, "id", 0, "")
 	}
 	switch args[0] + " " + args[1] {
-	case "kol create":
-		account := fs.String("account", "", "")
-		name := fs.String("name", "", "")
-		fansBase := fs.Uint("fans-base", 0, "")
+	case "staff create", "staff reset", "staff stop", "staff start":
+		account, name := fs.String("account", "", ""), new(string)
+		if args[1] == "create" {
+			name = fs.String("name", "", "")
+		}
 		if err := parse(fs, args[2:], nil); err != nil {
 			return err
 		}
-		return kolCreate(ctx, &kol.Store{DB: db}, stdin, stdout, *account, *name, *fansBase, now())
-	case "kol set":
-		password := fs.Bool("password", false, "")
-		fansBase := fs.Uint("fans-base", 0, "")
-		if err := parse(fs, args[2:], id); err != nil {
-			return err
-		}
-		return kolSet(ctx, &kol.Store{DB: db}, stdin, stdout, *id, *password, flagSet(fs, "fans-base"), *fansBase)
+		return staffCommand(ctx, db, stdout, args[1], *account, *name, now().UTC().Truncate(time.Second))
 	case "user extend":
 		days := fs.Int("days", 0, "")
 		if err := parse(fs, args[2:], id); err != nil {
@@ -126,7 +118,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 		}
 		return domainShow(ctx, &domains.Store{DB: db}, stdout)
 	case "domain set":
-		return report(stdout, domainSet(ctx, &domains.Store{DB: db}, fs, args[2:]), "written; the API service takes it over within 10 seconds, admin domain show tells")
+		return report(stdout, domainSet(ctx, db, fs, args[2:], now().UTC().Truncate(time.Second)), "written; the API service takes it over within 10 seconds, admin domain show tells")
 	}
 	return errUsage
 }
@@ -145,12 +137,6 @@ func parse(fs *flag.FlagSet, args []string, id *uint64) error {
 	return nil
 }
 
-func flagSet(fs *flag.FlagSet, name string) bool {
-	set := false
-	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
-	return set
-}
-
 func report(stdout io.Writer, err error, ok string) error {
 	if err == nil {
 		fmt.Fprintln(stdout, ok)
@@ -158,73 +144,43 @@ func report(stdout io.Writer, err error, ok string) error {
 	return err
 }
 
-func kolCreate(ctx context.Context, s *kol.Store, stdin io.Reader, stdout io.Writer, account, name string, fansBase uint, now time.Time) error {
-	account, name = strings.TrimSpace(account), strings.TrimSpace(name)
-	if account == "" || utf8.RuneCountInString(account) > 64 {
-		return errors.New("--account must be 1-64 characters")
+// staffCommand is the only way to the first admin and to the accounts of admins.
+func staffCommand(ctx context.Context, db *sql.DB, stdout io.Writer, command, account, name string, now time.Time) error {
+	if command == "create" && !staff.ValidAccount(account) {
+		return errors.New("--account must be 3-32 characters of a-z, 0-9 and _")
 	}
-	if name == "" || utf8.RuneCountInString(name) > 32 {
-		return errors.New("--name must be 1-32 characters")
-	}
-	fans, err := fansBaseValue(fansBase)
-	if err != nil {
-		return err
-	}
-	hash, err := readPassword(stdin)
-	if err != nil {
-		return err
-	}
-	id, err := s.Create(ctx, account, name, hash, fans, now)
-	return report(stdout, err, fmt.Sprintf("kol created, id %d", id))
-}
-
-// kolSet applies --password then --fans-base as two statements; each prints when it succeeds,
-// so a failure of the second still shows that the first took effect.
-func kolSet(ctx context.Context, s *kol.Store, stdin io.Reader, stdout io.Writer, id uint64, password, setFans bool, fansBase uint) error {
-	if !password && !setFans {
-		return errors.New("nothing to set: give --password and/or --fans-base")
-	}
-	if password {
-		hash, err := readPassword(stdin)
-		if err == nil {
-			err = s.SetPassword(ctx, id, hash)
-		}
-		if err := report(stdout, err, "password reset, current login ended"); err != nil {
-			return err
+	if command == "create" {
+		var err error
+		if name, err = httpx.Text(name, "name", 1, 32); err != nil {
+			return errors.New("--name must be 1-32 characters")
 		}
 	}
-	if setFans {
-		fans, err := fansBaseValue(fansBase)
-		if err == nil {
-			err = s.SetFansBase(ctx, id, fans)
+	said := "stopped, its login ended"
+	err := staff.Write(ctx, db, 0, now, func(tx *sql.Tx) (string, error) {
+		if command == "create" {
+			password, err := staff.CreateStaff(ctx, tx, account, name, true, now)
+			said = "admin created, temporary password (shown once): " + password
+			return "创建管理员 " + name + "（" + account + "）", err
 		}
-		return report(stdout, err, "fans_base set")
-	}
-	return nil
-}
-
-func fansBaseValue(v uint) (uint32, error) {
-	if v > 1<<32-1 {
-		return 0, errors.New("--fans-base is too large")
-	}
-	return uint32(v), nil
-}
-
-// minPassword is the shortest KOL password (contract v1.2): the KOL back office faces the internet.
-const minPassword = 12
-
-// readPassword takes the first line of stdin, without its line ending, checks its length and bcrypts it.
-func readPassword(stdin io.Reader) (string, error) {
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	pw := strings.TrimRight(line, "\r\n")
-	if pw == "" {
-		return "", errors.New("password must be given on stdin")
-	}
-	if utf8.RuneCountInString(pw) < minPassword {
-		return "", fmt.Errorf("password must be at least %d characters", minPassword)
-	}
-	return kol.HashPassword(pw)
+		var id uint64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM staff WHERE account = ?`, account).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = staff.ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+		if command == "reset" {
+			_, name, password, err := staff.Reset(ctx, tx, staff.Everyone, id)
+			said = "reset, temporary password (shown once): " + password
+			return "重置 " + name + " 的密码和二步验证", err
+		}
+		name, err := staff.SetStopped(ctx, tx, staff.Everyone, id, command == "stop")
+		if command == "start" {
+			said = "started"
+			return "恢复 " + name, err
+		}
+		return "停用 " + name, err
+	})
+	return report(stdout, err, said)
 }

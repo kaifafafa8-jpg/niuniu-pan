@@ -2,6 +2,8 @@
 package sign
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -18,6 +20,25 @@ func Key(master []byte, purpose string) []byte {
 		panic(err) // Only fails for output lengths above 255*32 bytes.
 	}
 	return k
+}
+
+// Seal encrypts with AES-256-GCM: 12 bytes of nonce, then the text and its tag. What is given as bound is not in there,
+// but it takes the same to open.
+func Seal(key, text, bound []byte) []byte { return aead(key).Seal(nil, nil, text, bound) }
+
+// Open fails for everything that Seal has not made with this key.
+func Open(key, sealed, bound []byte) ([]byte, error) { return aead(key).Open(nil, nil, sealed, bound) }
+
+func aead(key []byte) cipher.AEAD {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		panic(err) // only for another length than Key returns
+	}
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		panic(err) // only for a cipher that is not AES
+	}
+	return gcm
 }
 
 // Sign returns base64url(HMAC-SHA256(key, f1|f2|...)).

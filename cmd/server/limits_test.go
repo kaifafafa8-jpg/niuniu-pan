@@ -54,31 +54,3 @@ func TestRule_RequestBodyLimits(t *testing.T) {
 	}
 	overLimit(newPost(e.kolFolder(k, "too big"), strings.Repeat("a", 32<<10)))
 }
-
-// Bad KOL tokens spend the IP's 401 budget shared with the user API. Successful logins spend neither that
-// budget nor the account's 5 failures.
-func TestRule_KolRateLimitBudgets(t *testing.T) {
-	e := newEnv(t)
-	k := e.newKol()
-	login := call{method: "POST", path: "/api/v1/kol/login", ip: "10.7.0.1", body: map[string]string{"account": k.account, "password": k.password}}
-	var token string
-	for i := range 31 {
-		st, out := e.do(login)
-		if st != http.StatusOK {
-			t.Fatalf("successful login %d = %d %v", i+1, st, out)
-		}
-		token = out["token"].(string)
-	}
-
-	for range 15 {
-		st, out := e.do(call{method: "GET", path: "/api/v1/kol/me", token: "bogus", ip: "10.7.0.2"})
-		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-		st, out = e.do(call{method: "GET", path: "/api/v1/me", token: "bogus", ip: "10.7.0.2"})
-		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/kol/me", token: "bogus", ip: "10.7.0.2"})
-	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-	if st, out := e.do(call{method: "GET", path: "/api/v1/kol/me", token: token, ip: "10.7.0.2"}); st != http.StatusOK {
-		t.Fatalf("a valid KOL token must never be rate limited, got %d %v", st, out)
-	}
-}

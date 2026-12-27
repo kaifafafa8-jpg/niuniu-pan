@@ -20,7 +20,9 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 | DNS 记录 | 指向 |
 | --- | --- |
-| `drive`、`find`、`backup`，每一个备用的 drive 和 find，`kol.backend` | 主服务器，各用自己的弹性 IP |
+| `drive`、`find`、`backup`，每一个备用的 drive 和 find | 主服务器，各用自己的弹性 IP |
+| `kol.backend`、`review.backend` | 主服务器，两个合用一个弹性 IP |
+| `admin.backend` | 不解析，见“管理后台只走 SSH 隧道” |
 | 换下来的 drive | 主服务器，用它原来的 IP，或者几个换下来的合用一个 |
 | `upload.backend` | 转码机 |
 | `static` | 阿里云 CDN 给的 CNAME |
@@ -29,24 +31,25 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 先办最慢的两件。**弹性 IP：** AWS 每个区域默认只给 5 个，一开始就不够，去 Service Quotas 申请提高。每个弹性 IP 绑在主服务器网卡的一个内网 IP 上（控制台“管理 IP 地址”里添加），系统里也要配上，`ip a` 看得到才算；Nginx 监听的是这些内网 IP。**static 和 video 的备案：** static 没备案，`oss.static` 就绑不上，转码机一张图片都存不进去。在那之前内部测试可以先建一个香港地域的桶（不要备案），`OSS_HOST` 填 `<桶名>.oss-cn-hongkong.aliyuncs.com`，`OSS_REGION` 填 `cn-hongkong`，`static` 的 CDN 加速区域选“全球（不包含中国内地）”（也不要备案），代码不用改；换回大陆的桶时按“恢复”里的命令把文件拷过去。
 
-每个域名单独申请证书，不要合成一张：证书是公开可查的，合成一张等于公布这几个域名是一家的。没有备用域名时一共 8 张，每个备用域名再加一张（备用的 static 是两张，它也要有 `oss.<备用 static>`）。用 DNS 验证签发；放在服务器上的让签发工具自动续期，传到控制台的（`oss.static`、`static`、`video` 和它们的备用）要自己记到期日，过期的那天所有图片或视频一起打不开。换下来的 drive，证书也要一直续。
+每个域名单独申请证书，不要合成一张：证书是公开可查的，合成一张等于公布这几个域名是一家的。没有备用域名时一共 10 张（`admin.backend` 不解析，也要一张），每个备用域名再加一张（备用的 static 是两张，它也要有 `oss.<备用 static>`）。用 DNS 验证签发；放在服务器上的让签发工具自动续期，传到控制台的（`oss.static`、`static`、`video` 和它们的备用）要自己记到期日，过期的那天所有图片或视频一起打不开。换下来的 drive，证书也要一直续。
 
 ### 数据库（AWS RDS 香港，MySQL 8.4）
 
-安全组只放行主服务器和转码机。用 RDS 的管理员账号执行：
+安全组只放行主服务器和转码机。用 RDS 的管理员账号执行。装过旧版本的测试环境，先停掉两个程序，执行 `DROP DATABASE niuniu;`，再清空视频桶和静态桶（为什么见契约“版本记录”的 v1.13）。`CREATE USER IF NOT EXISTS` 遇到已经有的账号不会改密码，要换密码用 `ALTER USER … IDENTIFIED BY '…'`。
 
 ```sql
 CREATE DATABASE niuniu CHARACTER SET utf8mb4;
-CREATE USER app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
+CREATE USER IF NOT EXISTS app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON niuniu.* TO app;
-CREATE USER backup IDENTIFIED BY '…';  -- 每日备份用
+CREATE USER IF NOT EXISTS backup IDENTIFIED BY '…';  -- 每日备份用
 GRANT SELECT ON niuniu.* TO backup;
 
 -- 下面的要等 API 第一次启动、把表建好之后再执行
-CREATE USER worker IDENTIFIED BY '…';  -- 转码机用
+CREATE USER IF NOT EXISTS worker IDENTIFIED BY '…';  -- 转码机用
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先收回以前给的；GRANT 只会加，不会减
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
-GRANT SELECT, UPDATE ON niuniu.kols TO worker;
-GRANT SELECT, UPDATE, DELETE ON niuniu.posts TO worker;  -- DELETE：帖子编辑完成时删除被取代的旧记录
+GRANT SELECT, UPDATE ON niuniu.posts TO worker;
+GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
 ```
 
 ### 静态桶和 static（阿里云）
@@ -55,7 +58,7 @@ GRANT SELECT, UPDATE, DELETE ON niuniu.posts TO worker;  -- DELETE：帖子编�
 2. 建一个 RAM 用户给两台服务器用，只授权这一个桶的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`、`oss:ListObjects`。
 3. 桶上绑定 `oss.static` 并上传它的证书。
 4. 加 CDN 域名 `static`，源站选这个桶，打开“阿里云 OSS 私有 Bucket 回源”（STS 方式），打开 HTTPS 并上传 `static` 的证书。
-5. CDN 的“修改出站响应头”加 `Access-Control-Allow-Origin: *`，“是否允许重复”选不允许。先加这一条再放流量：对已经缓存的文件，要刷新缓存才生效。没有它，三个网页里所有图片都是空白。
+5. CDN 的“修改出站响应头”加 `Access-Control-Allow-Origin: *`，“是否允许重复”选不允许。先加这一条再放流量：对已经缓存的文件，要刷新缓存才生效。没有它，所有网页里的图片都是空白。
 6. 缓存时间不用设，桶里的文件自带 `Cache-Control`（一年）。“状态码过期时间”里 404 设为 0 秒，否则一个文件在存好之前被人访问过，之后一段时间都打不开。
 7. 打开“忽略参数”：不然在地址后面随便加个 `?1`，就能绕过缓存去刷 OSS 的回源流量。
 8. 设“用量封顶”（按天的流量）和费用预警。封顶会把域名下线，所有图片一起消失，所以要设得比正常用量高一个数量级，只用来挡盗刷；监控有约 10 分钟延迟，这段时间照样计费。
@@ -93,7 +96,7 @@ admin domain show   # 三处都要是 same list as the table。把显示的 key 
 | `MYSQL_DSN` | 例如 `app:pw@tcp(rds-host:3306)/niuniu`；时区参数由程序强制设为 UTC |
 | `DRIVE_HOSTS`、`FIND_HOSTS`、`BACKUP_HOSTS` | 域名名单，用逗号分隔，例如 `pan.example.com,pan2.example.com`，不带 `https://`。备用的、换下来的 drive 都写进去。`BACKUP_HOSTS` 的第一个写进给手机的清单。改名单要重启 |
 | `HELP_MAILS` | 求助邮箱名单，用逗号分隔，用外面的邮箱服务。`admin domain set --mail` 只能换成这里面的 |
-| `BACKEND_HOST` | backend 域名本身，程序由它推导出 `kol.backend` 和 `upload.backend` |
+| `BACKEND_HOST` | backend 域名本身，程序由它推导出 `kol.backend`、`review.backend`、`admin.backend` 和 `upload.backend` |
 | `VIDEO_AUTH_KEY` | video 的 A 型鉴权密钥 |
 | `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节。上线之后不能直接换，见契约“部署”第 7 条 |
 | `CONTENT_MASTER_KEY` | 内容主密钥（版本 1），十六进制，恰好 32 字节。解开 `videos.enc_key`，并推导图片的密钥；转码机用同一把 |
@@ -104,7 +107,7 @@ admin domain show   # 三处都要是 same list as the table。把显示的 key 
 | `OSS_REGION`、`OSS_BUCKET` | 例如 `cn-hangzhou`（前面没有 `oss-`）、桶名。API 用这个桶删除已删或被替换的媒体，以及编辑帖子时复制保留的图片 |
 | `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 上面那个 RAM 用户的密钥 |
 
-三个网页的产物（构建方法见后面三节）放在 `/srv/niuniu/find`、`drive`、`kol`。都是 hash 路由，不需要回退规则。先删掉 Ubuntu 自带的 `/etc/nginx/sites-enabled/default`，否则和下面的默认站点冲突，Nginx 起不来。
+网页的产物（构建方法见后面三节）放在 `/srv/niuniu/find`、`drive`、`kol`、`review`、`admin`。都是 hash 路由，不需要回退规则。先删掉 Ubuntu 自带的 `/etc/nginx/sites-enabled/default`，否则和下面的默认站点冲突，Nginx 起不来。
 
 每个网站只监听自己的那个 IP；认不出的域名，每个 IP 都拒绝握手，不告诉对方这里有哪些网站。否则拿 drive 的域名去连别的 IP 也连得上，备用域名的 IP 就等于提前公开了。下面的 `10.0.0.…` 换成网卡上的内网 IP，`drive`、`find` 这些换成真的域名。
 
@@ -121,12 +124,12 @@ gzip_types text/css application/javascript application/json;
 server {
   listen 443 ssl default_server;
   # 下面每一个 IP 都要在这里写一行
-  listen 10.0.0.11:443 ssl default_server;
-  listen 10.0.0.12:443 ssl default_server;
-  listen 10.0.0.13:443 ssl default_server;
-  listen 10.0.0.14:443 ssl default_server;
-  listen 10.0.0.15:443 ssl default_server;
-  listen 10.0.0.16:443 ssl default_server;
+  listen 10.0.0.11:443 ssl http2 default_server;
+  listen 10.0.0.12:443 ssl http2 default_server;
+  listen 10.0.0.13:443 ssl http2 default_server;
+  listen 10.0.0.14:443 ssl http2 default_server;
+  listen 10.0.0.15:443 ssl http2 default_server;
+  listen 10.0.0.16:443 ssl http2 default_server;
   ssl_reject_handshake on;
 }
 server { listen 80 default_server; return 301 https://$host$request_uri; }
@@ -176,8 +179,24 @@ server {
   ssl_certificate     /etc/nginx/certs/kol.pem;
   ssl_certificate_key /etc/nginx/certs/kol.key;
   root /srv/niuniu/kol;
-  set $csp "";
-  include /etc/nginx/niuniu-site.inc;
+  include /etc/nginx/niuniu-backend.inc;
+}
+server {
+  listen 10.0.0.16:443 ssl http2;
+  server_name review.backend;
+  ssl_certificate     /etc/nginx/certs/review.pem;
+  ssl_certificate_key /etc/nginx/certs/review.key;
+  root /srv/niuniu/review;
+  include /etc/nginx/niuniu-backend.inc;
+}
+# 只监听本机：管理后台不对公网开放。
+server {
+  listen 127.0.0.1:443 ssl http2;
+  server_name admin.backend;
+  ssl_certificate     /etc/nginx/certs/admin.pem;
+  ssl_certificate_key /etc/nginx/certs/admin.key;
+  root /srv/niuniu/admin;
+  include /etc/nginx/niuniu-backend.inc;
 }
 ```
 
@@ -193,8 +212,15 @@ location = /api/v1/domains { include /etc/nginx/niuniu-open.inc; }
 ```nginx
 # /etc/nginx/niuniu-find.inc
 root /srv/niuniu/find;
-# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开。
-set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b";
+# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开；后面两个是后台里的手机框。
+set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b https://review.backend https://admin.backend";
+include /etc/nginx/niuniu-site.inc;
+```
+
+```nginx
+# /etc/nginx/niuniu-backend.inc
+# 三个后台共用。static、video、find 写当前的和每一个备用的。
+set $csp "default-src 'self'; connect-src 'self' https://static https://static-b https://video https://video-b https://upload.backend; img-src 'self' blob:; media-src 'self' blob: https://static https://static-b; frame-src https://find https://find-b; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 include /etc/nginx/niuniu-site.inc;
 ```
 
@@ -227,7 +253,7 @@ proxy_hide_header Access-Control-Allow-Origin;
 add_header Access-Control-Allow-Origin * always;
 ```
 
-drive 的 CSP 里，`connect-src`、`media-src` 放开到任何 https 地址，因为离线网页连同它的 CSP 一起存在手机里，以后新买的域名写不进去；`img-src` 的 `blob:` 是解密后的图片，`media-src` 的 `blob:` 是 hls.js。改了 CSP，要同步改 `web/shell/vite.config.ts`、`web/discover/vite.config.ts` 里测试用的那一份。
+drive 的 CSP 里，`connect-src`、`media-src` 放开到任何 https 地址，因为离线网页连同它的 CSP 一起存在手机里，以后新买的域名写不进去；`img-src` 的 `blob:` 是解密后的图片，`media-src` 的 `blob:` 是 hls.js。改了 CSP，要同步改 `web/shell/vite.config.ts`、`web/discover/vite.config.ts`、`web/backend/vite.config.ts` 里测试用的那一份。
 
 配好之后检查，每加一个备用域名也检查一次：
 
@@ -239,11 +265,63 @@ for ip in <除了 drive 自己的，每一个 IP>; do curl --resolve <drive>:443
 # 两个接口都正好一个 access-control-allow-origin: *。停掉 API 服务再各来一次，502 也要有
 curl -sD - -o /dev/null https://<drive>/api/v1/domains
 curl -sD - -o /dev/null https://<backup>/list
-# frame-ancestors 里有 DRIVE_HOSTS 的每一个
+# frame-ancestors 里有 DRIVE_HOSTS 的每一个，以及 review.backend 和 admin.backend
 curl -sD - -o /dev/null https://<find>/ | grep -i content-security-policy
+# 在自己的电脑上执行：管理后台从外网进不去，每一个都必须失败
+for ip in <主服务器的每一个公网 IP>; do curl --resolve admin.<backend>:443:$ip https://admin.<backend>/; done
 ```
 
 最后在大陆的手机上，把每一个备用域名实际打开一次。
+
+**管理后台只走 SSH 隧道。** 为隧道单独建一个账号，它没有 shell，只能转发到本机的 443：给管理员普通账号的话，每个人都能登录这台放着两把主密钥的机器，还能绕过 Nginx 直接连 API 服务和数据库。
+
+```sh
+useradd --create-home --shell /usr/sbin/nologin tunnel
+install -d -o tunnel -g tunnel -m 700 /home/tunnel/.ssh
+# 每个管理员在自己的电脑上 ssh-keygen -t ed25519 -f ~/.ssh/niuniu，把 niuniu.pub 发来。一人一行；人走了就删掉他那一行
+echo '<niuniu.pub 的内容>' >> /home/tunnel/.ssh/authorized_keys
+cat > /etc/ssh/sshd_config.d/niuniu.conf <<'EOF'
+Match User tunnel
+  AuthenticationMethods publickey
+  ForceCommand /usr/sbin/nologin
+  AllowTcpForwarding local
+  PermitOpen 127.0.0.1:443
+  AllowStreamLocalForwarding no
+  AllowAgentForwarding no
+  X11Forwarding no
+  PermitTTY no
+EOF
+sshd -t && systemctl reload ssh
+```
+
+SSH 只在 kol.backend 的那个 IP 上应答。不关掉别的，每个公网 IP 的 22 端口都会拿出同一把主机密钥，扫一遍就知道这些域名（包括还没启用的备用域名）是同一台机器。用防火墙挡，不用 sshd 的 `ListenAddress`：Ubuntu 24.04 由 systemd 替 sshd 监听，配置里有 `Match` 时，旧一点的 openssh 会不理它。你自己和部署程序的 SSH 也要改用这个 IP。`/etc/nftables.conf` 就是这台机器全部的防火墙规则，加载时会清掉别的，所以不要同时用 ufw；别的端口由 AWS 安全组管。
+
+```sh
+apt-get install -y nftables
+cat > /etc/nftables.conf.new <<'EOF'
+flush ruleset
+table inet ssh_only_here {
+  chain input {
+    type filter hook input priority 0;
+    ip daddr <kol.backend 的内网 IP，ip a 里看到的那个> tcp dport 22 accept
+    tcp dport 22 drop
+  }
+}
+EOF
+# 先定好两分钟后自动换回原来的规则，再加载新的：IP 写错了会把自己关在外面
+nft -c -f /etc/nftables.conf.new && systemd-run --unit=ssh-undo --on-active=2min /usr/sbin/nft -f /etc/nftables.conf && nft -f /etc/nftables.conf.new
+# 两分钟内另开一个窗口，用 kol.backend 的公网 IP 登录，在那里执行下面这条，新规则才留下来。登不上就等它换回去，改好重来
+systemctl stop ssh-undo.timer && mv /etc/nftables.conf.new /etc/nftables.conf && systemctl enable --now nftables
+# 在自己的电脑上执行：每一个都必须连不上
+for ip in <主服务器别的每一个公网 IP>; do nc -vz -w 5 $ip 22; done
+```
+
+管理员的电脑（Mac）：第一条只做一次，第二条每次用之前执行，窗口开着就是连着。然后用浏览器打开 `https://admin.<backend>`。Windows 上把同一行写进 `C:\Windows\System32\drivers\etc\hosts`，第二条不用 `sudo`。
+
+```sh
+echo '127.0.0.1 admin.<backend>' | sudo tee -a /etc/hosts
+sudo ssh -i ~/.ssh/niuniu -N -L 443:127.0.0.1:443 tunnel@<kol.backend 的 IP>
+```
 
 **换域名。** 哪个域名连不上了，就换哪个，不用重启。备用域名没有提前接好就换不过去（见契约“部署”第 10 条）。
 
@@ -252,7 +330,7 @@ admin domain set --drive <备用的 drive>   # find、static、video、求助邮
 sleep 10; admin domain show                # 三处一致才算换好
 ```
 
-换了 drive 之后：重新出描述文件和安装包，换掉下载页和求助邮箱里的；旧的 drive 永远不放手（契约“部署”第 9 条）；再接一个新的备用域名。换了 static 之后，把两台机器的 `OSS_HOST` 换成 `oss.<当前的 static>` 并重启两个程序，转码机上 `ossutil config` 的 endpoint 也换成它；做完之前旧的 static 不能放手，否则图片存不进去，备份也停了。
+换了 drive 之后：重新出描述文件和安装包，换掉下载页和求助邮箱里的；旧的 drive 永远不放手（契约“部署”第 9 条）；再接一个新的备用域名。换下来的 find、static、video 要放手，先从契约“部署”第 9 条列的每一处删掉，三个后台的 CSP（`niuniu-backend.inc`）也在内。换了 static 之后，把两台机器的 `OSS_HOST` 换成 `oss.<当前的 static>` 并重启两个程序，转码机上 `ossutil config` 的 endpoint 也换成它；做完之前旧的 static 不能放手，否则图片存不进去，备份也停了。
 
 换 backup 不用这条命令，两个不能同时换，要隔 30 天（契约“部署”第 11 条）。backup 域名：新的先解析到自己的 IP、申请证书、在 Nginx 里加一段和 `backup` 一样的（默认站点里也加上这个 IP），再写在 `BACKUP_HOSTS` 的第一个，旧的留在后面，重启 API 服务。备份桶：改 `BACKUP_BUCKET`，重启。换完用 `admin domain show` 看，三处一致才算换好。
 
@@ -265,7 +343,7 @@ sleep 10; admin domain show                # 三处一致才算换好
 | 变量 | 说明 |
 | --- | --- |
 | `MYSQL_DSN` | 用 `worker` 账号 |
-| `BACKEND_HOST` | 与 API 相同。tus 入口在 `upload.backend`，只允许 `https://kol.backend` 跨域 |
+| `BACKEND_HOST` | 与 API 相同。tus 入口在 `upload.backend`，只允许 `https://kol.backend` 和 `https://admin.backend`（管理员替 KOL 换头像）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
 | `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子媒体的目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
 | `CONTENT_MASTER_KEY` | 与 API 相同 |
@@ -378,15 +456,25 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 ## 管理员命令
 
-`go build ./cmd/admin`，在服务器上用同一个 `MYSQL_DSN` 运行，用法见 `cmd/admin/main.go` 文件头。密码从标准输入读取。`admin domain` 要能从服务器访问外网：它会连一次新地址。
+`go build ./cmd/admin`，在服务器上用同一个 `MYSQL_DSN` 运行，用法见 `cmd/admin/main.go` 文件头。`admin domain` 要能从服务器访问外网：它会连一次新地址。
 
-## KOL 后台网页（`web/kol`）
+第一个管理员用 `admin staff create --account <账号> --name <名字>` 建，它打印一个临时密码，只显示这一次。用它登录管理后台，设自己的密码、绑定手机上的验证器；审核员和 KOL 之后都在管理后台里建。管理员丢了手机或忘了密码：`admin staff reset --account <账号>`。
 
-Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/kol/dist`。
+## 三个后台的网页（`web/backend`）
 
-部署在 `https://kol.backend/`。KOL 接口只在这个域名上，只接受 `https://kol.backend` 这个来源；这样后台和用户端外壳的浏览器本地存储互相隔离。
+一个包，三个入口：`kol`（KOL 后台）、`review`（审核后台）、`admin`（管理后台），共用的部分在 `shared`。Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/backend/<入口>/dist`。
 
-- 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议）。
+三个入口各自部署在 `https://kol.backend/`、`https://review.backend/`、`https://admin.backend/`，每个后台的接口只在自己的域名上，只接受自己这个来源：浏览器本地存储互相隔离，一个后台的凭证另一个读不到。
+
+端到端测试只有一个文件，测只存在于审核后台页面里、后端测不到的规则：结论先留在页面里 10 秒、换下一条的时机、双击只算一次。后台的其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
+
+```sh
+npx playwright install --with-deps chromium
+npm test
+```
+
+- 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议），`qr`（二步验证的二维码，在浏览器里画，密钥不经过别人），`hls.js`（契约指定，审核员看文件夹里的视频）。开发依赖 `@playwright/test`（端到端测试）。
+- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>` 生成一个文件，双击就能打开，三个后台和【发现】共用一份内存里的示例数据。需要 ffmpeg 和文泉驿正黑字体，还要先在 `web/shell`、`web/discover` 里 `npm ci`；照片和短片第一次构建时联网下载。
 - 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。
 - 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。
 
@@ -452,7 +540,7 @@ node --test --test-concurrency=1 e2e/*.test.ts
 
 部署在 `https://find/`，每一个 find 都是同一份产物。
 
-端到端测试（验收标准 48–50、56、57、67、68 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成。和外壳一样，`npm test` 自己构建一份：
+端到端测试（验收标准 48–50、56、57、67、68、108 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成。和外壳一样，`npm test` 自己构建一份：
 
 ```sh
 npx playwright install --with-deps chromium

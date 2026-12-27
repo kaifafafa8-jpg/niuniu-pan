@@ -38,6 +38,7 @@ export const clip = (author: Kol, text: string) => post(author, text, {
 export class Api {
   posts: Post[] = [] // newest first, as GET /feed returns them
   followed: Kol[] = [] // the latest first, as GET /follows returns them
+  fresh = new Set<Kol>() // who has posted since this user was last on their page
   calls: string[] = []
   files: string[] = [] // asked from the static host, by the end of the address
   // Answers a call in place of the server: an error, or no connection.
@@ -97,9 +98,10 @@ export class Api {
       return answer({ items: all.slice(from, from + 20), next_cursor: from + 20 < all.length ? String(from + 20) : null })
     }
     const author = this.posts.map(p => p.kol).find(k => k.id === id)
+    if (call === `GET /kols/${id}` && known && author) this.fresh.delete(author)
     if (call === `GET /kols/${id}`) return author ? answer({ ...author, fans: author.fans + Number(this.followed.includes(author)), followed: known && this.followed.includes(author) }) : answer({}, 404)
     if (!known) return answer({}, 401)
-    if (call === 'GET /follows') return answer({ items: this.followed })
+    if (call === 'GET /follows') return answer({ items: this.followed.map(k => ({ ...k, has_new: this.fresh.has(k) })) })
     if (sub === 'follow' && author) {
       this.followed = this.followed.filter(k => k !== author)
       if (r.request().method() === 'PUT') this.followed.unshift(author)

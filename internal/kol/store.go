@@ -1,4 +1,4 @@
-// Package kol is the KOL back office: login, profile, folders and their videos (M4), and posts (M5).
+// Package kol is the KOL back office: profile, folders and their videos, and posts (M4).
 package kol
 
 import (
@@ -10,96 +10,18 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/review"
 )
 
-const bcryptCost = 12
-
-var (
-	ErrNotFound      = errors.New("kol not found")
-	ErrAccountExists = errors.New("account already exists")
-)
+var ErrNotFound = errors.New("not found, or not this KOL's")
 
 type Store struct{ DB *sql.DB }
 
-// HashPassword is bcrypt at the contract's cost; bcrypt itself rejects passwords over 72 bytes.
-func HashPassword(password string) (string, error) {
-	h, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
-	return string(h), err
-}
-
-func (s *Store) Create(ctx context.Context, account, name, passwordHash string, fansBase uint32, now time.Time) (uint64, error) {
-	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO kols (account, password_hash, name, fans_base, created_at) VALUES (?, ?, ?, ?, ?)`,
-		account, passwordHash, name, fansBase, now.UTC().Truncate(time.Second))
-	var me *mysql.MySQLError
-	if errors.As(err, &me) && me.Number == 1062 {
-		return 0, ErrAccountExists
-	}
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
-	return uint64(id), err
-}
-
-// SetPassword also clears the login token, so the current session ends at once.
-func (s *Store) SetPassword(ctx context.Context, id uint64, passwordHash string) error {
-	return s.updateOne(ctx, id, `UPDATE kols SET password_hash = ?, token_hash = NULL WHERE id = ?`, passwordHash, id)
-}
-
-func (s *Store) SetFansBase(ctx context.Context, id uint64, fansBase uint32) error {
-	return s.updateOne(ctx, id, `UPDATE kols SET fans_base = ? WHERE id = ?`, fansBase, id)
-}
-
-// updateOne reports ErrNotFound for a missing id; 0 affected rows alone may just mean "unchanged".
-func (s *Store) updateOne(ctx context.Context, id uint64, query string, args ...any) error {
-	res, err := s.DB.ExecContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		return err
-	}
-	var one int
-	err = s.DB.QueryRowContext(ctx, `SELECT 1 FROM kols WHERE id = ?`, id).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	return err
-}
-
 // videoUploading is status 1 of table videos: created, waiting for its file.
 const videoUploading = 1
-
-// Credentials returns the id and bcrypt hash for an account; ErrNotFound when there is no such account.
-func (s *Store) Credentials(ctx context.Context, account string) (uint64, string, error) {
-	var id uint64
-	var hash string
-	err := s.DB.QueryRowContext(ctx, `SELECT id, password_hash FROM kols WHERE account = ?`, account).Scan(&id, &hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", ErrNotFound
-	}
-	return id, hash, err
-}
-
-// SetToken replaces the login token, which ends any other session of this KOL (D5).
-func (s *Store) SetToken(ctx context.Context, id uint64, tokenHash []byte) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE kols SET token_hash = ? WHERE id = ?`, tokenHash, id)
-	return err
-}
-
-func (s *Store) ByToken(ctx context.Context, tokenHash []byte) (uint64, error) {
-	var id uint64
-	err := s.DB.QueryRowContext(ctx, `SELECT id FROM kols WHERE token_hash = ?`, tokenHash).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
-	}
-	return id, err
-}
 
 type profile struct {
 	ID             uint64
@@ -134,11 +56,8 @@ type folderRow struct {
 	CreatedAt time.Time
 }
 
-// Folders lists this KOL's folders by id descending; beforeID 0 means the first page.
+// Folders lists this KOL's folders by id descending.
 func (s *Store) Folders(ctx context.Context, kolID, beforeID uint64, limit int) ([]folderRow, error) {
-	if beforeID == 0 {
-		beforeID = 1<<64 - 1
-	}
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT f.id, f.name, p.id, f.created_at FROM folders f LEFT JOIN posts p ON p.folder_id = f.id
 		 WHERE f.kol_id = ? AND f.id < ? ORDER BY f.id DESC LIMIT ?`, kolID, beforeID, limit)
@@ -251,14 +170,15 @@ type videoRow struct {
 	Status      int
 	SizeBytes   uint64
 	CoverKey    *string
+	Reason      *string
 	CreatedAt   time.Time
 }
 
-const videoColumns = `v.id, v.position, v.title, v.duration_sec, v.status, v.size_bytes, v.cover_key, v.created_at`
+const videoColumns = `v.id, v.position, v.title, v.duration_sec, v.status, v.size_bytes, v.cover_key, v.reason, v.created_at`
 
 func scanVideo(sc interface{ Scan(...any) error }) (videoRow, error) {
 	var v videoRow
-	err := sc.Scan(&v.ID, &v.Position, &v.Title, &v.DurationSec, &v.Status, &v.SizeBytes, &v.CoverKey, &v.CreatedAt)
+	err := sc.Scan(&v.ID, &v.Position, &v.Title, &v.DurationSec, &v.Status, &v.SizeBytes, &v.CoverKey, &v.Reason, &v.CreatedAt)
 	return v, err
 }
 
@@ -370,7 +290,8 @@ func (s *Store) RenameVideo(ctx context.Context, kolID, videoID uint64, title st
 }
 
 // DeleteVideo removes one of this KOL's videos in any status. A transcode still running finds the row
-// gone at its conditional update and removes what it uploaded (concurrency rule 1).
+// gone at its conditional update and removes what it uploaded (concurrency rule 1). Without the newest video users
+// could see, the publish time falls back to that of the one before.
 func (s *Store) DeleteVideo(ctx context.Context, kolID, videoID uint64) error {
 	tx, folderID, err := s.lockVideoFolder(ctx, kolID, videoID)
 	if err != nil {
@@ -385,6 +306,17 @@ func (s *Store) DeleteVideo(ctx context.Context, kolID, videoID uint64) error {
 		if err == nil {
 			err = ErrNotFound
 		}
+		return err
+	}
+	// Only a verdict puts a post online or takes it offline, and that needs the folder too, so no lock is needed here.
+	var postID uint64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM posts WHERE folder_id = ? AND published_at IS NOT NULL`, folderID).Scan(&postID)
+	if err == nil {
+		err = review.SetPublishedAt(ctx, tx, folderID, postID)
+	} else if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	if err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -467,18 +399,19 @@ type postRow struct {
 	discover.PostRow
 	EditID     *uint64 // the post's edit row and its status, nil when there is none
 	EditStatus *int
-	SortTime   time.Time // the last publication, or the creation of a post never published
+	Reason     *string   // why the post, or the edit of one that is online, was turned down
+	SortTime   time.Time // its publish time, or the creation of a post that is not online
 }
 
 const (
 	postSort  = `COALESCE(p.published_at, p.created_at)`
-	postQuery = `SELECT ` + discover.PostColumns + `, e.id, e.status, ` + postSort + discover.PostFrom + `LEFT JOIN posts e ON e.edit_of = p.id `
+	postQuery = `SELECT ` + discover.PostColumns + `, e.id, e.status, COALESCE(p.reason, e.reason), ` + postSort + discover.PostFrom + `LEFT JOIN posts e ON e.edit_of = p.id `
 )
 
 func scanPost(sc interface{ Scan(...any) error }) (postRow, error) {
 	var p postRow
 	var err error
-	p.PostRow, err = discover.ScanPost(sc, &p.EditID, &p.EditStatus, &p.SortTime)
+	p.PostRow, err = discover.ScanPost(sc, &p.EditID, &p.EditStatus, &p.Reason, &p.SortTime)
 	return p, err
 }
 
@@ -532,7 +465,7 @@ type postContent struct {
 
 // CreatePost locks the folder first (concurrency rule 2), so a concurrent folder delete either sees the
 // post or has already removed the folder; uk_folder makes a second post of the folder impossible even
-// so. A text post has no media to wait for and is published at once; any other starts uploading.
+// so. A text post has no files to wait for, so it waits for its review at once.
 func (s *Store) CreatePost(ctx context.Context, kolID, folderID uint64, c postContent, now time.Time) (postRow, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -542,13 +475,13 @@ func (s *Store) CreatePost(ctx context.Context, kolID, folderID uint64, c postCo
 	if err := s.ownsFolder(ctx, tx, kolID, folderID, "FOR UPDATE"); err != nil {
 		return postRow{}, err
 	}
-	status, published := discover.StatusUploading, (*time.Time)(nil)
+	status := discover.StatusUploading
 	if c.MediaType == media.PostText {
-		status, published = discover.StatusPublished, &now
+		status = discover.StatusWaiting
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, media_sizes, status, published_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, kolID, folderID, c.Text, c.MediaType, c.MediaCount, mediaSizes(c.MediaCount, nil), status, published, now)
+		`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, media_sizes, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		kolID, folderID, c.Text, c.MediaType, c.MediaCount, mediaSizes(c.MediaCount, nil), status, now)
 	var me *mysql.MySQLError
 	if errors.As(err, &me) && me.Number == 1062 {
 		return postRow{}, ErrFolderHasPost
@@ -567,9 +500,9 @@ func (s *Store) CreatePost(ctx context.Context, kolID, folderID uint64, c postCo
 	return p, tx.Commit()
 }
 
-// SetHidden switches a post between published (5) and hidden (6) only; published_at stays. The condition sits in the UPDATE, so a post still processing is never touched. The UPDATE
-// takes the post's row lock, which a save holds FOR SHARE while it checks the status: no save lands after
-// a hide committed.
+// SetHidden switches a post between published (5) and hidden (6) only; published_at stays. The condition sits in the
+// UPDATE, so a post in any other status is never touched. The UPDATE takes the post's row lock, which a save holds FOR
+// SHARE while it checks the status: no save lands after a hide committed.
 func (s *Store) SetHidden(ctx context.Context, kolID, postID uint64, hidden bool) (postRow, error) {
 	to := discover.StatusPublished
 	if hidden {
@@ -611,11 +544,9 @@ func (s *Store) SetPinned(ctx context.Context, kolID, postID uint64, pinned bool
 	return s.Post(ctx, kolID, postID)
 }
 
-// lockPost starts a transaction holding this KOL's post FOR UPDATE and deletes the post's edit row, if any
-// (p.EditID): a new edit takes the place of the one before, and deleting a post ends its edit. The post is
-// locked through its folder, the order in which saves and posts.Replace lock too. The edit row is read
-// without a lock and only then: a locking read by edit_of would, for a post without an edit row, lock the
-// gap where other posts' edit rows are inserted (concurrency rule 4).
+// lockPost starts a transaction holding this KOL's post FOR UPDATE. The post is locked through its folder, the order in
+// which saves and verdicts lock too. The edit row is read without a lock and only then: a locking read by edit_of would,
+// for a post without an edit row, lock the gap where other posts' edit rows are inserted (concurrency rule 4).
 func (s *Store) lockPost(ctx context.Context, kolID, postID uint64) (*sql.Tx, postRow, error) {
 	p, err := s.Post(ctx, kolID, postID)
 	if err != nil {
@@ -625,16 +556,13 @@ func (s *Store) lockPost(ctx context.Context, kolID, postID uint64) (*sql.Tx, po
 	if err != nil {
 		return nil, p, err
 	}
-	var live uint64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM posts WHERE folder_id = ? FOR UPDATE`, p.FolderID).Scan(&live)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && live != postID {
+	var current uint64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM posts WHERE folder_id = ? FOR UPDATE`, p.FolderID).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && current != postID {
 		err = ErrNotFound // deleted or replaced since the lookup
 	}
 	if err == nil {
 		p, err = s.post(ctx, tx, kolID, postID)
-	}
-	if err == nil && p.EditID != nil {
-		_, err = tx.ExecContext(ctx, `DELETE FROM posts WHERE id = ?`, *p.EditID)
 	}
 	if err != nil {
 		tx.Rollback()
@@ -643,33 +571,14 @@ func (s *Store) lockPost(ctx context.Context, kolID, postID uint64) (*sql.Tx, po
 	return tx, p, nil
 }
 
-// lockEditable is lockPost for a post that can be edited: published or hidden.
-func (s *Store) lockEditable(ctx context.Context, kolID, postID uint64) (*sql.Tx, postRow, error) {
-	tx, p, err := s.lockPost(ctx, kolID, postID)
-	if err == nil && p.Status != discover.StatusPublished && p.Status != discover.StatusHidden {
-		tx.Rollback()
-		err = ErrInvalidState
+// endEdit deletes the edit row of a post that lockPost holds, if there is one: a new edit takes the place of the one
+// before, and deleting a post ends its edit. It returns the row's id, 0 for none; its files are the caller's to delete.
+func endEdit(ctx context.Context, tx *sql.Tx, p postRow) (uint64, error) {
+	if p.EditID == nil {
+		return 0, nil
 	}
-	return tx, p, err
-}
-
-// RepublishPost edits a post whose media stay: the row changes in place and is published as of now. It
-// also returns the edit row this ended, nil for none; that row's media are the caller's to delete.
-func (s *Store) RepublishPost(ctx context.Context, kolID, postID uint64, text string, now time.Time) (postRow, *uint64, error) {
-	tx, old, err := s.lockEditable(ctx, kolID, postID)
-	if err != nil {
-		return old, nil, err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE posts SET text = ?, status = ?, published_at = ? WHERE id = ?`,
-		text, discover.StatusPublished, now, postID); err != nil {
-		return old, nil, err
-	}
-	p, err := s.post(ctx, tx, kolID, postID)
-	if err != nil {
-		return p, nil, err
-	}
-	return p, old.EditID, tx.Commit()
+	_, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE id = ?`, *p.EditID)
+	return *p.EditID, err
 }
 
 // mediaSizes is posts.media_sizes of a new row with count files, the first of which are done and have the
@@ -681,19 +590,26 @@ func mediaSizes(count int, kept []json.RawMessage) string {
 	return string(b)
 }
 
-// CreateEdit starts an edit that changes the media: a new row waits for them, as a new post does, while the
-// post stays as it is; posts.Replace then puts the row in the post's place. keep lists the post's files that
-// stay; they come first in the new row. It returns the new row's id and, as RepublishPost does, the edit row
-// this ended.
-func (s *Store) CreateEdit(ctx context.Context, kolID, postID uint64, c postContent, keep []int, now time.Time) (uint64, *uint64, error) {
-	tx, p, err := s.lockEditable(ctx, kolID, postID)
+// CreateEdit starts an edit: a new row waits for its files, as a new post does, while the post stays as it is. Every edit
+// is such a row, even if only the text changes, because readers keep the old version until the new one has passed. keep
+// lists the post's files that stay; they come first in the new row. It returns the new row's id and what endEdit does.
+func (s *Store) CreateEdit(ctx context.Context, kolID, postID uint64, c postContent, keep []int, now time.Time) (id, ended uint64, err error) {
+	tx, p, err := s.lockPost(ctx, kolID, postID)
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, err
 	}
 	defer tx.Rollback()
+	switch p.Status {
+	case discover.StatusWaiting, discover.StatusPublished, discover.StatusHidden, discover.StatusRefused:
+	default:
+		return 0, 0, ErrInvalidState
+	}
+	if ended, err = endEdit(ctx, tx, p); err != nil {
+		return 0, 0, err
+	}
 	var old []json.RawMessage
 	if err := json.Unmarshal(p.MediaSizes, &old); err != nil {
-		return 0, nil, err
+		return 0, 0, err
 	}
 	kept := []json.RawMessage{}
 	for _, n := range keep {
@@ -703,17 +619,48 @@ func (s *Store) CreateEdit(ctx context.Context, kolID, postID uint64, c postCont
 		`INSERT INTO posts (kol_id, text, media_type, media_count, media_sizes, status, edit_of, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		kolID, c.Text, c.MediaType, c.MediaCount, mediaSizes(c.MediaCount, kept), discover.StatusUploading, postID, now)
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, err
 	}
-	id, err := res.LastInsertId()
+	n, err := res.LastInsertId()
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, err
 	}
-	return uint64(id), p.EditID, tx.Commit()
+	return uint64(n), ended, tx.Commit()
+}
+
+// SendEdit is the second half of an edit, when the files it keeps are in place. complete: nothing is left to upload, so
+// the edit waits for its review from now on, and takes the place of a post that is not online, which has no readers to
+// keep the old version for. While files are missing the old one stays, because they may never come. It returns the post as
+// its KOL now sees it and the id of the row that is gone, 0 for none, whose files are the caller's to delete. ErrNotFound:
+// the post is gone, or was edited once more.
+func (s *Store) SendEdit(ctx context.Context, kolID, postID, editID uint64, complete bool) (p postRow, gone uint64, err error) {
+	tx, p, err := s.lockPost(ctx, kolID, postID)
+	if err != nil {
+		return p, 0, err
+	}
+	defer tx.Rollback()
+	if p.EditID == nil || *p.EditID != editID {
+		return p, 0, ErrNotFound
+	}
+	if complete {
+		if _, err := tx.ExecContext(ctx, `UPDATE posts SET status = ? WHERE id = ?`, discover.StatusWaiting, editID); err != nil {
+			return p, 0, err
+		}
+		if p.PublishedAt == nil {
+			if err := review.Replace(ctx, tx, p.FolderID, postID, editID, p.PinnedAt); err != nil {
+				return p, 0, err
+			}
+			postID, gone = editID, postID
+		}
+	}
+	if p, err = s.post(ctx, tx, kolID, postID); err != nil {
+		return p, 0, err
+	}
+	return p, gone, tx.Commit()
 }
 
 // DropEdit deletes an edit row whose edit could not be carried out. It reports false when the row is gone or
-// has become the post after all (the answer of the replacement's commit was lost): its media then stay.
+// has become the post after all (the answer of the commit was lost): its files then stay.
 func (s *Store) DropEdit(ctx context.Context, editID uint64) (bool, error) {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM posts WHERE id = ? AND edit_of IS NOT NULL`, editID)
 	if err != nil {
@@ -723,18 +670,20 @@ func (s *Store) DropEdit(ctx context.Context, editID uint64) (bool, error) {
 	return n == 1, err
 }
 
-// DeletePost removes the post in any status (D8), and with it a running edit, whose row it returns (nil for
-// none). The folder and its savers are untouched; for savers it is the same as hiding. A transcode or image
-// still in flight finds the row gone at its conditional update and removes what it stored (concurrency
-// rule 1).
-func (s *Store) DeletePost(ctx context.Context, kolID, postID uint64) (*uint64, error) {
+// DeletePost removes the post in any status (D8), and with it a running edit, whose id it returns as endEdit does. The
+// folder and its savers are untouched; for savers it is the same as hiding. A transcode or image still in flight finds
+// the row gone at its conditional update and removes what it stored (concurrency rule 1).
+func (s *Store) DeletePost(ctx context.Context, kolID, postID uint64) (ended uint64, err error) {
 	tx, p, err := s.lockPost(ctx, kolID, postID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE id = ?`, postID); err != nil {
-		return nil, err
+	if ended, err = endEdit(ctx, tx, p); err != nil {
+		return 0, err
 	}
-	return p.EditID, tx.Commit()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE id = ?`, postID); err != nil {
+		return 0, err
+	}
+	return ended, tx.Commit()
 }
