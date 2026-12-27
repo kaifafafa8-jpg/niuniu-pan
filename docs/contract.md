@@ -14,7 +14,7 @@ Dec 28, 2026 · @Niubility
 
 ### 版本记录
 
-v1.10 及更早的记录里：域名1 是现在的 find，域名2 是 drive，域名3 是 video，static.域名1 是 static，kol.域名2 和 upload.域名2 是 kol.backend 和 upload.backend。支付对接的版本号先后被 v1.11 到 v1.14 用掉，顺延到 v1.15。
+v1.10 及更早的记录里：域名1 是现在的 find，域名2 是 drive，域名3 是 video，static.域名1 是 static，kol.域名2 和 upload.域名2 是 kol.backend 和 upload.backend。支付对接的版本号先后被 v1.11 到 v1.14 用掉，顺延到以后的版本。
 
 | 版本 | 改动 | 原因 |
 | --- | --- | --- |
