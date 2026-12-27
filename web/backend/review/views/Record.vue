@@ -37,11 +37,13 @@ const mark = (video: string, reason: string | null) => act(
   () => api('PUT', `/videos/${video}/verdict`, { reason }),
   reason ? '这个视频已对所有人隐藏' : '这个视频已恢复显示',
 )
+// An edit or new videos that were turned down by mistake: judged again at the desk, where all of it can be seen.
+const again = () => act(() => api('DELETE', `/posts/${id}/verdict`), '已放回待审核')
 </script>
 
 <template>
   <ItemView v-if="item" :key="item.id" :item="item" @verdict="verdict" @mark="mark">
-    <template #left><button @click="$router.back()">返回</button>　<span :class="{ err: failed }">{{ message }}</span></template>
+    <template #left><button @click="$router.back()">返回</button>　<button v-if="item.live && item.rejected?.undo" @click="again">放回待审核</button>　<span :class="{ err: failed }">{{ message }}</span></template>
   </ItemView>
-  <p v-else class="page err">{{ message }}</p>
+  <p v-else-if="message" class="page"><button @click="$router.back()">返回</button>　<span class="err">{{ message }}</span></p>
 </template>

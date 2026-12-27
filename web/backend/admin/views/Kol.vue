@@ -9,19 +9,20 @@ import LoginCard from './LoginCard.vue'
 
 const { id } = defineProps<{ id: string }>()
 const kol = ref<Kol>()
-const form = ref({ name: '', bio: '', fans_base: 0 })
+const form = ref<Pick<Kol, 'name' | 'bio' | 'fans_base'>>()
 const said = ref('')
 const failed = ref(false)
 const drawn = ref(0) // the phone starts anew after every change
 const login = ref<Login>()
 
 async function load() {
-  kol.value = await api<Kol>('GET', `/kols/${id}`)
+  const { name, bio, fans_base } = (kol.value = await api<Kol>('GET', `/kols/${id}`))
+  form.value ??= { name, bio, fans_base } // only the first time: later the admin may be writing in it
   drawn.value++
 }
-async function act(what: () => Promise<unknown>, done = '') {
+async function act(what?: () => Promise<unknown>, done = '') {
   try {
-    await what()
+    await what?.()
     await load()
     said.value = done
     failed.value = false
@@ -30,10 +31,7 @@ async function act(what: () => Promise<unknown>, done = '') {
     failed.value = true
   }
 }
-onMounted(() => act(async () => {
-  const { name, bio, fans_base } = await api<Kol>('GET', `/kols/${id}`)
-  form.value = { name, bio, fans_base }
-}))
+onMounted(() => act())
 
 const save = () => act(() => api('PATCH', `/kols/${id}`, form.value), '已保存')
 async function pickAvatar(ev: Event) {
@@ -56,7 +54,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
 </script>
 
 <template>
-  <div v-if="kol" class="kol">
+  <div v-if="kol && form" class="kol">
     <div>
       <RouterLink to="/" class="back">返回全部 KOL</RouterLink>
       <section>
@@ -87,7 +85,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
           {{ kol.account }}　<span :class="{ err: kol.state === 3 }">{{ accountState[kol.state] }}{{ kol.posts_hidden ? '，帖子也隐藏了' : '' }}</span>　<span class="muted">{{ kol.last_login_at ? `上次登录 ${when(kol.last_login_at)}` : '还没登录过' }}</span>
         </p>
         <p class="row">
-          <button :disabled="kol.state === 3" @click="reset">重置密码和二步验证</button>
+          <button v-if="kol.state !== 3" @click="reset">重置密码和二步验证</button>
           <button v-if="kol.state === 3" @click="stop(false)">恢复账号</button>
           <button v-else @click="hide = false, stopping!.showModal()">停用账号</button>
         </p>

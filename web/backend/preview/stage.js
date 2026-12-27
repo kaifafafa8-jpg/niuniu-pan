@@ -19,6 +19,7 @@
       tabs[o].classList.toggle('on', o === office)
     }
     acts.forEach(b => (b.hidden = office !== 'review'))
+    out(office)
     frames[office].contentWindow.focus()
   }
   // Written into an empty frame: opened from disk, a page has no address of its own to give to a frame.
@@ -47,7 +48,7 @@
     return find(frames.review.contentDocument.getElementById('app')._vnode)
   }
   let timer
-  const say = text => {
+  const say = window.__DEMO_SAY__ = text => {
     clearTimeout(timer)
     said.textContent = text
     timer = setTimeout(() => (said.textContent = ''), 12000)
@@ -61,6 +62,13 @@
     }))
   const said = add('', '')
   said.id = 'said'
+
+  // How to get in again, for whoever has logged out.
+  const out = window.__DEMO_OUT__ = office => {
+    const { account, temporary, password } = W.first[office]
+    if (office === now && !window.__STORES__[office][`${office}_token`])
+      say(`演示：账号 ${account}，密码${temporary ? '是管理后台给的临时密码' : password ? '是你刚才设的' : '随便填'}，验证码随便填 6 位。`)
+  }
 
   // After an account was made or reset: try its first login with the password that is on the screen.
   let trial

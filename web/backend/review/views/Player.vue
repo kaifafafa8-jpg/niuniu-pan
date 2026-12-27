@@ -4,7 +4,8 @@ import { duration } from '../../shared/format'
 
 // Not the browser's own controls: they would act on the same keys a second time, and their full screen would hide the
 // buttons that the number keys press. Leaves the page together with its film: give it a :key.
-defineProps<{ url: string; poster: string | null }>()
+// seen: the tenths of it that were on the screen, also before it was here last.
+const { seen } = defineProps<{ url: string; poster: string | null; seen: Set<number> }>()
 const emit = defineEmits<{ tenth: [n: number]; end: [] }>()
 
 const el = ref<HTMLVideoElement>()
@@ -14,16 +15,13 @@ const paused = ref(true)
 // Silent until the reviewer wants sound, and then for every film to come, in this browser.
 const sound = ref(localStorage.getItem('review_sound') === '1')
 
-const seen = ref(new Set<number>())
 function tick() {
   const v = el.value
   if (!v) return // the last events of a film that is leaving
   at.value = v.currentTime
   length.value = v.duration || 0
   const n = Math.min(9, Math.floor((v.currentTime / v.duration) * 10))
-  if (Number.isNaN(n) || v.seeking || seen.value.has(n)) return
-  seen.value.add(n)
-  emit('tenth', n)
+  if (!Number.isNaN(n) && !v.seeking && !seen.has(n)) emit('tenth', n)
 }
 
 // jump goes to the next tenth of the film or the one before; past the last one it says end.

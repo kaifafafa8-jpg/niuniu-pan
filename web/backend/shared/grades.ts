@@ -1,5 +1,5 @@
 // What a reviewer gives a post that passes. 推荐 shows the posts by their time plus these hours.
-// Never for the KOL back office: a KOL is not told the grade.
+// Never for the KOL back office, not even in its script: a KOL is not told that there are grades.
 export const grades = [
   { grade: 1, name: '夯', hours: 48 },
   { grade: 2, name: '顶级', hours: 24 },

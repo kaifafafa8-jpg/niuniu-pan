@@ -42,10 +42,9 @@ window.__WORLD__ = (function () {
   kols.forEach(k => (k.covers ??= covers))
   const byKey = Object.fromEntries(kols.map(k => [k.key, k]))
   const sites = { admin: 'https://admin.houtai.example', review: 'https://review.houtai.example', kol: 'https://kol.houtai.example' }
-  const people_of = { admin: admins, review: [...reviewers, ...admins], kol: kols }
-  const who = office => (office === 'review' ? [...reviewers, ...admins] : people_of[office])
+  const who = office => ({ admin: admins, review: [...reviewers, ...admins], kol: kols })[office]
 
-  const tickets = {} // ticket -> {office, person}
+  const tickets = {} // ticket -> {office, person, step, password}
   const sessions = {} // token -> {office, person}
   const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
   const letters = (n, from = LETTERS) => Array.from({ length: n }, () => from[Math.floor(Math.random() * from.length)]).join('')
@@ -60,24 +59,30 @@ window.__WORLD__ = (function () {
   function login(office, path, body) {
     if (path === '/login') {
       const person = who(office).find(p => p.account === body.account.trim())
-      if (!person || !body.password || (person.temporary && person.temporary !== body.password)) fail(401, 'LOGIN_FAILED')
+      // The accounts of the sample have no password, any will do.
+      if (!person || (person.temporary ?? person.password ?? body.password) !== body.password) fail(401, 'LOGIN_FAILED')
       if (person.state === 3) fail(403, 'ACCOUNT_DISABLED')
-      const ticket = letters(12)
-      tickets[ticket] = { office, person }
-      return person.temporary || !person.last_login_at ? { step: 'password', ticket } : { step: 'code', ticket }
+      // Until the phone is bound the account stays new: whoever leaves half way starts again with the temporary password.
+      const ticket = letters(12), step = person.state === 1 ? 'password' : 'code'
+      tickets[ticket] = { office, person, step }
+      return { step, ticket }
     }
-    const { person } = tickets[body.ticket] ?? fail(401, 'UNAUTHENTICATED')
+    const t = tickets[body.ticket]
+    if (t?.office !== office || (path === '/login/password') !== (t.step === 'password')) fail(401, 'UNAUTHENTICATED')
+    const { person } = t
     if (path === '/login/password') {
-      person.temporary = null
+      Object.assign(t, { step: 'bind', password: body.password })
       const secret = letters(32, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
       return { step: 'bind', ticket: body.ticket, otpauth_url: `otpauth://totp/${encodeURIComponent('牛牛网盘')}:${person.account}?secret=${secret}&issuer=${encodeURIComponent('牛牛网盘')}` }
     }
     if (!/^\d{6}$/.test(body.code) || body.code === '000000') fail(401, 'CODE_WRONG')
+    if (t.step === 'bind') Object.assign(person, { temporary: null, password: t.password })
     Object.assign(person, { state: 2, last_login_at: iso(Date.now()) })
     delete tickets[body.ticket]
     return { token: enter(office, person) }
   }
   function reset(office, person) {
+    if (person.state === 3) fail(409, 'INVALID_STATE')
     person.temporary = `${letters(4)}-${letters(4)}-${letters(4)}`
     person.state = 1
     leave(person)
@@ -107,11 +112,12 @@ window.__WORLD__ = (function () {
     return folder.videos.at(-1)
   }
   function folder(kol, name, at, titles = [], covers = 0, more) {
-    const f = { id: id(), kol, name, created_at: at, videos: [], no: null, reposted: false }
+    const f = { id: id(), kol, name, created_at: at, videos: [], no: null, before: null }
     titles.forEach((title, i) => video(f, title, i < covers, at, more))
     folders.push(f)
     return f
   }
+  // folder.no: the last verdict, if it was a no. folder.before: what was judged last, of a post that has been deleted.
   // live: what users see. next: sent in and not judged, or on its way there. seen: what was judged last. first: when it was
   // first sent in. since: the oldest thing in it that waits. stamp: changes with every change.
   function post(kol, folder, first, more) {
@@ -128,7 +134,7 @@ window.__WORLD__ = (function () {
   const pending = p => (p.next ? p.next.ready : !!p.live && fresh_videos(p).length > 0)
   const waits = p => p.kol.state !== 3 && !p.folder.videos.some(v => v.status === 2) && pending(p)
   const queue = () => posts.filter(waits).sort((a, b) => a.since - b.since)
-  const kind = p => (!p.live ? (p.seen ? 'again' : p.folder.reposted ? 'repost' : 'new') : p.next ? 'edit' : 'videos')
+  const kind = p => (!p.live ? (p.seen ? 'again' : p.folder.before ? 'repost' : 'new') : p.next ? 'edit' : 'videos')
 
   const HOURS = [0, 48, 24, 12, 0]
   const shown = p => p.live && !p.hidden && !(p.kol.state === 3 && p.kol.posts_hidden)
@@ -142,7 +148,7 @@ window.__WORLD__ = (function () {
   function item(p, waiting) {
     const what = waiting ? kind(p) : null
     const v = waiting ? p.next ?? p.live : p.live ?? p.seen ?? fail(404, 'NOT_FOUND')
-    const before = waiting && p.next ? p.seen : null
+    const before = waiting && p.next ? p.seen ?? p.folder.before : null
     const old = what === 'videos' ? 'same' : null
     const had = before ? new Set(before.pictures.map(i => i.url)) : null
     const pictures = v.pictures.map(i => ({ small_url: i.small, url: i.url, change: had ? (had.has(i.url) ? 'same' : 'new') : old }))
@@ -150,7 +156,7 @@ window.__WORLD__ = (function () {
     return {
       id: p.id, version: String(p.stamp), kind: what ?? 'new', kol: brief(p.kol), waiting_since: iso(p.since), sent_at: iso(v.at),
       live: p.live ? { published_at: iso(p.published), grade: p.grade } : null, saves: p.saves,
-      rejected: p.folder.no && (waiting || !p.live) ? { ...p.folder.no, at: iso(p.folder.no.at) } : null,
+      rejected: p.folder.no && { ...p.folder.no, at: iso(p.folder.no.at), undo: p.undo?.stamp === p.stamp },
       text: v.text, text_before: before && before.text !== v.text ? before.text : null, pictures: [...pictures, ...gone],
       film: v.film && { url: v.film.url, poster_url: v.film.poster, change: before ? (before.film?.url === v.film.url ? 'same' : 'new') : old },
       folder: p.folder.name,
@@ -162,7 +168,7 @@ window.__WORLD__ = (function () {
 
   const kindOf = p => ({ kind: kind(p), text: (p.next ?? p.live).text, folder: p.folder.name, kol: p.kol.name })
   const grade_name = g => ['', '夯', '顶级', '人上人', 'NPC'][g]
-  const FIELDS = ['live', 'next', 'seen', 'grade', 'reason', 'hidden', 'published', 'since', 'top', 'stamp', 'media_id']
+  const FIELDS = ['live', 'next', 'seen', 'grade', 'reason', 'hidden', 'published', 'since', 'top', 'stamp']
   function setGrade(p, grade, at) {
     // Counts for the day it became 夯: an edit that keeps it does not take another place of that day.
     if (grade === 1 && !(p.live && p.grade === 1)) p.top = at
@@ -191,8 +197,9 @@ window.__WORLD__ = (function () {
     const single = Object.values(videos).filter(Boolean).length
     note(by.name, `审核 ${p.kol.name} 的${title(p)}：${grade ? grade_name(grade) : `不通过（${reason}）`}${single ? `，其中 ${single} 个视频不通过` : ''}`, at)
   }
+  // Whoever asks: everything is as before the last verdict, as long as nothing has happened since.
   function undo(p, by) {
-    if (!p.undo || p.undo.stamp !== p.stamp || p.undo.row.by_id !== by.id) fail(409, 'INVALID_STATE')
+    if (p.undo?.stamp !== p.stamp) fail(409, 'INVALID_STATE')
     const { before, row } = p.undo
     Object.assign(p, before.post, { undo: null })
     p.folder.no = before.no
@@ -205,9 +212,11 @@ window.__WORLD__ = (function () {
     const at = Date.now()
     if (grade) {
       setGrade(p, grade, at)
-      if (!p.live) Object.assign(p, { live: p.seen, published: p.seen.at, reason: null })
-      p.folder.videos.forEach(v => v.review === 'waiting' && v.seen && (v.review = 'ok'))
-      p.folder.no = null
+      if (!p.live) {
+        Object.assign(p, { live: p.seen, published: p.seen.at, reason: null })
+        p.folder.videos.forEach(v => v.review === 'waiting' && v.seen && (v.review = 'ok'))
+        p.folder.no = null
+      }
     } else {
       Object.assign(p, { seen: p.live, live: null, reason })
       p.folder.no = { reason, at, by: by.name }
@@ -239,7 +248,7 @@ window.__WORLD__ = (function () {
     })
   }
   const none = () => ({ posts: 0, passed: 0, rejected: 0, grades: [0, 0, 0, 0], fans: 0, saves: 0 })
-  const gone = [] // posts that a KOL has deleted go on counting
+  const gone = [] // judged posts that a KOL has deleted go on counting
   function figures(kol, from, to) {
     const f = none()
     for (let d = Math.max(from, midnight(now) - START * DAY); d < Math.min(to, now); d = midnight(d + 1.5 * DAY)) {
@@ -250,10 +259,10 @@ window.__WORLD__ = (function () {
       p.grades.forEach((n, i) => (f.grades[i] += n))
     }
     for (const p of [...posts, ...gone]) {
-      if (p.kol !== kol || p.old || p.first < from || p.first >= to) continue
+      if (p.kol !== kol || p.old || p.first < from || p.first >= to || (!p.seen && !p.next.ready)) continue
       f.posts++
       if (p.live) f.passed++, f.grades[p.grade - 1]++
-      else if (p.reason) f.rejected++
+      else if (p.deleted || !p.next) f.rejected++
     }
     return f
   }
@@ -305,12 +314,9 @@ window.__WORLD__ = (function () {
     judge(p, { grade: 0, reason: s.reason }, other, first + 2 * HOUR)
     if (s.fresh) p.folder.videos.slice(-s.fresh).forEach(v => (v.seen = false))
     if (s.repost) {
-      posts.splice(posts.indexOf(p), 1)
-      gone.push(p)
-      p.folder.reposted = true
-      p.deleted = true
+      remove(p)
       post(p.kol, p.folder, at, { next: version(at, s.text, s.images, s.clip) })
-    } else Object.assign(p, { next: version(at, s.text, s.images, s.clip), since: at, stamp: p.stamp + 1 })
+    } else Object.assign(p, { next: version(at, s.text, s.images, s.clip), reason: null, since: at, stamp: p.stamp + 1 })
   }
   // The KOL whose back office the demo opens: one post in every state.
   const sea = byKey.sea
@@ -324,14 +330,13 @@ window.__WORLD__ = (function () {
   books.old = true
   old.state = 3
   folder(sea, '城市夜航', now - 2 * DAY)
-  posts.forEach(p => (p.undo = null))
   for (const [days, by, what] of [
     [0.02, '方舟', '创建 KOL 街头食堂（jietou）'], [0.9, '方舟', '把 晨曦的放映室 的冷启动粉丝数从 30,000 改为 35,000'], [1.2, '方舟', '创建审核员 周宁（zhouning）'],
     [6, '方舟', '重置审核员 陈默 的密码和二步验证'], [11, '方舟', '把 图片 域名从 tupian-0.example 换成 tupian-1.example'], [19, '方舟', '停用 KOL 旧书摊，帖子一起隐藏'], [26, '方舟', '停用审核员 吴桐'],
   ]) note(by, what, now - days * DAY)
 
   const settings = [
-    { key: 'drive', now: 'wangpan-1.example', spare: ['wangpan-2.example', 'wangpan-3.example'] },
+    { key: 'drive', now: 'wangpan-1.example', spare: ['wangpan-2.example', 'wangpan-9.example'] },
     { key: 'find', now: 'faxian-1.example', spare: ['faxian-2.example'] },
     { key: 'static', now: 'tupian-1.example', spare: null },
     { key: 'video', now: 'bofang-1.example', spare: null },
@@ -359,13 +364,11 @@ window.__WORLD__ = (function () {
     if (path === '/queue') {
       const today = midnight(Date.now())
       return {
-        name: me.name, items: queue().map(p => ({ id: p.id, version: String(p.stamp) })),
-        done: verdicts.filter(v => v.by_id === me.id && v.at >= today && !v.undone).length, top: posts.filter(p => p.live && p.grade === 1 && p.top >= today).length,
+        name: me.name, items: queue().map(p => ({ id: p.id, version: String(p.stamp) })), top: posts.filter(p => p.live && p.grade === 1 && p.top >= today).length,
       }
     }
-    if ((x = path.match(/^\/queue\/(\d+)(\/verdict)?$/))) {
+    if ((x = path.match(/^\/queue\/(\d+)$/))) {
       const p = need(posts.find(p => p.id === x[1]))
-      if (m === 'DELETE') return undo(p, me)
       if (!waits(p)) fail(404, 'NOT_FOUND')
       if (m === 'GET') return item(p, true)
       if (body.version !== String(p.stamp)) fail(409, 'INVALID_STATE')
@@ -374,6 +377,7 @@ window.__WORLD__ = (function () {
     if ((x = path.match(/^\/posts\/(\d+)(\/verdict)?$/))) {
       const p = need(posts.find(p => p.id === x[1]))
       if (!x[2]) return item(p, false)
+      if (m === 'DELETE') return undo(p, me)
       if (body.version !== String(p.stamp)) fail(409, 'INVALID_STATE')
       return change(p, body, me)
     }
@@ -414,7 +418,7 @@ window.__WORLD__ = (function () {
     }
     if ((x = path.match(/^\/kols\/(\d+)(\/\S+)?$/))) {
       const k = need(kols.find(k => k.id === x[1]))
-      if (x[2] === '/avatar-upload') return { upload: upload('avatar', k, 2 * MB) }
+      if (x[2] === '/avatar-upload') return { upload: upload('avatar', { k, by: me }, 2 * MB) }
       if (x[2] === '/stats') return trend(k, query.get('by'))
       if (x[2] === '/reset') return note(me.name, `重置 KOL ${k.name} 的密码和二步验证`), reset('kol', k)
       if (x[2] === '/stopped') {
@@ -423,11 +427,12 @@ window.__WORLD__ = (function () {
         return note(me.name, body.stopped ? `停用 KOL ${k.name}，帖子${body.hide_posts ? '一起隐藏' : '照常显示'}` : `恢复 KOL ${k.name}`)
       }
       if (m === 'PATCH') {
-        if (!trim(body.name)) fail(400, 'INVALID_ARGUMENT', 'name')
-        if (!Number.isInteger(body.fans_base) || body.fans_base < 0) fail(400, 'INVALID_ARGUMENT', 'fans_base')
-        const what = [body.name !== k.name && `名字改为 ${trim(body.name)}`, body.bio !== k.bio && '简介', body.fans_base !== k.fans_base && `冷启动粉丝数从 ${k.fans_base.toLocaleString()} 改为 ${body.fans_base.toLocaleString()}`].filter(Boolean)
+        const { fans_base } = body, name = trim(body.name), bio = trim(body.bio)
+        if (!name) fail(400, 'INVALID_ARGUMENT', 'name')
+        if (!Number.isInteger(fans_base) || fans_base < 0) fail(400, 'INVALID_ARGUMENT', 'fans_base')
+        const what = [name !== k.name && `名字改为 ${name}`, bio !== k.bio && '改了简介', fans_base !== k.fans_base && `冷启动粉丝数从 ${k.fans_base.toLocaleString()} 改为 ${fans_base.toLocaleString()}`].filter(Boolean)
         if (what.length) note(me.name, `修改 KOL ${k.name}：${what.join('，')}`)
-        Object.assign(k, { name: trim(body.name), bio: trim(body.bio), fans_base: body.fans_base })
+        Object.assign(k, { name, bio, fans_base })
       }
       return kol(k)
     }
@@ -447,11 +452,12 @@ window.__WORLD__ = (function () {
       const p = period(query.get('by'), +query.get('back'))
       return { from: p.name, items: kols.filter(k => past[k.key] || posts.some(q => q.kol === k)).map(k => ({ id: k.id, name: k.name, ...figures(k, p.from, p.to) })) }
     }
+    if (path === '/domains') window.__DEMO_SAY__('演示：域名里带 9 的都打不开，用它看切换失败的样子。')
     if (path === '/domains') return { items: settings.map(s => ({ ...s, spare: s.spare && [...s.spare] })) }
     if ((x = path.match(/^\/domains\/(\w+)$/))) {
       const s = need(settings.find(s => s.key === x[1]))
       if (s.spare && !s.spare.includes(body.to)) fail(400, 'INVALID_ARGUMENT')
-      // The demo cannot look: here an address with a 9 in it does not answer.
+      // The demo cannot look: an address with a 9 in it does not answer.
       if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$|@/.test(body.to) || body.to.includes('9')) fail(409, 'NOT_REACHABLE')
       note(me.name, `把 ${setting_name[s.key]}从 ${s.now} 换成 ${body.to}`)
       return void ([s.spare, s.now] = [s.spare && [...s.spare.filter(d => d !== body.to), s.now], body.to])
@@ -464,8 +470,9 @@ window.__WORLD__ = (function () {
 
   // ---- the back office of a KOL
 
-  const videoStatus = v => (v.status !== 3 ? v.status : { waiting: 5, ok: 3, no: 6 }[v.review])
-  const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: v.status === 3 ? v.duration_sec : null, cover_url: v.cover_url, status: videoStatus(v), size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
+  // 5 only when somebody is going to look at it: not while its post has not been sent in, or was turned down.
+  const videoStatus = (v, p) => (v.status !== 3 ? v.status : v.review === 'no' ? 6 : v.review === 'waiting' && (p?.live || p?.next) ? 5 : 3)
+  const kolVideo = (v, f) => ({ id: v.id, title: v.title, duration_sec: v.status === 3 ? v.duration_sec : null, cover_url: v.cover_url, status: videoStatus(v, postOf(f)), size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   const progress = p => (!p.next.ready ? p.next.state : p.folder.videos.some(v => v.status === 2) ? 2 : 4)
   function kolPost(p) {
     const v = p.live ?? p.next ?? p.seen
@@ -499,7 +506,7 @@ window.__WORLD__ = (function () {
       Object.assign(me, { name: trim(body.name), bio: trim(body.bio) })
     }
     if (path === '/me') return { id: me.id, account: me.account, name: me.name, bio: me.bio, avatar_url: me.avatar_url, fans_base: me.fans_base, fans: me.fans_base + me.follows }
-    if (path === '/me/avatar-upload') return { upload: upload('avatar', me, 2 * MB) }
+    if (path === '/me/avatar-upload') return { upload: upload('avatar', { k: me }, 2 * MB) }
     if (path === '/stats') {
       const t = trend(me, query.get('by'))
       return { ...t, items: t.items.map(({ grades, ...f }) => f) } // a KOL is not told
@@ -526,10 +533,10 @@ window.__WORLD__ = (function () {
         if (body.video_ids.length !== f.videos.length || body.video_ids.some(v => !f.videos.some(w => w.id === v))) fail(409, 'INVALID_STATE')
         return void f.videos.sort((a, b) => body.video_ids.indexOf(a.id) - body.video_ids.indexOf(b.id))
       }
-      if (m === 'GET') return page(f.videos, query, kolVideo)
+      if (m === 'GET') return page(f.videos, query, v => kolVideo(v, f))
       if (!trim(body.title)) fail(400, 'INVALID_ARGUMENT', 'title')
       const v = video(f, trim(body.title), false, Date.now(), { status: 1, size_bytes: body.size_bytes })
-      return { video: kolVideo(v), upload: upload('video', { f, v, changedFolder }, body.size_bytes) }
+      return { video: kolVideo(v, f), upload: upload('video', { f, v, changedFolder }, body.size_bytes) }
     }
     if ((x = path.match(/^\/videos\/(\d+)(\/cover-upload)?$/))) {
       const [f, v] = findVideo(x[1])
@@ -537,7 +544,7 @@ window.__WORLD__ = (function () {
       if (m === 'PATCH') {
         if (!trim(body.title)) fail(400, 'INVALID_ARGUMENT', 'title')
         v.title = trim(body.title)
-        return kolVideo(v)
+        return kolVideo(v, f)
       }
       f.videos.splice(f.videos.indexOf(v), 1)
       const p = postOf(f)
@@ -553,21 +560,22 @@ window.__WORLD__ = (function () {
     if ((x = path.match(/^\/posts\/(\d+)(\/hidden|\/pinned)?$/))) {
       const p = need(posts.find(p => p.id === x[1] && p.kol === me))
       if (x[2] === '/pinned') return void (p.pinned = body.pinned ? Date.now() : 0)
-      if (x[2] === '/hidden') return p.live ? void (p.hidden = body.hidden) : fail(409, 'INVALID_STATE')
+      if (x[2] === '/hidden') return p.live ? void Object.assign(p, { hidden: body.hidden, undo: null }) : fail(409, 'INVALID_STATE') // an undo must not show it again
       if (m === 'DELETE') return remove(p)
       const from = p.live ?? p.next ?? p.seen
       const v = draft(body, body.keep.map(k => (from.type === 2 ? from.film : from.pictures[k])))
       if (!pending(p)) p.since = Date.now()
-      p.next = v
+      Object.assign(p, { next: v, reason: null })
       touch(p)
       return { post: kolPost(p), uploads: files(p, v) }
     }
   }
   function remove(p) {
     posts.splice(posts.indexOf(p), 1)
-    gone.push(p)
     p.deleted = true
-    p.folder.reposted = !!p.seen
+    if (!p.seen) return
+    gone.push(p)
+    p.folder.before = p.seen
   }
 
   // What the worker does with a file that has arrived. Answers an error status, or nothing.
@@ -589,7 +597,10 @@ window.__WORLD__ = (function () {
       return 415
     }
     const url = URL.createObjectURL(blob)
-    if (kind === 'avatar') return void (target.avatar_url = url)
+    if (kind === 'avatar') {
+      target.k.avatar_url = url
+      return void (target.by && note(target.by.name, `更换 KOL ${target.k.name} 的头像`))
+    }
     if (kind === 'cover') return void (target.cover_url = url)
     const { p, v, n } = target
     if (p.next !== v) return 404 // a newer edit has taken its place, or the post is gone
@@ -669,5 +680,5 @@ window.__WORLD__ = (function () {
       return '陈默 先审完了这条，定为人上人。先提交的算数，你这边会自己换下一条。'
     },
   }
-  return { answer, arrived, uploads, act, id, sessions, enter, first: { review: me, admin: admins[0], kol: sea } }
+  return { answer, arrived, uploads, act, id, enter, first: { review: me, admin: admins[0], kol: sea } }
 })()

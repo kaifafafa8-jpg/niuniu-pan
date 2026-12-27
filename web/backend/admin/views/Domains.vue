@@ -20,21 +20,27 @@ onMounted(() => load().catch(e => (error.value = errorText(e))))
 const dialog = useTemplateRef('dialog')
 const chosen = ref<Setting>()
 const to = ref('')
+const refused = ref('')
+const busy = ref(false)
 function ask(s: Setting) {
   chosen.value = s
   to.value = s.spare?.[0] ?? ''
+  refused.value = ''
   dialog.value!.showModal()
 }
 async function change() {
   const { key } = chosen.value!
-  dialog.value!.close()
-  error.value = said.value = ''
+  busy.value = true
+  refused.value = said.value = ''
   try {
     await api('PUT', `/domains/${key}`, { to: to.value })
-    await load()
+    dialog.value!.close()
     said.value = `${texts[key].name}已换成 ${to.value}`
+    await load()
   } catch (e) {
-    error.value = errorText(e)
+    refused.value = errorText(e)
+  } finally {
+    busy.value = false
   }
 }
 </script>
@@ -68,7 +74,8 @@ async function change() {
       <p v-if="chosen.spare"><template v-for="d in chosen.spare" :key="d"><label class="choice"><input v-model="to" type="radio" :value="d" />{{ d }}</label><br /></template></p>
       <input v-else v-model.trim="to" type="text" placeholder="例如 tupian-2.example" pattern="[a-z0-9\-]+(\.[a-z0-9\-]+)+" title="只填域名，小写，不带 https://" required />
       <p>{{ texts[chosen.key].after }}</p>
-      <p class="row"><button class="primary">切换</button><button type="button" @click="dialog!.close()">取消</button></p>
+      <p v-if="refused" class="err">{{ refused }}</p>
+      <p class="row"><button class="primary" :disabled="busy || to === chosen.now">{{ busy ? '正在检查新地址' : '切换' }}</button><button type="button" @click="dialog!.close()">取消</button></p>
     </form>
   </dialog>
 </template>

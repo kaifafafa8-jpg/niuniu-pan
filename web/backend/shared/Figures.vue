@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Figures } from './figures'
-import { grades } from './grades'
 
-// One line for each KOL or each period, and above them all of them together.
+// One line for each KOL or each period, and above them all of them together. grades: only from the admin. They must not
+// be imported here: that would put them into the script of the KOL back office.
 type Row = Figures & { name: string; to?: string }
-const { rows } = defineProps<{ rows: Row[]; first: string }>()
+const { rows, grades } = defineProps<{ rows: Row[]; first: string; grades?: { name: string }[] }>()
 
 type Column = { name: string; of: (f: Figures) => number | null; percent?: boolean }
 const columns = computed<Column[]>(() => [
   { name: '发帖', of: f => f.posts },
   { name: '通过率', of: f => (f.passed + f.rejected ? f.passed / (f.passed + f.rejected) : null), percent: true },
   { name: '通过', of: f => f.passed },
-  ...(rows[0]?.grades ? grades.map((g, i): Column => ({ name: g.name, of: f => f.grades![i] })) : []),
+  ...(grades ?? []).map((g, i): Column => ({ name: g.name, of: f => f.grades![i] })),
   { name: '不通过', of: f => f.rejected },
   { name: '待审', of: f => f.posts - f.passed - f.rejected },
   { name: '新增粉丝', of: f => f.fans },
@@ -26,7 +26,7 @@ const show = (c: Column, f: Figures) => {
 const sum = (of: (f: Figures) => number) => rows.reduce((n, f) => n + of(f), 0)
 const total = computed<Row>(() => ({
   name: '合计', posts: sum(f => f.posts), passed: sum(f => f.passed), rejected: sum(f => f.rejected), fans: sum(f => f.fans),
-  saves: sum(f => f.saves), grades: rows[0]?.grades?.map((_, i) => sum(f => f.grades![i])),
+  saves: sum(f => f.saves), grades: grades?.map((_, i) => sum(f => f.grades![i])),
 }))
 
 // A click on a column puts its highest number on top, a second click gives the first order back.

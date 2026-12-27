@@ -3,7 +3,7 @@ export type Part = { text: string; change: 'new' | 'gone' | null }
 // diff compares two texts clause by clause (up to a punctuation mark or the end of a line). Letter by letter would be
 // exact, but nobody can read the result.
 export function diff(before: string, after: string): Part[] {
-  const [a, b] = [before, after].map(t => t.match(/[^，。！？；、,.!?;\n]*[，。！？；、,.!?;\n]*/g)!.filter(Boolean))
+  const [a, b] = [before, after].map(t => t.match(/[^，。！？；、,.!?;\n]*[，。！？；、,.!?;]+|[^，。！？；、,.!?;\n]+|\n/g) ?? [])
   // same[i][j]: the most clauses that a from i on and b from j on have in common, in order.
   const same = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0))
   for (let i = a.length - 1; i >= 0; i--)

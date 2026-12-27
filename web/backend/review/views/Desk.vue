@@ -13,6 +13,7 @@ const same = (e: unknown, ...codes: string[]) => e instanceof ApiError && codes.
 const name = (i: Item) => `${i.kol.name}：${i.text.trim().slice(0, 14) || i.folder}`
 
 const item = ref<Item>()
+const marks = ref<Verdict['videos']>({}) // what this reviewer had said about its videos, after an undo
 const notice = ref('')
 
 // The verdicts of this visit, the last one at the end: to take back, and to leave out of the queue until the server does.
@@ -38,6 +39,7 @@ let wanted: Waiting | undefined
 async function open(q: Waiting | undefined = waiting.value[0]) {
   wanted = q
   item.value = undefined
+  marks.value = {}
   if (!q) return
   try {
     const next = await get(q)
@@ -57,7 +59,7 @@ function check() {
   if (!item.value) return void open()
   const now = waiting.value.find(q => q.id === item.value!.id)
   if (!now) notice.value = `「${name(item.value)}」刚被别人审完，或者被 KOL 删掉了，已换下一条。`
-  else if (now.version !== item.value.version) notice.value = 'KOL 刚改了这条，已换成新的内容，请重新看。'
+  else if (now.version !== item.value.version) notice.value = '这条刚有变化，已换成最新的，请重新看。'
   else return
   open(now)
 }
@@ -83,7 +85,7 @@ function judge(verdict: Verdict) {
   open()
   send(() => api('PUT', `/queue/${id}`, { version, ...verdict }), e => {
     done.value = done.value.filter(d => d.item !== mine.item)
-    const why = same(e, 'INVALID_STATE', 'NOT_FOUND') ? 'KOL 刚改了它，或者别人先审了' : errorText(e)
+    const why = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(e)
     notice.value = `「${name(mine.item)}」的结果没有生效：${why}。还要审的话，它会再出现在这里。`
   })
 }
@@ -94,7 +96,8 @@ function undo() {
   notice.value = ''
   wanted = undefined
   item.value = mine.item
-  send(() => api('DELETE', `/queue/${mine.item.id}/verdict`), e => {
+  marks.value = mine.verdict.videos
+  send(() => api('DELETE', `/posts/${mine.item.id}/verdict`), e => {
     notice.value = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '这条后来又有变化，撤销不了。请到【已审记录】里改。' : errorText(e)
     open()
   })
@@ -112,7 +115,7 @@ keys({ KeyS: skip, KeyZ: undo })
 
 <template>
   <p v-if="notice" class="strip" role="status">{{ notice }}</p>
-  <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" desk @verdict="judge">
+  <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" :before="marks" desk @verdict="judge">
     <template #left>
       <p v-if="last" class="last" :class="{ err: !last.verdict.grade }">
         <span>上一条{{ last.verdict.grade ? `已定为 ${gradeName(last.verdict.grade)}` : `不通过：${last.verdict.reason}` }}</span><small>{{ name(last.item) }}</small>

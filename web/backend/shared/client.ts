@@ -96,7 +96,7 @@ export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>
 
 const fieldNames: Record<string, string> = {
   name: '名称', bio: '简介', title: '标题', text: '正文', size_bytes: '文件大小', folder_id: '文件夹', body: '内容',
-  account: '账号', password: '密码', fans_base: '冷启动粉丝数', mail: '邮箱',
+  fans_base: '冷启动粉丝数',
 }
 
 const messages: Record<string, string> = {

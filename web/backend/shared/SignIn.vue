@@ -75,7 +75,7 @@ const secret = computed(() => link.value && new URL(link.value).searchParams.get
       </template>
       <template v-else-if="step === 'password'">
         <h2>先设一个自己的密码</h2>
-        <p class="muted">刚才的密码是临时的，只能用这一次。新密码只有你自己知道，至少 12 个字符。</p>
+        <p class="muted">刚才的密码是临时的，绑定好手机就作废。新密码只有你自己知道，至少 12 个字符。</p>
         <label for="new">新密码</label>
         <input id="new" v-model="password" type="password" autocomplete="new-password" minlength="12" required />
         <label for="again">再输一次</label>

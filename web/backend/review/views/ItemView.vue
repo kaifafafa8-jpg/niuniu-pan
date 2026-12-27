@@ -4,13 +4,14 @@ import { duration, when } from '../../shared/format'
 import { grades } from '../../shared/grades'
 import { keys } from '../../shared/keys'
 import { diff } from '../diff'
+import { queue, TOP } from '../queue'
 import { kinds, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
 import Player from './Player.vue'
 
 // All of one item on one screen: the post on the left, one thing of it large in the middle, its folder on the right, the
 // verdict at the bottom. Give it a :key, each item starts from its beginning. At the desk the number keys give the
 // verdict; elsewhere, where a post is only looked up, that would change what is online by accident.
-const { item, desk } = defineProps<{ item: Item; desk?: boolean }>()
+const { item, before, desk } = defineProps<{ item: Item; before?: Verdict['videos']; desk?: boolean }>()
 const emit = defineEmits<{ verdict: [Verdict]; mark: [id: string, reason: string | null] }>()
 defineSlots<{ left(): unknown; right(): unknown }>()
 
@@ -32,7 +33,14 @@ const words = useTemplateRef('words')
 
 const below = ref(false) // there is more of the text further down
 const measure = () => (below.value = words.value!.scrollHeight - words.value!.scrollTop - words.value!.clientHeight > 4)
-onMounted(measure)
+const tight = ref(false) // the text needs the room: all pictures small in one row, they are large in the middle anyway
+onMounted(async () => {
+  measure()
+  if (!below.value) return
+  tight.value = true
+  await nextTick()
+  measure()
+})
 
 async function step(by: 1 | -1) {
   const next = things.value[things.value.findIndex(t => t.key === shown.value) + by]
@@ -46,11 +54,10 @@ const down = () => (below.value ? words.value!.scrollBy(0, words.value!.clientHe
 // Sideways through a film, and at its end on to the next thing: one key walks through everything.
 const side = (by: 1 | -1) => (player.value ? player.value.jump(by) : step(by))
 
-// How many tenths of each video were on the screen: after an interruption the reviewer sees where to go on.
-const tenths = ref<Record<string, number>>({})
-const seen = (key: string) => (tenths.value[key] = (tenths.value[key] ?? 0) + 1)
+// Which tenths of each film were on the screen: the reviewer sees what is left, also after a look at something else.
+const seen = ref(Object.fromEntries(things.value.map(t => [t.key, new Set<number>()])))
 
-const marks = ref<Record<string, string | null>>({})
+const marks = ref<Verdict['videos']>({ ...before })
 const why = (v: Video) => (v.id in marks.value ? marks.value[v.id] : v.reason)
 function mark(v: Video, reason: string | null) {
   if (!desk) return emit('mark', v.id, reason)
@@ -58,18 +65,20 @@ function mark(v: Video, reason: string | null) {
   else marks.value[v.id] = reason
 }
 
-const opened = performance.now()
+let since = performance.now() // when what the number keys do now appeared
 // The reasons take the place of the grades while one is asked for, for the whole item or for one video.
-const asking = ref<{ video?: Video; since: number }>()
+const asking = ref<{ video?: Video }>()
 const own = ref<string | null>(null)
 const ownInput = useTemplateRef('ownInput')
 function ask(video?: Video) {
-  asking.value = { video, since: performance.now() }
+  asking.value = { video }
+  since = performance.now()
   own.value = null
 }
 function answer(reason: string) {
   const { video } = asking.value!
   asking.value = undefined
+  since = performance.now()
   video ? mark(video, reason) : emit('verdict', { grade: 0, reason, videos: marks.value })
 }
 async function write() {
@@ -82,7 +91,7 @@ const toggle = (v: Video) => (why(v) ? mark(v, null) : ask(v))
 
 function digit(n: number) {
   // The key of the last answer, pressed twice, must not judge what has only just appeared.
-  if (performance.now() - (asking.value?.since ?? opened) < 400) return
+  if (performance.now() - since < 400) return
   if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
   if (desk && n < 6) n === 5 ? ask() : judge(n)
 }
@@ -127,7 +136,7 @@ const no = computed(() =>
         <span v-if="desk" class="muted">等了 {{ waited(item.waiting_since) }}</span>
         <span v-else class="tag">{{ item.live ? '用户看得到' : '用户看不到' }}</span>
       </header>
-      <p v-if="item.rejected" class="err">{{ item.kind === 'repost' ? '这个文件夹' : '' }}上次不通过：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）</p>
+      <p v-if="item.rejected" class="err">{{ !desk && item.live ? '后来送审的没通过' : item.kind === 'repost' ? '这个文件夹上次不通过' : '上次不通过' }}：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）{{ !desk && item.live ? '。用户看到的还是下面这版' : '' }}</p>
       <p v-if="desk && changes">改动：{{ changes }}</p>
       <p v-if="!item.live" class="muted">{{ when(item.sent_at) }} 提交</p>
       <p v-else class="muted">
@@ -138,7 +147,7 @@ const no = computed(() =>
         <span v-if="!item.text" class="muted">（没有正文）</span>
       </div>
       <p v-if="below" class="more">正文还没完，按 ↓</p>
-      <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos' }">
+      <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos', tight }">
         <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: shown === `p${i}`, gone: p.change === 'gone' }" @click="shown = `p${i}`">
           <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new' || p.change === 'gone'" class="flag">{{ p.change === 'new' ? '新' : '已删' }}</span>
         </button>
@@ -150,7 +159,7 @@ const no = computed(() =>
 
     <section class="board">
       <img v-if="thing?.picture" :key="thing.key" v-picture="thing.picture.url" alt="" />
-      <Player v-else-if="thing?.film" ref="player" :key="thing.key" :url="thing.film.url" :poster="thing.film.poster" @tenth="seen(thing.key)" @end="step(1)" />
+      <Player v-else-if="thing?.film" ref="player" :key="thing.key" :url="thing.film.url" :poster="thing.film.poster" :seen="seen[thing.key]" @tenth="seen[thing.key].add($event)" @end="step(1)" />
       <p v-else class="muted">这条只有文字，文件夹也是空的。</p>
       <div v-if="thing?.video" class="caption">
         <span>{{ thing.video.title }}<span v-if="why(thing.video)" class="err">　不通过：{{ why(thing.video) }}</span></span>
@@ -168,7 +177,7 @@ const no = computed(() =>
             <img v-if="v!.cover_url" v-picture="v!.cover_url" alt="" /><span v-else class="none">无封面</span>
             <span class="title" :title="v!.title">{{ v!.title }}</span>
             <span v-if="why(v!)" class="err">不通过</span>
-            <span v-else-if="tenths[v!.id]">看了 {{ tenths[v!.id] }} 处</span>
+            <span v-else-if="seen[v!.id].size">看了 {{ seen[v!.id].size }}/10</span>
             <span v-else-if="v!.change === 'same'">上次看过</span>
             <span v-else-if="v!.change === 'new'" class="fresh">新</span>
             <span class="length">{{ duration(v!.duration_sec) }}</span>
@@ -193,7 +202,8 @@ const no = computed(() =>
       <div v-else class="verdict">
         <button v-for="g in grades" :key="g.grade" class="grade" :disabled="!desk && item.live?.grade === g.grade" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
-          <small>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
+          <small v-if="desk && g.grade === 1 && queue && queue.top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ queue.top }} 个</small>
+          <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>
         <button class="grade no" :disabled="!desk && !item.live" @click="ask()">
           <b><kbd v-if="desk" class="lead">5</kbd>{{ desk || !item.live ? '不通过' : '下架' }}</b><small>{{ no }}</small>
@@ -221,6 +231,9 @@ const no = computed(() =>
 .item .more { color: var(--clay); font-size: 13px; }
 .item .thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
 .item .thumbs button { position: relative; height: min(120px, 14vh); padding: 0; overflow: hidden; border-width: 2px; background: #f0eee6; }
+.item .thumbs.tight { grid-template-columns: repeat(9, 1fr); gap: 3px; }
+.item .thumbs.tight button { height: 44px; }
+.item .thumbs.tight .flag { left: 0; top: 0; padding: 0 3px; }
 .item .thumbs button.on { border-color: var(--ink); }
 .item .thumbs img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .item .thumbs .gone img { opacity: .35; }
@@ -259,7 +272,7 @@ const no = computed(() =>
 .item .grade { min-width: 116px; padding: 5px 12px; line-height: 1.35; }
 .item .grade b, .item .grade small { display: block; }
 .item .grade b { font-size: 16px; }
-.item .grade small { color: var(--muted); }
+.item .grade small:not(.err) { color: var(--muted); }
 .item .grade.no { margin-left: 16px; border-color: var(--danger); color: var(--danger); }
 kbd { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--muted); font: 12px/16px inherit; text-align: center; }
 kbd.lead { margin: 0 6px 0 0; }

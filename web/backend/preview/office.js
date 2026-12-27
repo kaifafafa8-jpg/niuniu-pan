@@ -7,7 +7,7 @@
   // Its own, and kept by the page around it: a file opened from disk shares one localStorage with every other such file.
   const store = parent.__STORES__[OFFICE]
   Object.defineProperty(window, 'localStorage', {
-    value: new Proxy({ getItem: k => store[k] ?? null, setItem: (k, v) => void (store[k] = String(v)), removeItem: k => void delete store[k] },
+    value: new Proxy({ getItem: k => store[k] ?? null, setItem: (k, v) => void (store[k] = String(v)), removeItem: k => (delete store[k], parent.__DEMO_OUT__(OFFICE)) },
       { ownKeys: () => Object.keys(store), getOwnPropertyDescriptor: (_, k) => (k in store ? { value: store[k], enumerable: true, configurable: true } : undefined) }),
   })
 

@@ -17,7 +17,7 @@ const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
 const { load, more, next, all } = pager(() => `/folders/${props.id}/videos`, videos, error)
 
-poll(load, () => videos.value.some(v => v.status === 2 || (v.status === 5 && folder.value?.post_id)))
+poll(load, () => videos.value.some(v => v.status === 2 || v.status === 5))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(async () => {
   // New videos go last, so uploads still running from an earlier visit are usually on the last page.
@@ -179,7 +179,7 @@ function stopSorting() {
         <span class="muted">mp4、mov、mkv 或 webm，单个不超过 4GB，可多选。上传期间不要关闭页面。</span>
       </div>
       <p class="muted">封面可选：jpg、png、webp 或 heic，不超过 20MB，会居中裁成 16:9。没有封面的视频，用户看到的是占位图。</p>
-      <p v-if="folder" class="muted">{{ folder.post_id ? '新传的视频先审核，通过后用户才看得到。' : '这个文件夹还没发帖，里面的视频发帖时一起审核。' }}</p>
+      <p class="muted">视频和帖子一起审核。帖子发布以后再传的视频单独审核，通过后用户才看得到。</p>
       <p v-if="error" class="err">{{ error }}</p>
       <div v-if="videos.length" class="scroll"><table>
         <tr><th>封面</th><th>标题</th><th>状态</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>

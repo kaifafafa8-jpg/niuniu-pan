@@ -121,7 +121,7 @@ function remove(p: KolPost) {
         </td>
         <td class="muted narrow">{{ time(p.published_at) }}</td>
         <td class="actions many">
-          <button v-if="p.status >= 4" :disabled="p.edit_status === 1 || p.edit_status === 2" @click="edit(p)">编辑</button>
+          <button v-if="p.status >= 4" :disabled="p.edit_status !== 4 && editState(p)?.bad === false" @click="edit(p)">编辑</button>
           <button v-if="p.pinned" @click="setPinned(p, false)">取消置顶</button>
           <button v-else-if="p.status === 5" @click="setPinned(p, true)">置顶</button>
           <button v-if="p.status === 5" @click="setHidden(p, true)">隐藏</button>
@@ -138,7 +138,7 @@ function remove(p: KolPost) {
        Reload on close: the post may have been replaced under a new id meanwhile, by an edit on another device. -->
   <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="$event.isComposing || close()" @cancel.self.prevent="close" @close="editing = undefined, load()">
     <h3 id="edit-title">编辑帖子</h3>
-    <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : '上一次修改没有成功。' }}这里是线上的版本。</p>
+    <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : editing.edit_status === 7 ? `上一次修改没通过审核：${editing.reason}。` : '上一次修改没有成功。' }}这里是线上的版本。</p>
     <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close()">
       <button type="button" @click="close">取消</button>
       <span class="muted">{{ editing.status === 5 ? '审核通过前，用户看到的还是旧版。' : '' }}通过后，{{ editing.status === 6 ? '帖子恢复显示，' : '' }}发布时间变成现在。</span>

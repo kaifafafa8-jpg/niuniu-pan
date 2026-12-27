@@ -19,7 +19,7 @@ async function copy() {
   <dialog ref="dialog" @close="$emit('close')">
     <h3>把这些发给对方</h3>
     <pre>{{ text }}</pre>
-    <p class="muted">临时密码只能用一次：对方登录后要设自己的密码，再用手机绑定二步验证。关掉这个窗口就看不到它了，没来得及复制就再重置一次。</p>
+    <p class="muted">临时密码只管第一次登录：对方要设自己的密码，再用手机绑定二步验证，绑定好它就作废。关掉这个窗口就看不到它了，没来得及复制就再重置一次。</p>
     <p class="row"><button class="primary" @click="copy">{{ copied ? '已复制' : '复制' }}</button><button @click="dialog!.close()">关闭</button></p>
   </dialog>
 </template>

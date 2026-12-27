@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { getToken, logout, poll } from '../shared/client'
-import { queue, refresh } from './queue'
+import { queue, refresh, TOP } from './queue'
 
-const TOP = 3 // 夯 a day, the reviewers' own rule. A reminder: the fourth one is not refused.
-onMounted(() => getToken() && refresh())
+const route = useRoute()
 poll(refresh, () => !!getToken())
+// The first post is there at once after the login, and nothing of the one who was logged in before.
+watch(() => route.path === '/login', out => (out ? (queue.value = undefined) : getToken() && refresh()), { immediate: true })
 </script>
 
 <template>
@@ -16,8 +18,7 @@ poll(refresh, () => !!getToken())
       <RouterLink to="/live" active-class="on">用户看到的页面</RouterLink>
       <RouterLink to="/history" active-class="on">已审记录</RouterLink>
       <template v-if="queue">
-        <span class="today">今天我审了 {{ queue.done }}</span>
-        <span :class="{ err: queue.top > TOP }">今天的夯 {{ queue.top }} / {{ TOP }}</span>
+        <span class="today" :class="{ err: queue.top >= TOP }">今天的夯 {{ queue.top }} / {{ TOP }}</span>
         <span class="muted">{{ queue.name }}</span>
       </template>
       <button class="quiet" @click="logout">退出登录</button>

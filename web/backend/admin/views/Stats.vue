@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { api, errorText } from '../../shared/client'
 import { bys, periodName, type By, type Figures } from '../../shared/figures'
 import FiguresTable from '../../shared/Figures.vue'
+import { grades } from '../../shared/grades'
 
 const by = ref<By>('day')
 const back = ref(0) // 0 is the running day, week or month, 1 the one before
@@ -30,6 +31,6 @@ watch([by, back], async ([period, n]) => {
       <b v-if="answer">{{ periodName(by, answer.from) }}</b>
     </div>
     <p v-if="error" class="err">{{ error }}</p>
-    <FiguresTable v-if="answer" :rows="answer.items.map(k => ({ ...k, to: `/stats/${k.id}` }))" first="KOL（点开看每天的变化）" />
+    <FiguresTable v-if="answer" :rows="answer.items.map(k => ({ ...k, to: `/stats/${k.id}` }))" first="KOL（点开看每天的变化）" :grades="grades" />
   </section>
 </template>
