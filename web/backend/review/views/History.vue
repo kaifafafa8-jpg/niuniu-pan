@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { pager } from '../../shared/client'
 import { when } from '../../shared/format'
 import { gradeName, grades } from '../../shared/grades'
+import { sent } from '../queue'
 import { kinds } from '../types'
 
 // folder_id and folder: null once the KOL has deleted the folder. The verdict stays.
@@ -16,7 +17,7 @@ const router = useRouter()
 const q = ref(String(query.q ?? ''))
 const grade = ref(String(query.grade ?? ''))
 const { load, more, next, again } = pager(() => `/verdicts?${new URLSearchParams({ q: q.value, ...(grade.value && { grade: grade.value }) })}`, rows, error)
-onMounted(load)
+onMounted(() => sent.then(load)) // the one just given at the desk is what somebody comes here to look for
 watch([q, grade], () => {
   router.replace({ query: { q: q.value, grade: grade.value } })
   again()

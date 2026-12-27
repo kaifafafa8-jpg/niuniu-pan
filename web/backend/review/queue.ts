@@ -41,6 +41,7 @@ export function takeBack() {
   clearTimeout(timer)
   return given
 }
+export let sent: Promise<void> = Promise.resolve() // when the last one has been answered
 const onWay = new Set<string>() // folders whose verdict the server has not answered yet
 const away = ref<string[]>([]) // those, and the ones it answered since the queue was read: still in there
 export function send() {
@@ -55,7 +56,7 @@ export function send() {
     await refresh()
     if (error) refused.value = { ...given, error }
   }
-  api('PUT', `/queue/${id}`, { version, ...given.verdict }, true).then(() => answered(), answered)
+  sent = api('PUT', `/queue/${id}`, { version, ...given.verdict }, true).then(() => answered(), answered)
 }
 document.addEventListener('visibilitychange', () => document.hidden && send())
 

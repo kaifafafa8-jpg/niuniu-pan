@@ -15,13 +15,16 @@ const { item, before, desk } = defineProps<{ item: Item; before?: Verdict['video
 const emit = defineEmits<{ verdict: [Verdict]; mark: [id: string, reason: string | null] }>()
 defineSlots<{ left(): unknown; right(): unknown }>()
 
+// What is different from the last time. Where nothing waits there is nothing to compare: the last verdict may have been
+// about an edit that never came to stand here.
+const since = <T,>(change: T) => (item.kind ? change : null)
 // What there is to look at, in the order of the arrow keys: first what nobody has judged yet.
 type Thing = { key: string; change: string | null; picture?: Picture; film?: { url: string; poster: string | null }; video?: Video }
 const things = computed(() => {
   const all: Thing[] = [
-    ...item.pictures.map((picture, i) => ({ key: `p${i}`, change: picture.change, picture })),
-    ...(item.film ? [{ key: 'film', change: item.film.change, film: { url: item.film.url, poster: item.film.poster_url } }] : []),
-    ...item.videos.map(video => ({ key: video.id, change: video.change, film: { url: `/api/v1/review/hls/${video.id}.m3u8`, poster: video.cover_url }, video })),
+    ...item.pictures.map((picture, i) => ({ key: `p${i}`, change: since(picture.change), picture })),
+    ...(item.film ? [{ key: 'film', change: since(item.film.change), film: { url: item.film.url, poster: item.film.poster_url } }] : []),
+    ...item.videos.map(video => ({ key: video.id, change: since(video.change), film: { url: `/api/v1/review/hls/${video.id}.m3u8`, poster: video.cover_url }, video })),
   ]
   return [...all.filter(t => t.change !== 'same'), ...all.filter(t => t.change === 'same')]
 })
@@ -61,20 +64,20 @@ function mark(v: Video, reason: string | null) {
   else marks.value[v.id] = reason
 }
 
-let since = performance.now() // when what the number keys do now appeared
+let shownAt = performance.now() // when what the number keys do now appeared
 // The reasons take the place of the grades while one is asked for, for the whole item or for one video.
 const asking = ref<{ video?: Video }>()
 const own = ref<string | null>(null)
 const ownInput = useTemplateRef('ownInput')
 function ask(video?: Video) {
   asking.value = { video }
-  since = performance.now()
+  shownAt = performance.now()
   own.value = null
 }
 function answer(reason: string) {
   const { video } = asking.value!
   asking.value = undefined
-  since = performance.now()
+  shownAt = performance.now()
   video ? mark(video, reason) : emit('verdict', { grade: 0, reason, videos: marks.value })
 }
 async function write() {
@@ -87,7 +90,7 @@ const toggle = (v: Video) => (why(v) ? mark(v, null) : ask(v))
 
 function digit(n: number) {
   // The key of the last answer, pressed twice, must not judge what has only just appeared.
-  if (performance.now() - since < 400) return
+  if (performance.now() - shownAt < 400) return
   if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
   if (desk && n < 6) n === 5 ? ask() : judge(n)
 }
@@ -104,7 +107,7 @@ function waited(iso: string) {
   const min = Math.max(1, Math.floor((Date.now() - Date.parse(iso)) / 60000))
   return min < 60 ? `${min} 分钟` : min < 1440 ? `${Math.floor(min / 60)} 小时` : `${Math.floor(min / 1440)} 天`
 }
-const parts = computed(() => (item.text_before === null ? [{ text: item.text ?? '', change: null }] : diff(item.text_before, item.text!)))
+const parts = computed(() => (since(item.text_before) === null ? [{ text: item.text ?? '', change: null }] : diff(item.text_before!, item.text!)))
 const changes = computed(() => {
   if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null && !item.pictures_gone && !item.videos_gone.length) return ''
   const count = (list: { change: string | null }[], gone: number) => {
@@ -160,10 +163,10 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <p v-if="below" class="more">正文还没完，按 ↓</p>
       <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos', tight }">
         <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: shown === `p${i}` }" @click="shown = `p${i}`">
-          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new'" class="flag">新</span>
+          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="since(p.change) === 'new'" class="flag">新</span>
         </button>
         <button v-if="item.film" :class="{ on: shown === 'film' }" @click="shown = 'film'">
-          <img v-picture="item.film.poster_url" alt="视频" /><span class="flag">{{ item.film.change === 'new' ? '新视频' : '视频' }}</span>
+          <img v-picture="item.film.poster_url" alt="视频" /><span class="flag">{{ since(item.film.change) === 'new' ? '新视频' : '视频' }}</span>
         </button>
       </div>
     </section>
@@ -182,14 +185,14 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <header><b>{{ item.folder }}</b><span class="muted">{{ item.videos.length }} 个视频</span></header>
       <ol>
         <!-- In the order of the arrow keys. The number is the place in the folder. -->
-        <li v-for="{ video: v } in things.filter(t => t.video)" :key="v!.id">
-          <button :class="{ on: shown === v!.id, old: v!.change === 'same', no: why(v!) }" @click="shown = v!.id">
+        <li v-for="{ video: v, change } in things.filter(t => t.video)" :key="v!.id">
+          <button :class="{ on: shown === v!.id, old: change === 'same', no: why(v!) }" @click="shown = v!.id">
             <i>{{ item.videos.indexOf(v!) + 1 }}</i>
             <img v-if="v!.cover_url" v-picture="v!.cover_url" alt="" /><span v-else class="none">无封面</span>
             <span class="title" :title="v!.title">{{ v!.title }}</span>
             <span v-if="why(v!)" class="err">不通过</span>
-            <span v-else-if="v!.change === 'same'">上次看过</span>
-            <span v-else-if="v!.change === 'new'" class="fresh">新</span>
+            <span v-else-if="change === 'same'">上次看过</span>
+            <span v-else-if="change === 'new'" class="fresh">新</span>
             <span class="length">{{ duration(v!.duration_sec) }}</span>
           </button>
         </li>
