@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test'
-import { BACKUPS, comeBack, expect, folder, gate, heard, NEW, OLD, say, tab, test, video, type Api } from './shell'
+import { broken, BACKUPS, comeBack, expect, folder, gate, heard, NEW, OLD, say, tab, test, video, type Api } from './shell'
 import { publicKey, signed, vector } from './list'
 
 // 换域名. The page stands on OLD, the domain the icon opens, unless a test goes to NEW first.
@@ -123,7 +123,7 @@ const retries: [string, (page: Page, api: Api) => Promise<void>][] = [
     await tab(page, '网盘')
     await page.locator('.rows .name').click()
     await page.locator('.cards .title').click()
-    await page.locator('video').dispatchEvent('error')
+    await broken(page)
   }],
   ['保存浮窗', async (page, api) => {
     await expect.poll(() => heard(page).catch(() => [])).toHaveLength(1)
