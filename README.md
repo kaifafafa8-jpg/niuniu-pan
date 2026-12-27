@@ -254,7 +254,7 @@ sleep 10; admin domain show                # 三处一致才算换好
 
 换了 drive 之后：重新出描述文件和安装包，换掉下载页和求助邮箱里的；旧的 drive 永远不放手（契约“部署”第 9 条）；再接一个新的备用域名。换了 static 之后，把两台机器的 `OSS_HOST` 换成 `oss.<当前的 static>` 并重启两个程序，转码机上 `ossutil config` 的 endpoint 也换成它；做完之前旧的 static 不能放手，否则图片存不进去，备份也停了。
 
-换 backup 不用这条命令，两个不能同时换，要隔 30 天（契约“部署”第 11 条）。backup 域名：新的写在 `BACKUP_HOSTS` 的第一个，旧的留在后面，重启 API 服务。备份桶：改 `BACKUP_BUCKET`，重启。
+换 backup 不用这条命令，两个不能同时换，要隔 30 天（契约“部署”第 11 条）。backup 域名：新的先解析到自己的 IP、申请证书、在 Nginx 里加一段和 `backup` 一样的（默认站点里也加上这个 IP），再写在 `BACKUP_HOSTS` 的第一个，旧的留在后面，重启 API 服务。备份桶：改 `BACKUP_BUCKET`，重启。换完用 `admin domain show` 看，三处一致才算换好。
 
 **拨测。** 域名在大陆连不连得上，从服务器上看不出来。上线时买一个从大陆多个省、三家运营商发起拨测的服务，盯住当前的 drive、find、static、video 和两个 backup，连不上就报警，收到之后由人来换。换了域名，盯的地址也跟着换。
 
@@ -354,8 +354,8 @@ aws cloudwatch put-metric-alarm --region ap-east-1 --alarm-name niuniu-backup --
 3. 在转码机上执行下面的命令。数据库用 RDS 的管理员账号，私钥临时拷上去，用完删掉。
 4. 用前面“验证”的命令看一张图和一个帖子视频：`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
 5. 如果是真的换桶换库：停掉 API 服务，改两家 CDN 的源站、两台服务器的环境变量和 `backup.env`。
-6. 还原了数据库，启动 API 服务之前：用 `admin domain show` 看表里的值，它们是备份那一刻的（这时三处一定不一致，不用管），再执行 `admin domain set --no-check`，不对的一起带上。值都对也要执行（为什么，见契约“部署”最后）。启动之后用 `admin domain show` 核对 key 没有变。
-7. 打开每日备份。
+6. 还原了数据库，启动 API 服务之前：用 `admin domain show` 看表里的值，它们是备份那一刻的（这时三处一定不一致，不用管），再执行 `admin domain set --no-check`，不对的一起带上。值都对也要执行（为什么，见契约“部署”最后）。
+7. 启动 API 服务，用 `admin domain show` 核对三处一致、key 没有变。打开每日备份。
 
 ```sh
 . /etc/niuniu/backup.env
