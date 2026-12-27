@@ -118,15 +118,16 @@ type savedRow struct {
 // Saves lists newest first by (saved_at, folder_id); pinned folders keep their place, the page sorts them. The
 // name is joined live, so a KOL rename shows at once (rule 6). The videos are read live too, once per folder and
 // in the same statement, through the folder's index: no counter column (data rule 1), no query per folder.
-// after is nil on the first page.
+// A folder that was taken down is left out, with its row untouched, so it comes back to its place: what tells is a
+// video that was playable once and waits for review again. after is nil on the first page.
 func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit int) ([]savedRow, error) {
 	q := `SELECT s.folder_id, f.name, k.id, k.name, k.avatar_key, s.saved_at, s.pinned, s.seen_at,
 			v.playable, COALESCE(v.newest > s.seen_at, FALSE)
 		FROM user_saves s JOIN folders f ON f.id = s.folder_id JOIN kols k ON k.id = f.kol_id
-		JOIN LATERAL (SELECT COUNT(*) playable, MAX(ready_at) newest FROM videos
-			WHERE folder_id = s.folder_id AND status = ?) v
-		WHERE s.user_id = ?`
-	args := []any{videoPlayable, userID}
+		JOIN LATERAL (SELECT COALESCE(SUM(status = 3), 0) playable, MAX(IF(status = 3, ready_at, NULL)) newest,
+				COALESCE(SUM(status = 5 AND ready_at IS NOT NULL), 0) down FROM videos WHERE folder_id = s.folder_id) v
+		WHERE s.user_id = ? AND v.down = 0`
+	args := []any{userID}
 	if after != nil {
 		q += ` AND (s.saved_at < ? OR (s.saved_at = ? AND s.folder_id < ?))`
 		args = append(args, after.SavedAt, after.SavedAt, after.FolderID)

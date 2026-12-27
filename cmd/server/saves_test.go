@@ -33,10 +33,20 @@ func (e *env) folderWithPost(postStatus int) (kolID, folderID string) {
 		fmt.Sprintf("kol%d-%d", kolSeq, time.Now().UnixNano()), fmt.Sprintf("KOL %d", kolSeq), e.now)
 	f := e.exec(`INSERT INTO folders (kol_id, name, created_at) VALUES (?, 'folder', ?)`, k, e.now)
 	if postStatus != 0 {
-		e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
-			VALUES (?, ?, 't', 0, 0, ?, ?)`, k, f, postStatus, e.now)
+		e.addPost(fmt.Sprint(k), fmt.Sprint(f), postStatus)
 	}
 	return fmt.Sprint(k), fmt.Sprint(f)
+}
+
+// addPost inserts a text post in any status, those that only a verdict gives included.
+func (e *env) addPost(kolID, folderID string, status int) string {
+	e.t.Helper()
+	var publishedAt, grade any
+	if status == 5 || status == 6 || status == 8 {
+		publishedAt, grade = e.now, 4
+	}
+	return fmt.Sprint(e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, published_at, grade, created_at)
+		VALUES (?, ?, 't', 0, 0, ?, ?, ?, ?)`, kolID, folderID, status, publishedAt, grade, e.now))
 }
 
 func (e *env) addVideo(folderID, title string, status int) string {
@@ -87,7 +97,7 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "folder")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	st, out := e.save(u.token, f)
 	expectSaved(t, st, out)
 
@@ -379,7 +389,7 @@ func TestAC51_FolderShownBeforeSaving(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	var vids []string
 	for i := range 21 {
 		vids = append(vids, e.addVideo(f, fmt.Sprint(i), 3))
@@ -555,7 +565,7 @@ func TestRule_UpdateMark(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	a, b := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
 	c := e.addVideo(f, "transcoding", 2) // its upload began before the save, and will not be ready until after it
 	e.save(u.token, f)

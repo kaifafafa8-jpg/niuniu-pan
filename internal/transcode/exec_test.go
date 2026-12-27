@@ -279,7 +279,7 @@ func TestImageWebpsAcceptsWhitelist(t *testing.T) {
 			t.Fatal(err)
 		}
 		size, err := (sandbox{}).imageWebps(context.Background(), in, dir, postImageThumb)
-		if err != nil || size != (mediaSize{32, 32}) {
+		if err != nil || size != (mediaSize{Width: 32, Height: 32}) {
 			t.Errorf("%s: %v %v", ext, size, err)
 			continue
 		}

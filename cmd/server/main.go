@@ -18,13 +18,16 @@ import (
 	migratemysql "github.com/golang-migrate/migrate/v4/database/mysql"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/admin"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/drive"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/review"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 	"github.com/kaifafafa8-jpg/niuniu-pan/migrations"
 )
@@ -42,7 +45,7 @@ type config struct {
 	signMaster   []byte
 	contentKey   []byte // opens videos.enc_key and derives the keys of the pictures
 	// videos is the Tencent COS bucket, static the Aliyun OSS one; the API only deletes from them (segments
-	// of deleted videos, media of deleted posts) and, in static, copies the images an edit keeps.
+	// of deleted videos, media of deleted posts) and, in static, copies the files an edit keeps.
 	videos, static media.Bucket
 }
 
@@ -122,7 +125,7 @@ func newDomains(db *sql.DB, cfg config) *domains.Handler {
 func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	userStore := &user.Store{DB: db}
 	urls := media.StaticURLs{Host: cfg.domains.StaticHost, ContentKey: cfg.contentKey}
-	authFails := httpx.NewLimiter(30, time.Minute, now) // every 401 of an IP, user and KOL side alike
+	authFails := httpx.NewLimiter(30, time.Minute, now) // every 401 of an IP, users and back offices alike
 	users := &user.Handler{
 		Store:       userStore,
 		Now:         now,
@@ -130,17 +133,46 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		AuthFails:   authFails,
 		Creates:     httpx.NewLimiter(200, time.Minute, now),
 	}
-	kols := &kol.Handler{
-		Store:      &kol.Store{DB: db},
+	logins := &staff.Handler{
+		Store:      &staff.Store{DB: db},
 		Now:        now,
-		URLs:       urls,
-		UploadURL:  "https://upload." + cfg.backendHost + "/files/",
-		UploadKey:  sign.Key(cfg.signMaster, "upload"),
+		SecretKey:  sign.Key(cfg.signMaster, "totp"),
 		AuthFails:  authFails,
 		LoginFails: httpx.NewLimiter(5, 10*time.Minute, now),
-		Videos:     cfg.videos,
-		Static:     cfg.static,
-		PostDirKey: sign.Key(cfg.signMaster, "post-dir"),
+		CodeFails:  httpx.NewLimiter(5, 10*time.Minute, now),
+	}
+	verdicts := &review.Store{DB: db}
+	postFiles := review.PostFiles{Bucket: cfg.static, DirKey: sign.Key(cfg.signMaster, "post-dir")}
+	kols := &kol.Handler{
+		Store:     &kol.Store{DB: db},
+		Now:       now,
+		URLs:      urls,
+		UploadURL: "https://upload." + cfg.backendHost + "/files/",
+		UploadKey: sign.Key(cfg.signMaster, "upload"),
+		Videos:    cfg.videos,
+		Posts:     postFiles,
+		Stats:     verdicts,
+	}
+	reviews := &review.Handler{
+		Store:        verdicts,
+		Now:          now,
+		URLs:         urls,
+		Posts:        postFiles,
+		VideoHost:    cfg.domains.VideoHost,
+		VideoAuthKey: cfg.videoAuthKey,
+		ContentKey:   cfg.contentKey,
+		FindHost:     cfg.domains.FindHost,
+	}
+	kolHost, reviewHost, adminHost := "kol."+cfg.backendHost, "review."+cfg.backendHost, "admin."+cfg.backendHost
+	admins := &admin.Handler{
+		Store:     &admin.Store{DB: db},
+		Now:       now,
+		URLs:      urls,
+		Kols:      kols,
+		Stats:     verdicts,
+		Domains:   cfg.domains,
+		KolURL:    "https://" + kolHost,
+		ReviewURL: "https://" + reviewHost,
 	}
 	drives := &drive.Handler{
 		Store:        &drive.Store{DB: db},
@@ -170,7 +202,9 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	for _, findHost := range cfg.domains.FindHosts {
 		findRoutes(mux, findHost, discovers)
 	}
-	kolRoutes(mux, "kol."+cfg.backendHost, kols)
+	kolRoutes(office(mux, logins, staff.KolOffice, kolHost+"/api/v1/kol"), kols)
+	reviewRoutes(office(mux, logins, staff.ReviewOffice, reviewHost+"/api/v1/review"), reviews)
+	adminRoutes(office(mux, logins, staff.AdminOffice, adminHost+"/api/v1/admin"), admins)
 	for _, backupHost := range cfg.backupHosts {
 		mux.HandleFunc("GET "+backupHost+"/list", cfg.domains.List)
 	}
@@ -198,30 +232,76 @@ func driveRoutes(mux *http.ServeMux, driveHost string, users *user.Handler, driv
 	mux.HandleFunc("GET "+driveHost+"/api/v1/domains", d.Domains)
 }
 
-// The KOL back office (page and API) has its own domain, so its localStorage is out of reach of the user shell on
-// the drive host, and the other way round.
-func kolRoutes(mux *http.ServeMux, kolHost string, kols *kol.Handler) {
-	kolAuthed := func(h http.HandlerFunc) http.Handler { return httpx.CheckOrigin(kols.Auth(h)) }
-	mux.Handle("POST "+kolHost+"/api/v1/kol/login", httpx.CheckOrigin(http.HandlerFunc(kols.Login)))
-	mux.Handle("GET "+kolHost+"/api/v1/kol/me", kolAuthed(kols.GetMe))
-	mux.Handle("PATCH "+kolHost+"/api/v1/kol/me", kolAuthed(kols.PatchMe))
-	mux.Handle("POST "+kolHost+"/api/v1/kol/me/avatar-upload", kolAuthed(kols.AvatarUpload))
-	mux.Handle("GET "+kolHost+"/api/v1/kol/folders", kolAuthed(kols.ListFolders))
-	mux.Handle("POST "+kolHost+"/api/v1/kol/folders", kolAuthed(kols.CreateFolder))
-	mux.Handle("PATCH "+kolHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.RenameFolder))
-	mux.Handle("DELETE "+kolHost+"/api/v1/kol/folders/{folder_id}", kolAuthed(kols.DeleteFolder))
-	mux.Handle("GET "+kolHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.ListVideos))
-	mux.Handle("POST "+kolHost+"/api/v1/kol/folders/{folder_id}/videos", kolAuthed(kols.CreateVideo))
-	mux.Handle("PATCH "+kolHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.RenameVideo))
-	mux.Handle("DELETE "+kolHost+"/api/v1/kol/videos/{video_id}", kolAuthed(kols.DeleteVideo))
-	mux.Handle("POST "+kolHost+"/api/v1/kol/videos/{video_id}/cover-upload", kolAuthed(kols.CoverUpload))
-	mux.Handle("PUT "+kolHost+"/api/v1/kol/folders/{folder_id}/video-order", kolAuthed(kols.SetVideoOrder))
-	mux.Handle("GET "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.ListPosts))
-	mux.Handle("POST "+kolHost+"/api/v1/kol/posts", kolAuthed(kols.CreatePost))
-	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/hidden", kolAuthed(kols.SetPostHidden))
-	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}/pinned", kolAuthed(kols.SetPostPinned))
-	mux.Handle("PUT "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.EditPost))
-	mux.Handle("DELETE "+kolHost+"/api/v1/kol/posts/{post_id}", kolAuthed(kols.DeletePost))
+// handleFunc registers an endpoint of a back office under its prefix.
+type handleFunc func(method, path string, h http.HandlerFunc)
+
+// office registers the login of a back office and returns what registers the rest, behind that login. Each office (page
+// and API) has its own domain, so its localStorage is out of reach of the user shell on the drive host and of the other
+// offices. No answer may be kept: some hold a temporary password or the secret of a phone, and a verdict must be given
+// on what is there now.
+func office(mux *http.ServeMux, logins *staff.Handler, o staff.Office, prefix string) handleFunc {
+	handle := func(method, path string, h http.Handler) {
+		mux.Handle(method+" "+prefix+path, httpx.NoStore(httpx.CheckOrigin(h)))
+	}
+	handle("POST", "/login", logins.Login(o))
+	handle("POST", "/login/password", logins.Password(o))
+	handle("POST", "/login/code", logins.Code(o))
+	return func(method, path string, h http.HandlerFunc) { handle(method, path, logins.Auth(o, h)) }
+}
+
+func kolRoutes(handle handleFunc, kols *kol.Handler) {
+	handle("GET", "/me", kols.GetMe)
+	handle("PATCH", "/me", kols.PatchMe)
+	handle("POST", "/me/avatar-upload", kols.AvatarUpload)
+	handle("GET", "/stats", kols.GetStats)
+	handle("GET", "/folders", kols.ListFolders)
+	handle("POST", "/folders", kols.CreateFolder)
+	handle("PATCH", "/folders/{folder_id}", kols.RenameFolder)
+	handle("DELETE", "/folders/{folder_id}", kols.DeleteFolder)
+	handle("GET", "/folders/{folder_id}/videos", kols.ListVideos)
+	handle("POST", "/folders/{folder_id}/videos", kols.CreateVideo)
+	handle("PATCH", "/videos/{video_id}", kols.RenameVideo)
+	handle("DELETE", "/videos/{video_id}", kols.DeleteVideo)
+	handle("POST", "/videos/{video_id}/cover-upload", kols.CoverUpload)
+	handle("PUT", "/folders/{folder_id}/video-order", kols.SetVideoOrder)
+	handle("GET", "/posts", kols.ListPosts)
+	handle("POST", "/posts", kols.CreatePost)
+	handle("PUT", "/posts/{post_id}/hidden", kols.SetPostHidden)
+	handle("PUT", "/posts/{post_id}/pinned", kols.SetPostPinned)
+	handle("PUT", "/posts/{post_id}", kols.EditPost)
+	handle("DELETE", "/posts/{post_id}", kols.DeletePost)
+}
+
+func reviewRoutes(handle handleFunc, reviews *review.Handler) {
+	handle("GET", "/queue", reviews.Queue)
+	handle("GET", "/queue/{id}", reviews.QueueItem)
+	handle("PUT", "/queue/{id}", reviews.Judge)
+	handle("GET", "/folders/{id}", reviews.Folder)
+	handle("PUT", "/folders/{id}/verdict", reviews.Change)
+	handle("POST", "/folders/{id}/again", reviews.Again)
+	handle("PUT", "/videos/{id}/verdict", reviews.JudgeVideo)
+	handle("GET", "/live", reviews.Live)
+	handle("GET", "/verdicts", reviews.History)
+	handle("GET", "/hls/{name}", reviews.HLS)
+}
+
+func adminRoutes(handle handleFunc, admins *admin.Handler) {
+	handle("GET", "/kols", admins.ListKols)
+	handle("POST", "/kols", admins.CreateKol)
+	handle("GET", "/kols/{id}", admins.GetKol)
+	handle("PATCH", "/kols/{id}", admins.PatchKol)
+	handle("POST", "/kols/{id}/avatar-upload", admins.AvatarUpload)
+	handle("GET", "/kols/{id}/stats", admins.KolStats)
+	handle("POST", "/kols/{id}/reset", admins.ResetKol)
+	handle("PUT", "/kols/{id}/stopped", admins.StopKol)
+	handle("GET", "/reviewers", admins.ListReviewers)
+	handle("POST", "/reviewers", admins.CreateReviewer)
+	handle("POST", "/reviewers/{id}/reset", admins.ResetReviewer)
+	handle("PUT", "/reviewers/{id}/stopped", admins.StopReviewer)
+	handle("GET", "/stats", admins.AllStats)
+	handle("GET", "/domains", admins.GetDomains)
+	handle("PUT", "/domains/{key}", admins.SetDomain)
+	handle("GET", "/log", admins.Log)
 }
 
 // The find domain is same-origin with its iframe page: no Origin check and no CORS (contract).

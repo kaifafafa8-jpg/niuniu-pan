@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -60,8 +61,8 @@ func domainShow(ctx context.Context, s *domains.Store, stdout io.Writer) error {
 
 // domainSet writes what the flags name over the row in the table; the first run, which has none, needs them all and has
 // nothing to check against yet. Every domain that changes must answer first, or nothing is written.
-func domainSet(ctx context.Context, s *domains.Store, fs *flag.FlagSet, args []string) error {
-	cur, err := s.Get(ctx)
+func domainSet(ctx context.Context, db *sql.DB, fs *flag.FlagSet, args []string, now time.Time) error {
+	cur, err := (&domains.Store{DB: db}).Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -92,5 +93,11 @@ func domainSet(ctx context.Context, s *domains.Store, fs *flag.FlagSet, args []s
 			}
 		}
 	}
-	return s.Set(ctx, next, *noCheck)
+	return write(ctx, db, now, func(tx *sql.Tx) (string, error) {
+		what := next.Said()
+		if *noCheck {
+			what += "（没有检查，清单重新签）"
+		}
+		return what, domains.Set(ctx, tx, next, *noCheck)
+	})
 }

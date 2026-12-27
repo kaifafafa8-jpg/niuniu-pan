@@ -91,7 +91,15 @@ func start(t *testing.T, c *clock) *Handler {
 
 func set(t *testing.T, r Row, clearList bool) {
 	t.Helper()
-	if err := (&Store{DB: testDB}).Set(context.Background(), r, clearList); err != nil {
+	tx, err := testDB.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		err = Set(context.Background(), tx, r, clearList)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }

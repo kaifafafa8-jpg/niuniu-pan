@@ -74,6 +74,17 @@ func Changes(cur, next Row) Row {
 	return next
 }
 
+// Said is what a change written by Set reads like in the log; r is what Changes left of it.
+func (r Row) Said() string {
+	var parts []string
+	for _, f := range [][2]string{{"网盘", r.Drive}, {"发现", r.Find}, {"图片", r.Static}, {"播放", r.Video}, {"求助邮箱", r.Mail}} {
+		if f[1] != "" {
+			parts = append(parts, f[0]+"换成 "+f[1])
+		}
+	}
+	return "换域名：" + strings.Join(parts, "，")
+}
+
 var bareHost = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 
 // Reach tells whether the server's side of each new domain is ready; whether the mainland can reach it, it

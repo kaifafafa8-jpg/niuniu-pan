@@ -90,7 +90,7 @@ func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 	k, other := e.newKol(), e.newKol()
 	f := e.kolFolder(k, "f")
 	post, tokens := e.kolPost(k, f, "  只有文字  ", 0, 0)
-	if post["status"] != 5.0 || post["text"] != "只有文字" || post["published_at"] != e.now.Format(time.RFC3339) ||
+	if post["status"] != 4.0 || post["text"] != "只有文字" || post["published_at"] != nil || post["reason"] != nil ||
 		len(tokens) != 0 || post["video_url"] != nil || len(post["image_urls"].([]any)) != 0 {
 		t.Fatalf("text post = %v %v", post, tokens)
 	}
@@ -201,20 +201,27 @@ func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
 	if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent || we.postStatus(id) != 1 {
 		t.Fatalf("image 1 again = %d, status %d", w.Code, we.postStatus(id))
 	}
+	sent := we.now
 	we.now = we.now.Add(time.Minute)
 	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
 		t.Fatalf("image 0 = %d %s", w.Code, w.Body)
 	}
-	if st := we.postStatus(id); st != 5 {
+	if st := we.postStatus(id); st != 4 {
 		t.Fatalf("after both images: status %d", st)
 	}
+	if got := we.feedIDs("?kol_id=" + k.id); got != "" {
+		t.Fatalf("feed shows a post nobody has reviewed: %s", got)
+	}
+	st, out = we.save(u.token, f)
+	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
+	we.pass(f)
 	st, out = we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	items := out["items"].([]any)
 	if st != http.StatusOK || len(items) != 1 {
 		t.Fatalf("feed = %d %v", st, out)
 	}
 	p := items[0].(map[string]any)
-	if p["id"] != id || p["text"] != "两张图" || p["media_type"] != 1.0 || p["published_at"] != we.now.Format(time.RFC3339) || p["status"] != nil {
+	if p["id"] != id || p["text"] != "两张图" || p["media_type"] != 1.0 || p["published_at"] != rfc(sent) || p["status"] != nil {
 		t.Fatalf("feed post = %v", p)
 	}
 	for _, url := range append(p["image_urls"].([]any), p["image_small_urls"].([]any)...) {
@@ -224,7 +231,7 @@ func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
 	}
 	st, out = we.save(u.token, f)
 	expectSaved(t, st, out)
-	// Once published, no more uploads.
+	// Once it is complete, no more uploads.
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
 }
 
@@ -244,9 +251,10 @@ func TestAC23_VideoPostPublishesAfterTranscode(t *testing.T) {
 		t.Fatalf("feed shows a processing post: %s", got)
 	}
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	if st := we.postStatus(id); st != 5 {
-		t.Fatalf("after transcode: status %d, want 5", st)
+	if st := we.postStatus(id); st != 4 {
+		t.Fatalf("after transcode: status %d, want 4", st)
 	}
+	we.pass(we.folderOfPost(id))
 	_, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	p := out["items"].([]any)[0].(map[string]any)
 	obj := objectOf(p["video_url"])
@@ -262,15 +270,14 @@ func TestAC23_VideoPostPublishesAfterTranscode(t *testing.T) {
 	}
 }
 
-// publishLog makes every write of status 5 to a post observable, including a redundant one over an
-// already published row: a test-only trigger records each.
-func (e *env) publishLog() {
+// statusLog makes every write of a status to a post observable, including a redundant one: a test-only trigger records
+// each.
+func (e *env) statusLog() {
 	e.t.Helper()
 	for _, q := range []string{
-		`CREATE TABLE IF NOT EXISTS test_publish_log (post_id BIGINT UNSIGNED NOT NULL)`,
-		`DROP TRIGGER IF EXISTS test_publish_log`,
-		`CREATE TRIGGER test_publish_log AFTER UPDATE ON posts FOR EACH ROW
-		 INSERT INTO test_publish_log SELECT NEW.id FROM DUAL WHERE NEW.status = 5`,
+		`CREATE TABLE IF NOT EXISTS test_status_log (post_id BIGINT UNSIGNED NOT NULL, status TINYINT NOT NULL)`,
+		`DROP TRIGGER IF EXISTS test_status_log`,
+		`CREATE TRIGGER test_status_log AFTER UPDATE ON posts FOR EACH ROW INSERT INTO test_status_log VALUES (NEW.id, NEW.status)`,
 	} {
 		if _, err := testDB.Exec(q); err != nil {
 			e.t.Fatal(err)
@@ -278,10 +285,16 @@ func (e *env) publishLog() {
 	}
 }
 
-// TestRule_PostComplete: images finishing at the same time publish the post exactly once.
+// entered is how often a post was written with a status since statusLog.
+func (e *env) entered(id string, status int) int {
+	e.t.Helper()
+	return int(e.parseUint(e.text(`SELECT COUNT(*) FROM test_status_log WHERE post_id = ? AND status = ?`, id, status)))
+}
+
+// TestRule_PostComplete: images finishing at the same time send the post in for review exactly once.
 func TestRule_PostComplete(t *testing.T) {
 	we := newWorkerEnv(t)
-	we.publishLog()
+	we.statusLog()
 	_, png := samples(t)
 	k := we.newKol()
 	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 6)
@@ -311,15 +324,14 @@ func TestRule_PostComplete(t *testing.T) {
 			t.Fatalf("image %d = %d", i, c)
 		}
 	}
-	if st := we.postStatus(id); st != 5 {
-		t.Fatalf("status %d, want 5", st)
+	if st := we.postStatus(id); st != 4 {
+		t.Fatalf("status %d, want 4", st)
 	}
 	if n := len(we.static.Keys(we.postPrefix(id) + "img/")); n != 12 {
 		t.Fatalf("%d files of 6 images stored", n)
 	}
-	var publishes int
-	if err := testDB.QueryRow(`SELECT COUNT(*) FROM test_publish_log WHERE post_id = ?`, id).Scan(&publishes); err != nil || publishes != 1 {
-		t.Fatalf("post entered 5 %d times (%v), want once", publishes, err)
+	if n := we.entered(id, 4); n != 1 {
+		t.Fatalf("post entered 4 %d times, want once", n)
 	}
 }
 
@@ -329,21 +341,23 @@ func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 2)
+	f := we.kolFolder(k, "f")
+	post, tokens := we.kolPost(k, f, "", 1, 2)
 	id := post["id"].(string)
 	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
 		t.Fatalf("image 0 = %d", w.Code)
 	}
 	var once sync.Once
 	we.static.OnPut = func(key string) {
-		once.Do(func() { // image 0 again is stored; meanwhile image 1 publishes and the KOL hides
+		once.Do(func() { // image 0 again is stored; meanwhile image 1 completes the post, it passes and the KOL hides it
 			we.static.OnPut = nil
 			if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent {
 				t.Errorf("image 1 = %d", w.Code)
 			}
 			if got := we.mediaSizes(id); got != "64x48 64x48" {
-				t.Errorf("published with sizes %s", got)
+				t.Errorf("sent in with sizes %s", got)
 			}
+			we.pass(f)
 			we.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
 		})
 	}
@@ -475,6 +489,10 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	f := e.kolFolder(k, "f")
 	post, _ := e.kolPost(k, f, "hello", 0, 0)
 	id := post["id"].(string)
+	st, out := e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + id + "/hidden", token: k.token, body: map[string]bool{"hidden": true}})
+	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE") // it waits for its review
+	e.pass(f)
+	post = e.kolPostByFolder(k, f)
 	u, late := e.createUser(), e.createUser()
 	e.save(u.token, f)
 
@@ -487,7 +505,7 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	if got := e.feedIDs("?kol_id=" + k.id); got != "" {
 		t.Fatalf("feed shows a hidden post: %s", got)
 	}
-	st, out := e.save(late.token, f)
+	st, out = e.save(late.token, f)
 	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 	st, out = e.save(u.token, f)
 	expectSaved(t, st, out)
@@ -525,8 +543,8 @@ func TestRule_PostHideAndDelete(t *testing.T) {
 	e.kolPost(k, f, "second", 0, 0)
 }
 
-// The back office lists every status, the last published first; a post never published counts from its
-// creation. Editing moves a post to the top, pinning does not.
+// The back office lists every status, the last published first; a post that is not published counts from its creation. A
+// new video in its folder moves a post to the top, an edit and a pin do not.
 func TestRule_KolPostList(t *testing.T) {
 	e := newEnv(t)
 	k, other := e.newKol(), e.newKol()
@@ -543,11 +561,17 @@ func TestRule_KolPostList(t *testing.T) {
 		want = append([]string{p["id"].(string)}, want...)
 	}
 	e.kolPost(other, e.kolFolder(other, "o"), "t", 0, 0)
+	first, second := e.folderOfPost(want[5]), e.folderOfPost(want[3])
+	e.pass(first)
+	e.pass(second)
 	e.now = e.now.Add(time.Second)
-	first := want[5]
-	e.edit(k, first, "new text", 0, 0)
-	want = append([]string{first}, want[:5]...)
-	e.pin(k, want[3], true)
+	e.addVideo(first, "new", 5)
+	e.edit(k, want[3], "new text", 0, 0)
+	e.pass(first)
+	e.pass(second)
+	want[2], want[3] = e.postOf(second), want[2] // the same time as before, and the later id now
+	want = append([]string{want[5]}, want[:5]...)
+	e.pin(k, want[2], true)
 	var got []string
 	cursor := ""
 	for {
@@ -642,7 +666,7 @@ func TestRule_QueueRunsVideoPosts(t *testing.T) {
 	}
 	cancel()
 	<-done
-	if st := we.postStatus(post["id"].(string)); st != 5 {
-		t.Fatalf("status %d, want 5", st)
+	if st := we.postStatus(post["id"].(string)); st != 4 {
+		t.Fatalf("status %d, want 4", st)
 	}
 }

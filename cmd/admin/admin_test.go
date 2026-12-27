@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +21,7 @@ import (
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 	"github.com/kaifafafa8-jpg/niuniu-pan/migrations"
 )
@@ -83,16 +85,16 @@ func setup(dsn string) error {
 
 var now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
-func admin(t *testing.T, stdin string, args ...string) (string, error) {
+func admin(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := run(context.Background(), args, strings.NewReader(stdin), &out, testDB, func() time.Time { return now })
+	err := run(context.Background(), args, &out, testDB, func() time.Time { return now })
 	return out.String(), err
 }
 
-func mustAdmin(t *testing.T, stdin string, args ...string) string {
+func mustAdmin(t *testing.T, args ...string) string {
 	t.Helper()
-	out, err := admin(t, stdin, args...)
+	out, err := admin(t, args...)
 	if err != nil {
 		t.Fatalf("admin %v: %v", args, err)
 	}
@@ -138,7 +140,7 @@ func TestRule_ExtendFromMaxOfNowAndExpiry(t *testing.T) {
 		{"still a member", &future, future.Add(3 * 24 * time.Hour)},
 	} {
 		id, _, _ := newUser(t, c.start)
-		mustAdmin(t, "", "user", "extend", "--id", id, "--days", "3")
+		mustAdmin(t, "user", "extend", "--id", id, "--days", "3")
 		if got := expiry(t, id); !got.Equal(c.want) {
 			t.Errorf("%s: expiry %v, want %v", c.name, got, c.want)
 		}
@@ -153,7 +155,7 @@ func TestRule_ExtendIsOneUpdate(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := admin(t, "", "user", "extend", "--id", id, "--days", "1"); err != nil {
+			if _, err := admin(t, "user", "extend", "--id", id, "--days", "1"); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -166,7 +168,7 @@ func TestRule_ExtendIsOneUpdate(t *testing.T) {
 
 func TestRule_AdminSetExpiry(t *testing.T) {
 	id, token, _ := newUser(t, nil)
-	mustAdmin(t, "", "user", "set-expiry", "--id", id, "--at", "2027-01-05T08:00:00+08:00")
+	mustAdmin(t, "user", "set-expiry", "--id", id, "--at", "2027-01-05T08:00:00+08:00")
 	want := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
 	if got := expiry(t, id); !got.Equal(want) {
 		t.Fatalf("expiry %v, want %v", got, want)
@@ -176,8 +178,8 @@ func TestRule_AdminSetExpiry(t *testing.T) {
 	if err != nil || u.MemberExpiresAt == nil || !u.MemberExpiresAt.Equal(want) {
 		t.Fatalf("BySession = %+v, %v", u, err)
 	}
-	mustAdmin(t, "", "user", "set-expiry", "--id", id, "--at", "2027-01-05T00:00:00Z") // unchanged value is not "not found"
-	if _, err := admin(t, "", "user", "set-expiry", "--id", id, "--at", "2027-01-05"); err == nil {
+	mustAdmin(t, "user", "set-expiry", "--id", id, "--at", "2027-01-05T00:00:00Z") // unchanged value is not "not found"
+	if _, err := admin(t, "user", "set-expiry", "--id", id, "--at", "2027-01-05"); err == nil {
 		t.Fatal("a date without time and zone must be rejected")
 	}
 }
@@ -192,12 +194,12 @@ func TestRule_AdminBanAndUnban(t *testing.T) {
 		}
 		return u.Status
 	}
-	mustAdmin(t, "", "user", "ban", "--id", id)
-	mustAdmin(t, "", "user", "ban", "--id", id) // banning twice is fine
+	mustAdmin(t, "user", "ban", "--id", id)
+	mustAdmin(t, "user", "ban", "--id", id) // banning twice is fine
 	if status() != 2 {
 		t.Fatal("ban did not set status 2")
 	}
-	mustAdmin(t, "", "user", "unban", "--id", id)
+	mustAdmin(t, "user", "unban", "--id", id)
 	if status() != 1 {
 		t.Fatal("unban did not set status 1")
 	}
@@ -205,7 +207,7 @@ func TestRule_AdminBanAndUnban(t *testing.T) {
 
 func TestRule_AdminResetRecoveryLogsOutAllDevices(t *testing.T) {
 	id, token, oldCode := newUser(t, nil)
-	out := mustAdmin(t, "", "user", "reset-recovery", "--id", id)
+	out := mustAdmin(t, "user", "reset-recovery", "--id", id)
 	newCode := out[strings.LastIndex(out, " ")+1 : len(out)-1]
 	s := &user.Store{DB: testDB}
 	ctx := context.Background()
@@ -220,73 +222,108 @@ func TestRule_AdminResetRecoveryLogsOutAllDevices(t *testing.T) {
 	}
 }
 
-func TestRule_AdminKolCreateAndSet(t *testing.T) {
-	out := mustAdmin(t, "s3cret passphrase\n", "kol", "create", "--account", " alice ", "--name", "爱丽丝", "--fans-base", "1000")
-	var id string
-	if _, err := fmt.Sscanf(out, "kol created, id %s", &id); err != nil {
-		t.Fatalf("output %q: %v", out, err)
+// password is the last word a command printed.
+func password(t *testing.T, out string) string {
+	t.Helper()
+	fields := strings.Fields(out)
+	pw := fields[len(fields)-1]
+	if !regexp.MustCompile(`^([A-HJKMNP-Z2-9]{4}-){2}[A-HJKMNP-Z2-9]{4}$`).MatchString(pw) {
+		t.Fatalf("%q ends in no temporary password", out)
 	}
-	var account, hash string
-	var fans int
-	var token []byte
-	if err := testDB.QueryRow(`SELECT account, password_hash, fans_base FROM kols WHERE id = ?`, id).Scan(&account, &hash, &fans); err != nil {
-		t.Fatal(err)
+	return pw
+}
+
+func TestRule_AdminStaff(t *testing.T) {
+	row := func(account string) (hash string, secret, token []byte, admin, stopped bool) {
+		t.Helper()
+		if err := testDB.QueryRow(`SELECT password_hash, totp_secret, token_hash, admin, stopped FROM staff WHERE account = ?`, account).
+			Scan(&hash, &secret, &token, &admin, &stopped); err != nil {
+			t.Fatal(err)
+		}
+		return hash, secret, token, admin, stopped
 	}
-	if account != "alice" || fans != 1000 || bcrypt.CompareHashAndPassword([]byte(hash), []byte("s3cret passphrase")) != nil {
-		t.Fatalf("got account %q fans %d", account, fans)
+	first := password(t, mustAdmin(t, "staff", "create", "--account", "fang_zhou", "--name", " 方舟 "))
+	hash, _, _, isAdmin, _ := row("fang_zhou")
+	if !isAdmin || bcrypt.CompareHashAndPassword([]byte(hash), []byte(first)) != nil {
+		t.Fatal("the command makes an admin with the password it prints")
 	}
 	if cost, _ := bcrypt.Cost([]byte(hash)); cost != 12 {
 		t.Fatalf("bcrypt cost %d, want 12", cost)
 	}
-	if _, err := admin(t, "another password\n", "kol", "create", "--account", "alice", "--name", "x"); !errors.Is(err, kol.ErrAccountExists) {
+	if _, err := admin(t, "staff", "create", "--account", "fang_zhou", "--name", "x"); !errors.Is(err, staff.ErrAccountTaken) {
 		t.Fatalf("duplicate account: %v", err)
 	}
 
-	if _, err := testDB.Exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, sha("kol-token"), id); err != nil {
+	bind := func() {
+		t.Helper()
+		if _, err := testDB.Exec(`UPDATE staff SET totp_secret = 'x', totp_step = 5, token_hash = ? WHERE account = 'fang_zhou'`, sha("t")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind()
+	second := password(t, mustAdmin(t, "staff", "reset", "--account", "fang_zhou"))
+	hash, secret, token, _, _ := row("fang_zhou")
+	if second == first || secret != nil || token != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(second)) != nil {
+		t.Fatal("a reset makes the account new again and ends its login")
+	}
+	bind()
+	mustAdmin(t, "staff", "stop", "--account", "fang_zhou")
+	if _, _, token, _, stopped := row("fang_zhou"); !stopped || token != nil {
+		t.Fatal("stopping ends the login")
+	}
+	if _, err := admin(t, "staff", "reset", "--account", "fang_zhou"); !errors.Is(err, staff.ErrStopped) {
+		t.Fatalf("reset of a stopped account: %v", err)
+	}
+	mustAdmin(t, "staff", "start", "--account", "fang_zhou")
+	if _, secret, _, _, stopped := row("fang_zhou"); stopped || secret == nil {
+		t.Fatal("started again, the account is as it was")
+	}
+
+	rows, err := testDB.Query(`SELECT what FROM logs WHERE staff_id IS NULL AND what LIKE '%方舟%' ORDER BY id`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin(t, "elevenchars\n", "kol", "set", "--id", id, "--password"); err == nil {
-		t.Fatal("11-character password accepted")
+	defer rows.Close()
+	var said []string
+	for rows.Next() {
+		var what string
+		if err := rows.Scan(&what); err != nil {
+			t.Fatal(err)
+		}
+		said = append(said, what)
+		if strings.Contains(what, first) || strings.Contains(what, second) {
+			t.Errorf("a password is in the log: %s", what)
+		}
 	}
-	mustAdmin(t, "new password\r\n", "kol", "set", "--id", id, "--password", "--fans-base", "0")
-	if err := testDB.QueryRow(`SELECT password_hash, fans_base, token_hash FROM kols WHERE id = ?`, id).Scan(&hash, &fans, &token); err != nil {
-		t.Fatal(err)
-	}
-	if token != nil || fans != 0 || bcrypt.CompareHashAndPassword([]byte(hash), []byte("new password")) != nil {
-		t.Fatalf("after set: token %x fans %d", token, fans)
+	if want := []string{"创建管理员 方舟（fang_zhou）", "重置 方舟 的密码和二步验证", "停用 方舟", "恢复 方舟"}; !slices.Equal(said, want) {
+		t.Errorf("log %q, want %q: a command that failed leaves no line", said, want)
 	}
 }
 
 func TestRule_AdminRejectsBadInput(t *testing.T) {
-	// Each case must fail for its own reason, so every other argument is valid, the password included.
-	const pw = "a valid password"
+	// Each case must fail for its own reason, so every other argument is valid.
 	for _, c := range []struct {
-		stdin string
-		args  []string
-		want  string
+		args []string
+		want string
 	}{
-		{"", nil, "usage"},
-		{"", []string{"user"}, "usage"},
-		{"", []string{"user", "delete", "--id", "1"}, "usage"},
-		{"", []string{"user", "ban"}, "--id is required"},
-		{"", []string{"user", "ban", "--id", "1", "extra"}, "unexpected argument"},
-		{"", []string{"user", "extend", "--id", "1", "--days", "0"}, "--days must be"},
-		{"", []string{"user", "extend", "--id", "1", "--days", "-3"}, "--days must be"},
-		{"", []string{"user", "extend", "--id", "1", "--days", "36501"}, "--days must be"},
-		{pw, []string{"kol", "create", "--id", "9", "--account", "a", "--name", "n"}, "-id"},
-		{"", []string{"user", "set-expiry", "--id", "1"}, "--at must be"},
-		{pw, []string{"kol", "create", "--account", "", "--name", "n"}, "--account must be"},
-		{pw, []string{"kol", "create", "--account", "a", "--name", "  "}, "--name must be"},
-		{pw, []string{"kol", "create", "--account", "a", "--name", strings.Repeat("长", 33)}, "--name must be"},
-		{"", []string{"kol", "create", "--account", "nopw", "--name", "n"}, "password must be given"},
-		{"elevenchars", []string{"kol", "create", "--account", "shortpw", "--name", "n"}, "at least 12"},
-		{"十一个字的密码还差一", []string{"kol", "create", "--account", "shortpw", "--name", "n"}, "at least 12"},
-		{"\n", []string{"kol", "create", "--account", "nopw", "--name", "n"}, "password must be given"},
-		{pw, []string{"kol", "create", "--account", "a", "--name", "n", "--fans-base", "4294967296"}, "--fans-base is too large"},
-		{"", []string{"kol", "set", "--id", "1"}, "nothing to set"},
-		{pw, []string{"kol", "set", "--password"}, "--id is required"},
+		{nil, "usage"},
+		{[]string{"user"}, "usage"},
+		{[]string{"user", "delete", "--id", "1"}, "usage"},
+		{[]string{"kol", "create", "--account", "abc", "--name", "n"}, "usage"}, // KOLs are made in the admin office
+		{[]string{"user", "ban"}, "--id is required"},
+		{[]string{"user", "ban", "--id", "1", "extra"}, "unexpected argument"},
+		{[]string{"user", "extend", "--id", "1", "--days", "0"}, "--days must be"},
+		{[]string{"user", "extend", "--id", "1", "--days", "-3"}, "--days must be"},
+		{[]string{"user", "extend", "--id", "1", "--days", "36501"}, "--days must be"},
+		{[]string{"user", "set-expiry", "--id", "1"}, "--at must be"},
+		{[]string{"staff", "create", "--id", "9", "--account", "abc", "--name", "n"}, "-id"},
+		{[]string{"staff", "create", "--account", "ab", "--name", "n"}, "--account must be"},
+		{[]string{"staff", "create", "--account", "Abc", "--name", "n"}, "--account must be"},
+		{[]string{"staff", "create", "--account", "abc", "--name", "  "}, "--name must be"},
+		{[]string{"staff", "create", "--account", "abc", "--name", strings.Repeat("长", 33)}, "--name must be"},
+		{[]string{"staff", "stop", "--account", "abc", "--name", "n"}, "-name"},
 	} {
-		if _, err := admin(t, c.stdin, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := admin(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("admin %q = %v, want an error about %q", c.args, err, c.want)
 		}
 	}
@@ -295,11 +332,11 @@ func TestRule_AdminRejectsBadInput(t *testing.T) {
 		{"user", "extend", "--id", "999999999", "--days", "1"},
 		{"user", "reset-recovery", "--id", "999999999"},
 	} {
-		if _, err := admin(t, "", args...); !errors.Is(err, user.ErrNotFound) {
+		if _, err := admin(t, args...); !errors.Is(err, user.ErrNotFound) {
 			t.Errorf("admin %q: %v, want user.ErrNotFound", args, err)
 		}
 	}
-	if _, err := admin(t, "", "kol", "set", "--id", "999999999", "--fans-base", "1"); !errors.Is(err, kol.ErrNotFound) {
-		t.Errorf("kol set on missing id: %v", err)
+	if _, err := admin(t, "staff", "stop", "--account", "nobody"); !errors.Is(err, staff.ErrNotFound) {
+		t.Errorf("stop of an account that is not there: %v", err)
 	}
 }

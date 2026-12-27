@@ -1,4 +1,4 @@
-package office
+package staff
 
 import (
 	"crypto/hmac"

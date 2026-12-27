@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -58,8 +59,8 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 	store.UseIn(composer)
 	memorylocker.New().UseIn(composer) // one transcoder instance, so in-memory locks suffice
 	cors := tusd.DefaultCorsConfig
-	origin := "https://kol." + w.BackendHost
-	cors.AllowOrigin = regexp.MustCompile("^" + regexp.QuoteMeta(origin) + "$")
+	// The pages that upload: a KOL's, and the admin's, which sets a KOL's avatar.
+	cors.AllowOrigin = regexp.MustCompile("^https://(kol|admin)\\." + regexp.QuoteMeta(w.BackendHost) + "$")
 	cors.ExposeHeaders = "Location, Upload-Offset, Upload-Length, Tus-Resumable"
 	h, err := tusd.NewHandler(tusd.Config{
 		StoreComposer: composer,
@@ -85,7 +86,7 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 		if r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == strings.Trim(basePath, "/") {
 			// No creation-with-upload: bytes may only arrive by PATCH to the slot's current upload.
 			if r.Header.Get("Content-Type") == "application/offset+octet-stream" {
-				writeTusError(rw, r, origin, errNoCreationWithUpload)
+				writeTusError(rw, r, cors.AllowOrigin, errNoCreationWithUpload)
 				return
 			}
 			tus.ServeHTTP(&tusWriter{ResponseWriter: rw}, r)
@@ -100,12 +101,12 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 		id, ok := strings.CutPrefix(r.URL.Path, basePath)
 		id = strings.Trim(id, "/")
 		if !ok || !uploadID.MatchString(id) {
-			writeTusError(rw, r, origin, errNotFound)
+			writeTusError(rw, r, cors.AllowOrigin, errNotFound)
 			return
 		}
 		up, err := store.GetUpload(r.Context(), id)
 		if err != nil {
-			writeTusError(rw, r, origin, errNotFound)
+			writeTusError(rw, r, cors.AllowOrigin, errNotFound)
 			return
 		}
 		info, err := up.GetInfo(r.Context())
@@ -117,7 +118,7 @@ func (w *Worker) UploadHandler() (http.Handler, error) {
 			err = errNotFound // replaced by a newer upload of the same slot
 		}
 		if err != nil {
-			writeTusError(rw, r, origin, err)
+			writeTusError(rw, r, cors.AllowOrigin, err)
 			return
 		}
 		key := slotKey(c)
@@ -185,12 +186,12 @@ func (t *tusWriter) Write(b []byte) (int, error) {
 var uploadID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // writeTusError answers before tusd sees the request, so it adds the CORS header tusd would have added.
-func writeTusError(rw http.ResponseWriter, r *http.Request, origin string, err error) {
+func writeTusError(rw http.ResponseWriter, r *http.Request, origins *regexp.Regexp, err error) {
 	var te tusd.Error
 	if !errors.As(err, &te) {
 		te = errInternal
 	}
-	if r.Header.Get("Origin") == origin {
+	if origin := r.Header.Get("Origin"); origins.MatchString(origin) {
 		rw.Header().Set("Access-Control-Allow-Origin", origin)
 	}
 	rw.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -513,8 +514,8 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 	return nil
 }
 
-// finishPostImage converts one image of a post to both its sizes synchronously and stores them as image slot, then
-// publishes the post if this was the last missing image. A rejected image (415/422) fails the post at
+// finishPostImage converts one image of a post to both its sizes synchronously and stores them as image slot, then sends
+// the post to its review if this was the last missing image. A rejected image (415/422) fails the post at
 // once (1 -> 3) and removes its stored images. If the post was deleted or failed meanwhile, the image
 // just stored is removed again (concurrency rule 1).
 func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo, slot int, path string) error {
@@ -540,37 +541,29 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo,
 			return err
 		}
 	}
-	status, complete, err := w.st.recordImage(ctx, postID, slot, size, p.edit, w.Now().UTC().Truncate(time.Second))
-	if err == nil && p.edit && complete && status == postUploading {
-		status, err = w.completeEdit(ctx, postID)
+	if size.Hash, err = fileHash(bytes.NewReader(webps[0])); err != nil {
+		return err
 	}
-	if err != nil {
+	status, err := w.st.recordImage(ctx, postID, slot, size)
+	switch {
+	case err != nil:
 		return err // the post stays uploading; this image is finished again later (see finish)
-	}
-	switch status {
-	case postUploading, postPublished, postHidden:
-		// Published or hidden: a re-upload of this slot raced the post's last image. The newer file
-		// stands; deleting it would delete the slot's only image (hiding must stay undoable).
-		return nil
-	case 0:
+	case status == 0:
 		err = errNotFound
-	default:
+	case status == postFailed:
 		err = errState
+	default:
+		// Past uploading: a re-upload of this slot raced the post's last image. The newer file stands; deleting it would
+		// delete the slot's only image. If the post has passed its review, users now see what no reviewer has.
+		if status != postUploading && status != postWaiting && status != postRefused {
+			slog.Error("ALERT an image changed after its post was reviewed, look at the post", "post_id", postID, "slot", slot)
+		}
+		return nil
 	}
 	if derr := w.Static.Delete(ctx, objects); derr != nil {
 		slog.Error("remove image of a gone post (the daily sweep retries)", "post_id", postID, "err", derr.Error())
 	}
 	return err
-}
-
-// completeEdit puts the edit row in its post's place, now that all its images are stored, and returns the
-// row's status then (0 when it is gone). Images finishing together may both come here: Replace lets one through.
-func (w *Worker) completeEdit(ctx context.Context, editID uint64) (int, error) {
-	if _, err := w.replacePost(ctx, editID, postUploading); err != nil {
-		return 0, err
-	}
-	p, err := w.st.post(ctx, editID)
-	return p.status, err
 }
 
 // convertImage checks an uploaded image and converts it to webp, once per size (see imageWebps). It returns

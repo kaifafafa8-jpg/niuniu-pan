@@ -1,17 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
@@ -19,29 +17,19 @@ import (
 )
 
 type kolAccount struct {
-	id, account, password, token string
+	id, account, token string
 }
 
-// newKol inserts a KOL (as `admin kol create` would, but at bcrypt's minimum cost to keep tests fast)
-// and logs it in.
+// newKol inserts a KOL who is logged in: a first login (see login_test.go) costs half a second of bcrypt.
 func (e *env) newKol() kolAccount {
 	e.t.Helper()
 	kolSeq++
-	k := kolAccount{account: fmt.Sprintf("kol-%d-%d", kolSeq, time.Now().UnixNano()), password: "correct horse"}
-	hash, _ := bcrypt.GenerateFromPassword([]byte(k.password), bcrypt.MinCost)
-	k.id = fmt.Sprint(e.exec(`INSERT INTO kols (account, password_hash, name, fans_base, created_at) VALUES (?, ?, ?, 7, ?)`,
-		k.account, hash, "KOL "+k.account, e.now))
-	k.token = e.kolLogin(k.account, k.password)
+	k := kolAccount{account: fmt.Sprintf("kol_%d_%d", kolSeq, time.Now().UnixNano())}
+	k.token = "token of " + k.account
+	hash := sha256.Sum256([]byte("kol:" + k.token))
+	k.id = fmt.Sprint(e.exec(`INSERT INTO kols (account, password_hash, name, fans_base, token_hash, created_at) VALUES (?, 'x', ?, 7, ?, ?)`,
+		k.account, "KOL "+k.account, hash[:], e.now))
 	return k
-}
-
-func (e *env) kolLogin(account, password string) string {
-	e.t.Helper()
-	st, out := e.do(call{method: "POST", path: "/api/v1/kol/login", body: map[string]string{"account": account, "password": password}})
-	if st != http.StatusOK {
-		e.t.Fatalf("kol login = %d %v", st, out)
-	}
-	return out["token"].(string)
 }
 
 // kolDo is a KOL back-office call that must answer want.
@@ -66,121 +54,12 @@ func (e *env) kolVideo(k kolAccount, folderID string, size int64) (string, map[s
 	return out["video"].(map[string]any)["id"].(string), out["upload"].(map[string]any)
 }
 
-func TestAC16_KolLoginIsSeparateFromUsers(t *testing.T) {
-	e := newEnv(t)
-	k := e.newKol()
-	u := e.createUser()
-	me := e.kolDo(k, "GET", "/me", nil, http.StatusOK)
-	if me["id"] != k.id || me["account"] != k.account {
-		t.Fatalf("kol me = %v", me)
-	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/kol/me", token: u.token})
-	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-	st, out = e.me(k.token)
-	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-
-	for _, body := range []map[string]string{
-		{"account": k.account, "password": "wrong"},
-		{"account": "no-such-account", "password": k.password},
-		{"account": k.account},
-	} {
-		st, out = e.do(call{method: "POST", path: "/api/v1/kol/login", body: body, ip: "10.9.0.1"})
-		expectErr(t, st, out, http.StatusUnauthorized, "KOL_LOGIN_FAILED")
-	}
-
-	// D5: a new login ends the previous one.
-	second := e.kolLogin(k.account, k.password)
-	st, out = e.do(call{method: "GET", path: "/api/v1/kol/me", token: k.token})
-	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-	if st, _ := e.do(call{method: "GET", path: "/api/v1/kol/me", token: second}); st != http.StatusOK {
-		t.Fatalf("latest kol token got %d", st)
-	}
-	// The KOL API accepts only its own origin (v1.3): not the discover page, and not the user shell either.
-	for _, origin := range []string{"https://" + findHost, "https://" + driveHost} {
-		st, out = e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: origin})
-		expectErr(t, st, out, http.StatusForbidden, "FORBIDDEN_ORIGIN")
-	}
-	if st, _ := e.do(call{method: "GET", path: "/api/v1/kol/me", token: second, origin: "https://" + kolHost}); st != http.StatusOK {
-		t.Fatalf("kol origin got %d", st)
-	}
-	st, out = e.do(call{host: findHost, method: "GET", path: "/api/v1/kol/me", token: second})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-}
-
-func TestRule_KolLoginRateLimit(t *testing.T) {
-	e := newEnv(t)
-	k := e.newKol()
-	bad := call{method: "POST", path: "/api/v1/kol/login", ip: "10.8.0.1", body: map[string]string{"account": k.account, "password": "x"}}
-	good := bad
-	good.body = map[string]string{"account": k.account, "password": k.password}
-	for i := range 5 {
-		if st, out := e.do(bad); st != http.StatusUnauthorized {
-			t.Fatalf("failure %d = %d %v", i+1, st, out)
-		}
-	}
-	st, out := e.do(good)
-	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-	// The limit is per account + IP: the same account from another IP still logs in.
-	other := good
-	other.ip = "10.8.0.2"
-	if st, out := e.do(other); st != http.StatusOK {
-		t.Fatalf("other IP = %d %v", st, out)
-	}
-	e.now = e.now.Add(10 * time.Minute)
-	if st, out := e.do(good); st != http.StatusOK {
-		t.Fatalf("after the window = %d %v", st, out)
-	}
-	// Accounts match exactly: another spelling is another (missing) account and cannot log in.
-	variant := good
-	variant.ip = "10.8.0.3"
-	for _, a := range []string{strings.ToUpper(k.account), k.account + " ", k.account + "  "} {
-		variant.body = map[string]string{"account": a, "password": k.password}
-		st, out = e.do(variant)
-		expectErr(t, st, out, http.StatusUnauthorized, "KOL_LOGIN_FAILED")
-	}
-	// Parallel guesses cannot all slip under the limit.
-	e.now = e.now.Add(10 * time.Minute)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	evaluated := 0
-	for range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if st, _ := e.do(bad); st == http.StatusUnauthorized {
-				mu.Lock()
-				evaluated++
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	if evaluated != 5 {
-		t.Fatalf("%d parallel guesses were evaluated, want 5", evaluated)
-	}
-	// One IP gets at most its 401 budget (30 a minute) of bcrypt, whatever account names it rotates through.
-	e.now = e.now.Add(10 * time.Minute)
-	for i := range 30 {
-		e.do(call{method: "POST", path: "/api/v1/kol/login", ip: "10.8.0.9", body: map[string]string{"account": fmt.Sprint("x", i), "password": "x"}})
-	}
-	st, out = e.do(call{method: "POST", path: "/api/v1/kol/login", ip: "10.8.0.9", body: map[string]string{"account": k.account, "password": k.password}})
-	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-	// A missing account is limited the same way, so the limiter does not reveal which accounts exist.
-	ghost := bad
-	ghost.body = map[string]string{"account": "ghost", "password": "x"}
-	for range 5 {
-		e.do(ghost)
-	}
-	st, out = e.do(ghost)
-	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-}
-
 func TestAC17_KolEditsProfileAndSeesFans(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
 	for i := range 3 {
 		u := e.createUser()
-		e.exec(`INSERT INTO follows (user_id, kol_id, created_at) VALUES (?, ?, ?)`, u.id, k.id, e.now.Add(time.Duration(i)))
+		e.exec(`INSERT INTO follows (user_id, kol_id, created_at, seen_at) VALUES (?, ?, ?, ?)`, u.id, k.id, e.now.Add(time.Duration(i)), e.now)
 	}
 	me := e.kolDo(k, "PATCH", "/me", map[string]string{"name": "  新名字 ", "bio": " 简介 "}, http.StatusOK)
 	if me["name"] != "新名字" || me["bio"] != "简介" || me["fans_base"] != 7.0 || me["fans"] != 10.0 || me["avatar_url"] != nil {
@@ -266,7 +145,7 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 	}
 	videos := e.list(k.token, "/api/v1/kol/folders/"+f+"/videos")
 	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "cover_url": nil, "status": 1.0,
-		"size_bytes": float64(4 << 30), "created_at": e.now.Format(time.RFC3339)}
+		"size_bytes": float64(4 << 30), "reason": nil, "created_at": e.now.Format(time.RFC3339)}
 	if fmt.Sprint(videos) != fmt.Sprint([]map[string]any{want}) {
 		t.Fatalf("videos = %v", videos)
 	}
@@ -332,7 +211,7 @@ func TestRule_KolPagination(t *testing.T) {
 	if items := page["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != videos[2] {
 		t.Fatalf("videos page 2 = %v", page)
 	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/kol/folders?cursor=" + httpx.Cursor("0"), token: k.token})
+	st, out := e.do(call{method: "GET", path: "/api/v1/kol/folders?cursor=" + httpx.Cursor("x"), token: k.token})
 	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 }
 
@@ -342,7 +221,7 @@ func TestAC11_DeletedFolderDisappearsForSavers(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
 	f := e.kolFolder(k, "to delete")
-	e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at) VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, e.now)
+	e.addPost(k.id, f, 5)
 	v := e.addPlayableVideo(f, 3)
 	e.videos.Seed(media.SegmentObject(e.parseUint(v), 0), []byte("ts"), e.now)
 	u := e.createUser()

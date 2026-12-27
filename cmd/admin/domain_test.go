@@ -92,6 +92,18 @@ func table(t *testing.T) domains.Row {
 	return *r
 }
 
+func setRow(r domains.Row) error {
+	tx, err := testDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := domains.Set(context.Background(), tx, r, true); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func dropRow(t *testing.T) {
 	t.Helper()
 	if _, err := testDB.Exec("DELETE FROM domains"); err != nil {
@@ -105,7 +117,7 @@ func TestAC77_SwitchDrive(t *testing.T) {
 	dropRow(t)
 	api, bucket := newAPI(t)
 	internet(t, sitesOf(api, bucket))
-	mustAdmin(t, "", "domain", "set", "--drive", firstRow.Drive, "--find", firstRow.Find, "--static", firstRow.Static, "--video", firstRow.Video, "--mail", firstRow.Mail)
+	mustAdmin(t, "domain", "set", "--drive", firstRow.Drive, "--find", firstRow.Find, "--static", firstRow.Static, "--video", firstRow.Video, "--mail", firstRow.Mail)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	if err := api.Refresh(ctx); err != nil {
@@ -115,7 +127,7 @@ func TestAC77_SwitchDrive(t *testing.T) {
 	waitShow := func(max time.Duration) string {
 		t.Helper()
 		for start := time.Now(); ; time.Sleep(200 * time.Millisecond) {
-			out, err := admin(t, "", "domain", "show")
+			out, err := admin(t, "domain", "show")
 			if err == nil {
 				return out
 			}
@@ -131,8 +143,8 @@ func TestAC77_SwitchDrive(t *testing.T) {
 		}
 	}
 
-	mustAdmin(t, "", "domain", "set", "--drive", "drive-b.example.com")
-	if out, err := admin(t, "", "domain", "show"); err == nil {
+	mustAdmin(t, "domain", "set", "--drive", "drive-b.example.com")
+	if out, err := admin(t, "domain", "show"); err == nil {
 		t.Fatalf("show is content before the API service has taken the change over:\n%s", out)
 	}
 	go api.Poll(ctx)
@@ -183,7 +195,7 @@ func TestDomainShowFinds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, bucket := newAPI(t)
-			if err := api.Store.Set(context.Background(), firstRow, true); err != nil {
+			if err := setRow(firstRow); err != nil {
 				t.Fatal(err)
 			}
 			if err := api.Refresh(context.Background()); err != nil {
@@ -193,7 +205,7 @@ func TestDomainShowFinds(t *testing.T) {
 			sites := sitesOf(api, bucket)
 			internet(t, sites)
 			spoil(t, sites, bucket)
-			if out, err := admin(t, "", "domain", "show"); (err == nil) != (name == "nothing") {
+			if out, err := admin(t, "domain", "show"); (err == nil) != (name == "nothing") {
 				t.Fatalf("show = %v\n%s", err, out)
 			}
 		})
@@ -204,7 +216,7 @@ func TestRule_SetRefusesDeadAddress(t *testing.T) {
 	api, bucket := newAPI(t)
 	internet(t, sitesOf(api, bucket))
 	set := func(args ...string) error {
-		_, err := admin(t, "", append([]string{"domain", "set"}, args...)...)
+		_, err := admin(t, append([]string{"domain", "set"}, args...)...)
 		return err
 	}
 
@@ -227,7 +239,7 @@ func TestRule_SetRefusesDeadAddress(t *testing.T) {
 		t.Fatalf("table %+v", got)
 	}
 
-	if err := api.Store.Set(context.Background(), firstRow, true); err != nil {
+	if err := setRow(firstRow); err != nil {
 		t.Fatal(err)
 	}
 	// Another site that answers 200 is no reason to believe it, least of all while there is no list to compare.
@@ -284,18 +296,18 @@ func TestDomainSetWritesOnlyWhatChanges(t *testing.T) {
 	api, bucket := newAPI(t)
 	sites := sitesOf(api, bucket)
 	sites["static-b.example.com"] = func(http.ResponseWriter, *http.Request) {
-		if out, err := admin(t, "", "domain", "set", "--drive", "drive-b.example.com", "--mail", "help@example.org"); err != nil {
+		if out, err := admin(t, "domain", "set", "--drive", "drive-b.example.com", "--mail", "help@example.org"); err != nil {
 			t.Errorf("the other command: %v %s", err, out)
 		}
 	}
 	internet(t, sites)
-	if err := api.Store.Set(context.Background(), firstRow, true); err != nil {
+	if err := setRow(firstRow); err != nil {
 		t.Fatal(err)
 	}
 	if err := api.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	mustAdmin(t, "", "domain", "set", "--static", "static-b.example.com")
+	mustAdmin(t, "domain", "set", "--static", "static-b.example.com")
 	want := domains.Row{Drive: "drive-b.example.com", Find: firstRow.Find, Static: "static-b.example.com", Video: firstRow.Video, Mail: "help@example.org", List: table(t).List}
 	if got := table(t); got != want {
 		t.Fatalf("table %+v, want %+v", got, want)

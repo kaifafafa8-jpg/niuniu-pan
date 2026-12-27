@@ -2,30 +2,31 @@ package transcode
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Video statuses (contract table videos).
+// Statuses this process gives, or looks for (contract tables videos and posts). What it is done with waits for a verdict;
+// only the API puts anything before users.
 const (
 	videoUploading = 1
 	videoQueued    = 2
-	videoPlayable  = 3
 	videoFailed    = 4
-)
+	videoWaiting   = 5
 
-// Post statuses (contract table posts).
-const (
 	postUploading  = 1
 	postProcessing = 2
 	postFailed     = 3
-	postPublished  = 5
-	postHidden     = 6
+	postWaiting    = 4
+	postRefused    = 7
 )
 
 // rowUploading and rowQueued are the statuses both tables share, for code that handles either (a job).
@@ -34,9 +35,8 @@ const (
 	rowQueued    = 2
 )
 
-// store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos, posts and kols
-// (contract "转码机安全" 5), so nothing here inserts or deletes; the one DELETE it has, on posts, is for
-// posts.Replace.
+// store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos and posts, and two columns of kols
+// (contract "转码机安全" 5), so nothing here inserts or deletes.
 type store struct{ db *sql.DB }
 
 // videoStatus is 0 when the video does not exist.
@@ -86,13 +86,12 @@ func (s *store) queued(ctx context.Context) ([]job, error) {
 type postInfo struct {
 	kolID                         uint64
 	status, mediaType, mediaCount int
-	edit                          bool // a new version that will replace a published post (posts.edit_of)
 }
 
 func (s *store) post(ctx context.Context, id uint64) (postInfo, error) {
 	var p postInfo
-	err := s.db.QueryRowContext(ctx, `SELECT kol_id, status, media_type, media_count, edit_of IS NOT NULL FROM posts WHERE id = ?`, id).
-		Scan(&p.kolID, &p.status, &p.mediaType, &p.mediaCount, &p.edit)
+	err := s.db.QueryRowContext(ctx, `SELECT kol_id, status, media_type, media_count FROM posts WHERE id = ?`, id).
+		Scan(&p.kolID, &p.status, &p.mediaType, &p.mediaCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return postInfo{}, nil
 	}
@@ -259,64 +258,61 @@ func parseID(s string) (uint64, bool) {
 	return id, err == nil && id > 0
 }
 
-// mediaSize is one entry of posts.media_sizes, which the API sends as it is.
+// mediaSize is one entry of posts.media_sizes. Hash is of the file before it is encrypted: an edit gives every file a new
+// name, and this is how the review tells which of them are new.
 type mediaSize struct {
-	Width  int `json:"width"`
-	Height int `json:"height"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Hash   string `json:"hash"`
 }
 
-// setVideoSize fills media_sizes of a video post, before the post is published or takes another's place.
-func (s *store) setVideoSize(ctx context.Context, id uint64, size mediaSize) error {
-	b, err := json.Marshal([]mediaSize{size})
-	if err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE posts SET media_sizes = ? WHERE id = ?`, string(b), id)
-	return err
+// fileHash is the first half of a SHA-256: long enough to tell files apart, and nobody gains by making two alike.
+func fileHash(r io.Reader) (string, error) {
+	h := sha256.New()
+	_, err := io.Copy(h, r)
+	return hex.EncodeToString(h.Sum(nil)[:16]), err
 }
 
 var errBrokenPost = errors.New("media_sizes does not fit media_count")
 
-// recordImage writes the size of the image just stored into its slot of media_sizes, whose nulls are the
-// images still missing. The post's row lock serialises images finishing together, so none overwrites
-// another's size and exactly one of them finds the post complete (rule TestRule_PostComplete). Unless the
-// row is an edit, that one also publishes it (1 -> 5) in the same UPDATE. A post published or hidden
-// meanwhile gets the new size too: a re-upload raced its last image, and the newer file stands. recordImage
-// returns the status it found (0 when the post is gone) and whether no image is missing any more.
-func (s *store) recordImage(ctx context.Context, id uint64, slot int, size mediaSize, edit bool, now time.Time) (status int, complete bool, err error) {
+// recordImage writes down the image just stored in its slot of media_sizes, whose nulls are the images still missing. The
+// post's row lock serialises images finishing together, so none overwrites another's and exactly one of them finds the
+// post complete, and sends it to its review (1 -> 4) in the same UPDATE (rule TestRule_PostComplete). A post that is past
+// that gets the new entry too: a re-upload raced its last image, and the newer file stands. recordImage returns the
+// status it found, 0 when the post is gone.
+func (s *store) recordImage(ctx context.Context, id uint64, slot int, size mediaSize) (status int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	defer tx.Rollback()
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `SELECT status, media_sizes FROM posts WHERE id = ? FOR UPDATE`, id).Scan(&status, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, nil
 	}
 	if err != nil || status == postFailed {
-		return status, false, err
+		return status, err
 	}
 	var sizes []*mediaSize
 	if err := json.Unmarshal(raw, &sizes); err != nil {
-		return status, false, err
+		return status, err
 	}
 	if slot >= len(sizes) {
-		return status, false, errBrokenPost
+		return status, errBrokenPost
 	}
 	sizes[slot] = &size
-	complete = !slices.Contains(sizes, nil)
 	b, err := json.Marshal(sizes)
 	if err != nil {
-		return status, false, err
+		return status, err
 	}
 	set, args := `media_sizes = ?`, []any{string(b)}
-	if complete && !edit && status == postUploading {
-		set += `, status = ?, published_at = ?`
-		args = append(args, postPublished, now)
+	if status == postUploading && !slices.Contains(sizes, nil) {
+		set += `, status = ?`
+		args = append(args, postWaiting)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE posts SET `+set+` WHERE id = ? AND status = ?`, append(args, id, status)...); err != nil {
-		return status, false, err
+		return status, err
 	}
-	return status, complete, tx.Commit()
+	return status, tx.Commit()
 }
