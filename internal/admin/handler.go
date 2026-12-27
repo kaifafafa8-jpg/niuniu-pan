@@ -223,7 +223,7 @@ func (h *Handler) ListReviewers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ResetKol(w http.ResponseWriter, r *http.Request) {
-	h.reset(w, r, staff.Kols, "KOL", h.KolURL)
+	h.reset(w, r, staff.Kols, " KOL", h.KolURL)
 }
 
 func (h *Handler) ResetReviewer(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +244,7 @@ func (h *Handler) reset(w http.ResponseWriter, r *http.Request, a staff.Accounts
 }
 
 func (h *Handler) StopKol(w http.ResponseWriter, r *http.Request) {
-	h.stop(w, r, staff.Kols, "KOL")
+	h.stop(w, r, staff.Kols, " KOL")
 }
 
 func (h *Handler) StopReviewer(w http.ResponseWriter, r *http.Request) {

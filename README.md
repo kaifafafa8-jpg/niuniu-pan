@@ -45,8 +45,8 @@ GRANT SELECT ON niuniu.* TO backup;
 -- 下面的要等 API 第一次启动、把表建好之后再执行
 CREATE USER worker IDENTIFIED BY '…';  -- 转码机用
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
-GRANT SELECT, UPDATE ON niuniu.kols TO worker;
-GRANT SELECT, UPDATE, DELETE ON niuniu.posts TO worker;  -- DELETE：帖子编辑完成时删除被取代的旧记录
+GRANT SELECT, UPDATE ON niuniu.posts TO worker;
+GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
 ```
 
 ### 静态桶和 static（阿里云）
