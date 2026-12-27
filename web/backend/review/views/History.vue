@@ -57,5 +57,5 @@ watch([q, grade], () => {
 </template>
 
 <style>
-.result { display: inline-block; max-width: 240px; white-space: normal; overflow-wrap: anywhere; }
+.result { display: inline-block; width: max-content; max-width: 240px; white-space: normal; overflow-wrap: anywhere; }
 </style>
