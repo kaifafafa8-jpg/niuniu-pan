@@ -133,15 +133,19 @@ func TestRule_DailyExpiryLocksOneRowAtATime(t *testing.T) {
 		if _, err := tx.Exec(`SELECT id FROM `+table+` WHERE id = ? FOR UPDATE`, id); err != nil {
 			t.Fatal(err)
 		}
-		var thread uint64 // performance_schema's id of this connection; information_schema.innodb_trx is cached
-		if err := tx.QueryRow(`SELECT PS_CURRENT_THREAD_ID()`).Scan(&thread); err != nil {
+		// data_locks.thread_id is not the owner: InnoDB makes record locks anew when it splits, merges or
+		// reorganizes a page, under the thread that did it. The table lock is only ever made by its own
+		// connection, so it gives the transaction's id, which stays. information_schema.innodb_trx is cached.
+		var trx uint64
+		if err := tx.QueryRow(`SELECT engine_transaction_id FROM performance_schema.data_locks
+			WHERE thread_id = PS_CURRENT_THREAD_ID() AND object_schema = DATABASE() AND lock_type = 'TABLE'`).Scan(&trx); err != nil {
 			t.Fatal(err)
 		}
-		return tx, thread
+		return tx, trx
 	}
 	// The middle one of each, so the expiry has passed a stale row before it waits.
-	vtx, vthread := hold("videos", videos[1])
-	ptx, pthread := hold("posts", posts[1])
+	vtx, vid := hold("videos", videos[1])
+	ptx, pid := hold("posts", posts[1])
 	done := make(chan struct{})
 	go func() { we.w.Cleanup(context.Background()); close(done) }()
 	waitAndCheck := func(table string) {
@@ -160,7 +164,7 @@ func TestRule_DailyExpiryLocksOneRowAtATime(t *testing.T) {
 			}
 		}
 		rows, err := testDB.Query(`SELECT object_name, COALESCE(index_name, ''), lock_mode, COALESCE(lock_data, '') FROM performance_schema.data_locks
-			WHERE object_schema = DATABASE() AND lock_type = 'RECORD' AND lock_status = 'GRANTED' AND thread_id NOT IN (?, ?)`, vthread, pthread)
+			WHERE object_schema = DATABASE() AND lock_type = 'RECORD' AND lock_status = 'GRANTED' AND engine_transaction_id NOT IN (?, ?)`, vid, pid)
 		if err != nil {
 			t.Fatal(err)
 		}
