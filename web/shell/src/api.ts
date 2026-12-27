@@ -63,7 +63,7 @@ function enter(r: Login) {
 
 // The first request of the app. It creates an account only when this device has no recovery code. With one, any failure
 // keeps it: creating a new user then would silently drop the old account and its membership (contract M1).
-export async function signIn(signal: AbortSignal) {
+export async function firstRequest(signal: AbortSignal) {
   if (!localStorage.getItem(RECOVERY)) {
     const r = await request<Login & { recovery_code: string }>('POST', '/users', undefined, signal)
     localStorage.setItem(RECOVERY, r.recovery_code)

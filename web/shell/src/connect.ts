@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { ApiError, isCode, logIn, ownCode, plainCode, RECOVERY, screenFor, signIn, state, TOKEN } from './api'
+import { ApiError, firstRequest, isCode, logIn, ownCode, plainCode, RECOVERY, screenFor, state, TOKEN } from './api'
 
 // Finding the drive domain (contract: 换域名). The icon on the home screen always opens the domain it was made with. When
 // that one is blocked, this page still comes up, from the phone itself (public/sw.js), asks where the drive is now, and
@@ -73,10 +73,15 @@ function next(loud: boolean) {
   return (current = new AbortController()).signal
 }
 
+// The 重新登录 on its way. It is not part of a round: a silent one that turns to another address, and finds nobody there,
+// would leave the user with nothing to press.
+let login = new AbortController()
+
 // The request that a 重试 is there for.
 let again: (() => void) | undefined
 
 export function boot() {
+  login.abort()
   state.value = 'boot'
   again = undefined
   round(true)
@@ -99,17 +104,17 @@ export function lookAgain() {
 // 重新登录. The domain has just answered, so no other is asked; 重试 does that if this one is gone by now. The round goes
 // on: its answer, with the 发现 page in it, may not be here yet.
 export function relogin() {
-  const { signal } = current
+  const { signal } = (login = new AbortController())
   state.value = 'boot'
   const timer = setTimeout(() => { if (!signal.aborted) state.value = 'network' }, 10000)
   logIn(signal).catch(e => { if (!signal.aborted) state.value = screenFor(e, 'reset') }).finally(() => clearTimeout(timer))
 }
 
-// Without a recovery code only this domain is asked, for an account. The icon goes on opening this domain: an account it
-// has never heard of would be lost with the next switch.
+// A phone without a recovery code has no list, so only this domain is asked, for an account. The icon goes on opening
+// this domain: an account it has never heard of would be lost with the next switch.
 function round(loud: boolean) {
   if (loud) trouble.value = ''
-  ask((ownCode() && held()?.drive) || location.origin, loud)
+  probe(held()?.drive ?? location.origin, loud)
 }
 
 // A plain GET without anything of our own in it: a header more, and the browser would ask for permission first, which
@@ -129,7 +134,7 @@ async function getDomains(drive: string, signal: AbortSignal): Promise<Partial<D
 }
 
 // Asks one address until it answers. Any answer will do, also an error: the domain works then, and moving would not help.
-function ask(want: string, loud: boolean) {
+function probe(want: string, loud: boolean) {
   const signal = next(loud)
   const here = same(want, location.origin)
   const code = ownCode()
@@ -143,6 +148,12 @@ function ask(want: string, loud: boolean) {
     if (loud && !connected && trouble.value !== 'failed') trouble.value = what
   }
   const giveUp = () => { if (refused && left === 0) show('failed') }
+
+  // It is only this request that failed if the domain answers another one. Until then the domain itself is gone.
+  function startFailed() {
+    start = 'failed'
+    if (connected) state.value = 'network'
+  }
 
   function connect() {
     connected = true
@@ -158,13 +169,13 @@ function ask(want: string, loud: boolean) {
   function askBackups() {
     if (connected || left !== undefined) return
     show('connecting')
-    const lists: Promise<string | null | undefined>[] = code ? (held()?.backups ?? []).map(url => get(url, signal)) : []
+    const lists: Promise<string | null | undefined>[] = (held()?.backups ?? []).map(url => get(url, signal))
     if (code && apk) lists.push(getDomains(apk, signal).then(d => d.list))
     left = lists.length
     for (const list of lists)
       list.then(async list => {
         const drive = list && await keep(list, signal)
-        if (drive && !connected && !same(drive, want)) ask(drive, loud)
+        if (drive && !connected && !same(drive, want)) probe(drive, loud)
       }).catch(() => {}).finally(() => { left!--; if (!signal.aborted) giveUp() })
   }
 
@@ -178,7 +189,7 @@ function ask(want: string, loud: boolean) {
     }
     const drive = d.list && await keep(d.list, signal)
     if (signal.aborted) return
-    if (drive && !same(drive, want)) ask(drive, loud)
+    if (drive && !same(drive, want)) probe(drive, loud)
     else if (here) connect()
     else jump(want)
   }
@@ -194,14 +205,13 @@ function ask(want: string, loud: boolean) {
   // The request the app starts with. An answer to it is an answer of the domain.
   async function begin() {
     try {
-      await signIn(signal)
+      await firstRequest(signal)
       start = 'none'
     } catch (e) {
       if (signal.aborted) return
       if (!(e as ApiError).status) {
-        start = 'failed'
+        startFailed()
         if (!code) lost()
-        else if (connected) connect()
         return
       }
       start = 'none'
@@ -215,14 +225,14 @@ function ask(want: string, loud: boolean) {
   if (code) getDomains(want, signal).then(answered, lost)
   later(3000, askBackups)
   later(10000, () => {
-    if (start === 'asked') start = 'failed'
-    if (connected) connect()
-    else show('failed')
+    if (start === 'asked') startFailed()
+    show('failed')
   })
 }
 
 function jump(drive: string) {
   next(false)
+  login.abort()
   // This login ends with the one over there. Were the drive to come back to this domain, the dead one would tell the
   // user that another device had taken his account. And without one the pages here have nothing more to ask.
   localStorage.removeItem(TOKEN)
