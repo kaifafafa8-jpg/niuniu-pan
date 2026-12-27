@@ -1005,6 +1005,31 @@ test('重新登录的时候_安静的一轮找到新地址但连不上_照样登
   expect(page.url()).toContain(OLD)
 })
 
+test('重新登录的时候_安静的一轮换回本域名_登录之后不再被打回', async ({ page, api }) => {
+  await opened(page)
+  api.move(NEW)
+  api.blocked[NEW] = 'silent'
+  await comeBack(page)
+  await expect.poll(() => local(page, 'domains')).toBe(api.list) // from now on NEW is asked first, and the page is on OLD
+  api.move(OLD, 3)
+  api.blocked = {}
+  const [list, answerList] = gate(), [login, answerLogin] = gate(), [me, answerMe] = gate()
+  api.hold = async call => ({ 'GET /domains': list, 'POST /sessions': login, 'GET /me': me })[call]
+  await comeBack(page)
+  api.session = 'taken by another device'
+  await tab(page, '网盘')
+  await page.getByRole('button', { name: '重新登录' }).click()
+  await expect.poll(() => api.calls).toContain('POST /sessions')
+  api.asked = []
+  answerList()
+  await expect.poll(api.urls).toEqual([OLD])
+  answerLogin()
+  await running(page)
+  answerMe() // nobody should have asked: with the token from before, the answer is a 401
+  await page.waitForTimeout(300)
+  await running(page)
+})
+
 test('重新登录的时候_已经跳走_不再留下凭证', async ({ page, api, context }) => {
   await opened(page)
   api.session = 'taken by another device'

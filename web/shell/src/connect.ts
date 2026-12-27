@@ -80,8 +80,13 @@ let login = new AbortController()
 // The request that a 重试 is there for.
 let again: (() => void) | undefined
 
+// The start has no answer yet. The state does not tell: a 重新登录 on its way looks the same, and the token it replaces
+// would get a 401 that ends the new login.
+let starting = false
+
 export function boot() {
   login.abort()
+  starting = true
   state.value = 'boot'
   again = undefined
   round(true)
@@ -141,7 +146,7 @@ function probe(want: string, loud: boolean) {
   let connected = false
   let refused = false
   let left: number | undefined // of the backups asked, those without a result
-  let start: 'none' | 'asked' | 'failed' = here && state.value !== 'ready' ? 'asked' : 'none'
+  let start: 'none' | 'asked' | 'failed' = here && starting ? 'asked' : 'none'
 
   const later = (ms: number, what: () => void) => setTimeout(() => { if (!signal.aborted) what() }, ms)
   const show = (what: 'connecting' | 'failed') => {
@@ -206,7 +211,6 @@ function probe(want: string, loud: boolean) {
   async function begin() {
     try {
       await firstRequest(signal)
-      start = 'none'
     } catch (e) {
       if (signal.aborted) return
       if (!(e as ApiError).status) {
@@ -214,9 +218,10 @@ function probe(want: string, loud: boolean) {
         if (!code) lost()
         return
       }
-      start = 'none'
       state.value = screenFor(e, localStorage.getItem(TOKEN) ? 'kicked' : 'reset')
     }
+    start = 'none'
+    starting = false
     connect()
     if (!code && state.value === 'ready') round(false)
   }
