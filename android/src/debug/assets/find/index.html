@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>发现</title>
+<body style="margin: 60px 20px; font: 15px/1.6 sans-serif">
+<p>试用包里没有【发现】的内容。下面这段动画会自己播放，请到【网盘】和【我的】试别的。</p>
+<!-- Stands for the videos of the real page, which start by themselves without sound. -->
+<video src="/find.mp4" muted playsinline loop autoplay style="width: 100%"></video>
+<script>
+  parent.postMessage({ type: 'ready' }, location.ancestorOrigins[0])
+</script>

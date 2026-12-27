@@ -372,9 +372,9 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 桶被清空之后备份已经跑过的话，文件不在 `video`、`static` 下，在 `deleted/<那一天>/video`、`deleted/<那一天>/static` 下：把来源换成它，30 天内要拷走。
 
-### 你离线保存的三把钥匙
+### 你离线保存的四把钥匙
 
-`CONTENT_MASTER_KEY`、`SIGN_MASTER_KEY`，和 `age-keygen` 生成的数据库备份私钥。不放进任何服务器的备份、R2 或聊天记录。备份里没有这三把，少了会怎样见契约“部署”第 7 条。
+`CONTENT_MASTER_KEY`、`SIGN_MASTER_KEY`，`age-keygen` 生成的数据库备份私钥，和 Android 签名密钥 `niuniu.p12` 连同它的密码（见“Android 壳”）。不放进任何服务器的备份、R2 或聊天记录。备份里没有这四把，少了会怎样见契约“部署”第 7 条。
 
 ## 管理员命令
 
@@ -405,6 +405,46 @@ npm test
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`hls.js`（契约指定），`qr`（画恢复码的二维码，也从相册图片里读它）。开发依赖 `@playwright/test`（端到端测试）。
 - `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>`，需要 ffmpeg 和文泉驿正黑字体；照片和短片不在仓库里，第一次构建时联网下载（来源见 `preview/media.mjs`）。
+
+## Android 壳（`android`）
+
+Kotlin，只有一个 WebView，没有第三方依赖。需要 JDK 21 和 Android SDK（`ANDROID_HOME` 指向它）；Gradle 由 `./gradlew` 自己下载。
+
+### 出正式安装包
+
+每换一次 drive、每改一次壳，在你自己的电脑上出一次。改外壳网页不用重新出包。
+
+```sh
+cd android
+./gradlew assembleRelease -Pdrive=https://<当前的 drive>
+# 密码当场输入，不写进命令、文件和环境变量
+$ANDROID_HOME/build-tools/36.0.0/apksigner sign --ks <离线保存的>/niuniu.p12 --out niuniu.apk build/outputs/apk/release/niuniu-pan-release-unsigned.apk
+# 对上一次发出去的包也执行一遍，两个 SHA-256 要一样，不一样的包装不上去
+$ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs niuniu.apk
+```
+
+签名密钥只生成一次。证书里的名字，任何拿到安装包的人都看得见，所以不写真名：
+
+```sh
+keytool -genkeypair -alias niuniu -keyalg RSA -keysize 4096 -validity 36500 -dname CN=niuniu -storetype PKCS12 -keystore niuniu.p12
+```
+
+### 试用包和测试
+
+`trial.sh` 做出试用包要用的东西（外壳网页、两份域名清单、两个加密的视频、给 `localhost` 用的证书），需要 node 22.18 以上、带 libx264 的 ffmpeg 和 openssl。然后出两个包，当作换 drive 之前和之后的：
+
+```sh
+cd android
+./trial.sh
+./gradlew assembleDebug -Pdrive=https://localhost:8441 && cp build/outputs/apk/debug/*.apk build/trial/old.apk
+./gradlew assembleDebug -Pdrive=https://localhost:8442 && cp build/outputs/apk/debug/*.apk build/trial/new.apk
+```
+
+测试要连着一台模拟器，或者一台相册是空的手机（`adb devices` 里只有一台）：它会清掉试用包的数据，改手机的旋转和全屏提示设置，中间断一次网，往相册里放一张截图。结果的截图留在 `build/trial/shots`：
+
+```sh
+node --test --test-concurrency=1 e2e/*.test.ts
+```
 
 ## 发现网页（`web/discover`）
 
