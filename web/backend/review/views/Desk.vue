@@ -17,12 +17,15 @@ const marks = ref<Verdict['videos']>({}) // what this reviewer had said about it
 const notice = ref('')
 
 // The verdicts of this visit, the last one at the end: to take back, and to leave out of the queue until the server does.
-const done = ref<{ item: Item; verdict: Verdict }[]>([])
+// id: the server has it. left: and the queue is without it; what is in there again after that was put back by somebody.
+type Done = { item: Item; verdict: Verdict; id?: string; left?: boolean }
+const done = ref<Done[]>([])
+watch(queue, q => done.value.forEach(d => (d.left ||= !!d.id && !q?.items.some(i => key(i) === key(d.item)))))
 const last = computed(() => done.value.at(-1))
 // Skipped ones go to the end, for this reviewer until the page is closed: one hard case must not hold up the rest.
 const skipped = ref<string[]>([])
 const waiting = computed(() => {
-  const judged = new Set(done.value.map(d => key(d.item)))
+  const judged = new Set(done.value.filter(d => !d.left).map(d => key(d.item)))
   const all = (queue.value?.items ?? []).filter(q => !judged.has(key(q)))
   return [...all.filter(q => !skipped.value.includes(q.id)), ...skipped.value.flatMap(id => all.find(q => q.id === id) ?? [])]
 })
@@ -78,12 +81,12 @@ function send(what: () => Promise<unknown>, refused: (e: unknown) => void) {
 }
 
 function judge(verdict: Verdict) {
-  const mine = { item: item.value!, verdict }
+  const mine: Done = { item: item.value!, verdict }
   const { id, version } = mine.item
   done.value.push(mine)
   notice.value = ''
   open()
-  send(() => api('PUT', `/queue/${id}`, { version, ...verdict }), e => {
+  send(async () => (mine.id = (await api<{ id: string }>('PUT', `/queue/${id}`, { version, ...verdict })).id), e => {
     done.value = done.value.filter(d => d.item !== mine.item)
     const why = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(e)
     notice.value = `「${name(mine.item)}」的结果没有生效：${why}。还要审的话，它会再出现在这里。`
@@ -97,7 +100,8 @@ function undo() {
   wanted = undefined
   item.value = mine.item
   marks.value = mine.verdict.videos
-  send(() => api('DELETE', `/posts/${mine.item.id}/verdict`), e => {
+  // Without an id it was refused: what stands now is the verdict of somebody else.
+  send(async () => mine.id && api('DELETE', `/verdicts/${mine.id}`), e => {
     notice.value = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '这条后来又有变化，撤销不了。请到【已审记录】里改。' : errorText(e)
     open()
   })
@@ -136,7 +140,8 @@ keys({ KeyS: skip, KeyZ: undo })
 <style>
 .strip { flex: none; margin: 0; padding: 6px 16px; background: var(--clay); color: #fff; text-align: center; }
 .last { display: grid; margin: 0; line-height: 1.4; }
-.last small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.last * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.last small { color: var(--muted); }
 .item .right button { margin-left: 8px; }
 .none { margin: auto; text-align: center; }
 </style>

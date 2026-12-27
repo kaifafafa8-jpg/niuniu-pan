@@ -10,9 +10,10 @@ export type Item = {
   waiting_since: string
   sent_at: string // the publish time it gets when it passes
   live: { published_at: string; grade: number } | null // what users see now
+  hidden: 'kol' | 'stopped' | null // online and yet not shown: by the KOL, or because the KOL was stopped with all posts
   saves: number // users who have the folder in their drive
-  // The last verdict, if it was a no. undo: nothing has happened since, it can still be taken back.
-  rejected: { reason: string; at: string; by: string; undo: boolean } | null
+  // The last verdict, if it was a no. undo: its id, as long as nothing has happened since and it can be taken back.
+  rejected: { reason: string; at: string; by: string; undo: string | null } | null
   text: string
   text_before: string | null // only if it is different
   pictures: Picture[]

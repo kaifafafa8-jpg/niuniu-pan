@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, errorText } from '../../shared/client'
+import { ApiError, api, errorText } from '../../shared/client'
 import { gradeName } from '../../shared/grades'
 import { refresh } from '../queue'
 import type { Item, Verdict } from '../types'
@@ -22,7 +22,7 @@ async function act(what: () => Promise<unknown>, said: string) {
     failed.value = false
     refresh()
   } catch (e) {
-    message.value = errorText(e)
+    message.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '这条刚有变化，已换成最新的，请重新看' : errorText(e)
     failed.value = true
   }
   await load().catch(() => {}) // what went wrong is on the screen already
@@ -38,7 +38,7 @@ const mark = (video: string, reason: string | null) => act(
   reason ? '这个视频已对所有人隐藏' : '这个视频已恢复显示',
 )
 // An edit or new videos that were turned down by mistake: judged again at the desk, where all of it can be seen.
-const again = () => act(() => api('DELETE', `/posts/${id}/verdict`), '已放回待审核')
+const again = () => act(() => api('DELETE', `/verdicts/${item.value!.rejected!.undo}`), '已放回待审核')
 </script>
 
 <template>

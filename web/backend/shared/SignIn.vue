@@ -2,7 +2,7 @@
 import encodeQR from 'qr'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, errorText, setToken } from './client'
+import { ApiError, api, errorText, setToken } from './client'
 
 // The same steps for all three back offices. After an account was made or reset: the password from the admin, one of
 // their own, their own authenticator app, its code. From then on: password and code. The server says which step is next.
@@ -44,6 +44,7 @@ async function submit() {
   } catch (e) {
     error.value = errorText(e)
     code.value = ''
+    if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') step.value = 'login' // too slow, or reset or stopped meanwhile
   } finally {
     busy.value = false
   }

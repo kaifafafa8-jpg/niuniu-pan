@@ -55,7 +55,8 @@ window.__WORLD__ = (function () {
     sessions[token] = { office, person }
     return token
   }
-  const leave = person => Object.keys(sessions).forEach(t => sessions[t].person === person && delete sessions[t])
+  // Also out of a login that is half done.
+  const leave = person => [sessions, tickets].forEach(all => Object.keys(all).forEach(t => all[t].person === person && delete all[t]))
   function login(office, path, body) {
     if (path === '/login') {
       const person = who(office).find(p => p.account === body.account.trim())
@@ -156,7 +157,8 @@ window.__WORLD__ = (function () {
     return {
       id: p.id, version: String(p.stamp), kind: what ?? 'new', kol: brief(p.kol), waiting_since: iso(p.since), sent_at: iso(v.at),
       live: p.live ? { published_at: iso(p.published), grade: p.grade } : null, saves: p.saves,
-      rejected: p.folder.no && { ...p.folder.no, at: iso(p.folder.no.at), undo: p.undo?.stamp === p.stamp },
+      hidden: !p.live || shown(p) ? null : p.hidden ? 'kol' : 'stopped',
+      rejected: p.folder.no && { ...p.folder.no, at: iso(p.folder.no.at), undo: p.undo?.stamp === p.stamp ? p.undo.row.id : null },
       text: v.text, text_before: before && before.text !== v.text ? before.text : null, pictures: [...pictures, ...gone],
       film: v.film && { url: v.film.url, poster_url: v.film.poster, change: before ? (before.film?.url === v.film.url ? 'same' : 'new') : old },
       folder: p.folder.name,
@@ -196,11 +198,13 @@ window.__WORLD__ = (function () {
     verdicts.push(row)
     const single = Object.values(videos).filter(Boolean).length
     note(by.name, `审核 ${p.kol.name} 的${title(p)}：${grade ? grade_name(grade) : `不通过（${reason}）`}${single ? `，其中 ${single} 个视频不通过` : ''}`, at)
+    return { id: row.id }
   }
-  // Whoever asks: everything is as before the last verdict, as long as nothing has happened since.
-  function undo(p, by) {
-    if (p.undo?.stamp !== p.stamp) fail(409, 'INVALID_STATE')
-    const { before, row } = p.undo
+  // Whoever asks: everything is as before this verdict, as long as nothing has happened since.
+  function undo(row, by) {
+    const p = row.post
+    if (p.undo?.row !== row || p.undo.stamp !== p.stamp) fail(409, 'INVALID_STATE')
+    const { before } = p.undo
     Object.assign(p, before.post, { undo: null })
     p.folder.no = before.no
     before.videos.forEach(([v, was]) => Object.assign(v, was))
@@ -253,7 +257,7 @@ window.__WORLD__ = (function () {
     const f = none()
     for (let d = Math.max(from, midnight(now) - START * DAY); d < Math.min(to, now); d = midnight(d + 1.5 * DAY)) {
       const back = Math.round((midnight(now) - d) / DAY), p = back > 0 && past[kol.key]?.[back - 1]
-      if (back === 0 && kol.state === 2) Object.assign(f, { fans: f.fans + 3 + kol.follows % 17, saves: f.saves + 11 + kol.follows % 43 })
+      if (back === 0 && kol.state === 2 && past[kol.key]) Object.assign(f, { fans: f.fans + 3 + kol.follows % 17, saves: f.saves + 11 + kol.follows % 43 })
       if (!p) continue
       f.posts += p.posts, f.rejected += p.rejected, f.passed += p.posts - p.rejected, f.fans += p.fans, f.saves += p.saves
       p.grades.forEach((n, i) => (f.grades[i] += n))
@@ -377,7 +381,6 @@ window.__WORLD__ = (function () {
     if ((x = path.match(/^\/posts\/(\d+)(\/verdict)?$/))) {
       const p = need(posts.find(p => p.id === x[1]))
       if (!x[2]) return item(p, false)
-      if (m === 'DELETE') return undo(p, me)
       if (body.version !== String(p.stamp)) fail(409, 'INVALID_STATE')
       return change(p, body, me)
     }
@@ -389,6 +392,7 @@ window.__WORLD__ = (function () {
       return note(me.name, body.reason ? `${p.kol.name} 的视频「${v.title}」改为不通过（${body.reason}）` : `恢复 ${p.kol.name} 的视频「${v.title}」`)
     }
     if (path === '/live') return page(feed(), query, p => ({ id: p.id, kol: p.kol.name, text: p.live.text, folder: p.folder.name, published_at: iso(p.published), grade: p.grade, saves: p.saves }))
+    if ((x = path.match(/^\/verdicts\/(\d+)$/))) return undo(need(verdicts.find(v => v.id === x[1])), me)
     if (path === '/verdicts') {
       const q = trim(query.get('q')), grade = query.get('grade')
       const found = verdicts.filter(v => (!q || [v.kol, v.text, v.folder, v.by].some(t => t.includes(q))) && (!grade || String(v.grade) === grade)).sort((a, b) => b.at - a.at)
@@ -450,7 +454,7 @@ window.__WORLD__ = (function () {
     }
     if (path === '/stats') {
       const p = period(query.get('by'), +query.get('back'))
-      return { from: p.name, items: kols.filter(k => past[k.key] || posts.some(q => q.kol === k)).map(k => ({ id: k.id, name: k.name, ...figures(k, p.from, p.to) })) }
+      return { from: p.name, items: kols.filter(k => past[k.key] || k.last_login_at).map(k => ({ id: k.id, name: k.name, ...figures(k, p.from, p.to) })) }
     }
     if (path === '/domains') window.__DEMO_SAY__('演示：域名里带 9 的都打不开，用它看切换失败的样子。')
     if (path === '/domains') return { items: settings.map(s => ({ ...s, spare: s.spare && [...s.spare] })) }

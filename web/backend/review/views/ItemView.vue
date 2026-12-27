@@ -54,9 +54,6 @@ const down = () => (below.value ? words.value!.scrollBy(0, words.value!.clientHe
 // Sideways through a film, and at its end on to the next thing: one key walks through everything.
 const side = (by: 1 | -1) => (player.value ? player.value.jump(by) : step(by))
 
-// Which tenths of each film were on the screen: the reviewer sees what is left, also after a look at something else.
-const seen = ref(Object.fromEntries(things.value.map(t => [t.key, new Set<number>()])))
-
 const marks = ref<Verdict['videos']>({ ...before })
 const why = (v: Video) => (v.id in marks.value ? marks.value[v.id] : v.reason)
 function mark(v: Video, reason: string | null) {
@@ -122,8 +119,9 @@ const changes = computed(() => {
 })
 // What 5 does, for this one: only what was sent in is turned down, what is online stays.
 const no = computed(() =>
-  !desk ? (item.live ? `从【推荐】拿掉，存过的 ${item.saves} 人还能看` : '用户看不到')
-    : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
+  !desk ? (item.live ? `${item.hidden ? '以后也不再显示' : '从【推荐】拿掉'}，存过的 ${item.saves} 人还能看` : '用户看不到')
+    : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.hidden ? '帖子照旧隐藏' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
+const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']))
 </script>
 
 <template>
@@ -134,9 +132,9 @@ const no = computed(() =>
         <b>{{ item.kol.name }}</b>
         <span v-if="desk" class="tag kind">{{ kinds[item.kind] }}</span>
         <span v-if="desk" class="muted">等了 {{ waited(item.waiting_since) }}</span>
-        <span v-else class="tag">{{ item.live ? '用户看得到' : '用户看不到' }}</span>
+        <span v-else class="tag">{{ state }}</span>
       </header>
-      <p v-if="item.rejected" class="err">{{ !desk && item.live ? '后来送审的没通过' : item.kind === 'repost' ? '这个文件夹上次不通过' : '上次不通过' }}：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）{{ !desk && item.live ? '。用户看到的还是下面这版' : '' }}</p>
+      <p v-if="item.rejected" class="err">{{ !desk && item.live ? '后来送审的没通过' : item.kind === 'repost' ? '这个文件夹上次不通过' : '上次不通过' }}：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）{{ !desk && item.live ? '。下面是之前通过的那版' : '' }}</p>
       <p v-if="desk && changes">改动：{{ changes }}</p>
       <p v-if="!item.live" class="muted">{{ when(item.sent_at) }} 提交</p>
       <p v-else class="muted">
@@ -159,7 +157,7 @@ const no = computed(() =>
 
     <section class="board">
       <img v-if="thing?.picture" :key="thing.key" v-picture="thing.picture.url" alt="" />
-      <Player v-else-if="thing?.film" ref="player" :key="thing.key" :url="thing.film.url" :poster="thing.film.poster" :seen="seen[thing.key]" @tenth="seen[thing.key].add($event)" @end="step(1)" />
+      <Player v-else-if="thing?.film" ref="player" :key="thing.key" :url="thing.film.url" :poster="thing.film.poster" @end="step(1)" />
       <p v-else class="muted">这条只有文字，文件夹也是空的。</p>
       <div v-if="thing?.video" class="caption">
         <span>{{ thing.video.title }}<span v-if="why(thing.video)" class="err">　不通过：{{ why(thing.video) }}</span></span>
@@ -177,7 +175,6 @@ const no = computed(() =>
             <img v-if="v!.cover_url" v-picture="v!.cover_url" alt="" /><span v-else class="none">无封面</span>
             <span class="title" :title="v!.title">{{ v!.title }}</span>
             <span v-if="why(v!)" class="err">不通过</span>
-            <span v-else-if="seen[v!.id].size">看了 {{ seen[v!.id].size }}/10</span>
             <span v-else-if="v!.change === 'same'">上次看过</span>
             <span v-else-if="v!.change === 'new'" class="fresh">新</span>
             <span class="length">{{ duration(v!.duration_sec) }}</span>
@@ -187,7 +184,7 @@ const no = computed(() =>
     </section>
 
     <footer :class="{ asking }">
-      <div class="left"><slot name="left" /></div>
+      <div class="left"><slot v-if="!asking" name="left" /></div>
       <div v-if="asking" class="verdict">
         <p>{{ asking.video ? `只是「${asking.video.title}」` : '整条' }}<br />不通过，为什么？</p>
         <form v-if="own !== null" @submit.prevent="own.trim() && answer(own.trim())">
