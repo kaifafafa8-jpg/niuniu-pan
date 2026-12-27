@@ -107,37 +107,51 @@ func domainSet(ctx context.Context, s *domains.Store, cur *domains.Row, next dom
 	if next.Mail == "" || strings.ContainsAny(next.Mail, " \t\r\n") {
 		return errors.New("--mail must be an address without spaces")
 	}
+	if cur != nil {
+		next = changes(*cur, next)
+	}
 	if cur != nil && !noCheck {
-		if err := checkDomains(ctx, *cur, next); err != nil {
+		if err := checkDomains(ctx, cur.List, next); err != nil {
 			return fmt.Errorf("nothing was changed: %w", err)
 		}
 	}
 	return s.Set(ctx, next, noCheck)
 }
 
+// changes empties in next what is the same in cur. It is not this command's to write: while it asks the new domains,
+// another one may change the rest.
+func changes(cur, next domains.Row) domains.Row {
+	for _, f := range [][2]*string{{&cur.Drive, &next.Drive}, {&cur.Find, &next.Find}, {&cur.Static, &next.Static}, {&cur.Video, &next.Video}, {&cur.Mail, &next.Mail}} {
+		if *f[0] == *f[1] {
+			*f[1] = ""
+		}
+	}
+	return next
+}
+
 var bareHost = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 
 // checkDomains tells whether the server's side of each new domain is ready; whether the mainland can reach it, it
-// cannot know.
-func checkDomains(ctx context.Context, cur, next domains.Row) error {
-	if next.Drive != cur.Drive {
+// cannot know. list is the one in the table.
+func checkDomains(ctx context.Context, list string, next domains.Row) error {
+	if next.Drive != "" {
 		// Any site can answer 200. Only this API service has the very list that is in the table.
 		if a, err := askDrive(ctx, next.Drive); err != nil {
 			return fmt.Errorf("drive %s: %w", next.Drive, err)
-		} else if cur.List == "" || a.List != cur.List {
+		} else if list == "" || a.List != list {
 			return fmt.Errorf("drive %s does not serve the list in the table, so it is not this API service", next.Drive)
 		}
 	}
-	if next.Find != cur.Find {
+	if next.Find != "" {
 		if code, _, err := get(ctx, "https://"+next.Find+"/api/v1/feed"); err != nil {
 			return fmt.Errorf("find %s: %w", next.Find, err)
 		} else if code != http.StatusOK {
 			return fmt.Errorf("find %s answers %d", next.Find, code)
 		}
 	}
-	for _, cdn := range [][2]string{{cur.Static, next.Static}, {cur.Video, next.Video}} {
-		if cdn[0] != cdn[1] {
-			if _, _, err := get(ctx, "https://"+cdn[1]+"/"); err != nil { // any answer means a good certificate
+	for _, cdn := range []string{next.Static, next.Video} {
+		if cdn != "" {
+			if _, _, err := get(ctx, "https://"+cdn+"/"); err != nil { // any answer means a good certificate
 				return err
 			}
 		}

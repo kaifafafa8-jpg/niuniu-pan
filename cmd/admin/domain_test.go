@@ -113,7 +113,6 @@ func TestAC77_SwitchDrive(t *testing.T) {
 		t.Fatal(err)
 	}
 	go api.Publish(ctx)
-	go api.Poll(ctx)
 	waitShow := func(max time.Duration) string {
 		t.Helper()
 		for start := time.Now(); ; time.Sleep(200 * time.Millisecond) {
@@ -137,6 +136,7 @@ func TestAC77_SwitchDrive(t *testing.T) {
 	if out, err := admin(t, "", "domain", "show"); err == nil {
 		t.Fatalf("show is content before the API service has taken the change over:\n%s", out)
 	}
+	go api.Poll(ctx)
 	out := waitShow(11 * time.Second)
 	want := firstRow
 	want.Drive = "drive-b.example.com"
@@ -277,6 +277,29 @@ func TestRule_SetRefusesDeadAddress(t *testing.T) {
 	want.Drive = "drive.dead.invalid"
 	if err := set("--no-check", "--drive", "drive.dead.invalid"); err != nil || table(t) != want {
 		t.Fatalf("--no-check --drive: %v, table %+v", err, table(t))
+	}
+}
+
+// Two people at once: what one command changes while another one asks the domains stays changed.
+func TestDomainSetWritesOnlyWhatChanges(t *testing.T) {
+	api, bucket := newAPI(t)
+	sites := sitesOf(api, bucket)
+	sites["static-b.example.com"] = func(http.ResponseWriter, *http.Request) {
+		if out, err := admin(t, "", "domain", "set", "--drive", "drive-b.example.com", "--mail", "help@example.org"); err != nil {
+			t.Errorf("the other command: %v %s", err, out)
+		}
+	}
+	internet(t, sites)
+	if err := api.Store.Set(context.Background(), firstRow, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mustAdmin(t, "", "domain", "set", "--static", "static-b.example.com")
+	want := domains.Row{Drive: "drive-b.example.com", Find: firstRow.Find, Static: "static-b.example.com", Video: firstRow.Video, Mail: "help@example.org", List: table(t).List}
+	if got := table(t); got != want {
+		t.Fatalf("table %+v, want %+v", got, want)
 	}
 }
 
