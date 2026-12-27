@@ -20,15 +20,16 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 | DNS 记录 | 指向 |
 | --- | --- |
-| `find`、`drive`、`kol.backend` | 主服务器 |
+| `drive`、`find`、`backup`，每一个备用的 drive 和 find，`kol.backend` | 主服务器，各用自己的弹性 IP |
+| 换下来的 drive | 主服务器，用它原来的 IP，或者几个换下来的合用一个 |
 | `upload.backend` | 转码机 |
 | `static` | 阿里云 CDN 给的 CNAME |
 | `oss.static` | 静态桶的外网域名（OSS 控制台“域名管理”里绑定） |
 | `video` | 腾讯云 CDN 给的 CNAME |
 
-先办最慢的：**static 和 video 的备案。** static 没备案，`oss.static` 就绑不上，转码机一张图片都存不进去。在那之前内部测试可以先建一个香港地域的桶（不要备案），`OSS_HOST` 填 `<桶名>.oss-cn-hongkong.aliyuncs.com`，`OSS_REGION` 填 `cn-hongkong`，`static` 的 CDN 加速区域选“全球（不包含中国内地）”（也不要备案），代码不用改；换回大陆的桶时按“恢复”里的命令把文件拷过去。
+先办最慢的两件。**弹性 IP：** AWS 每个区域默认只给 5 个，一开始就不够，去 Service Quotas 申请提高。每个弹性 IP 绑在主服务器网卡的一个内网 IP 上（控制台“管理 IP 地址”里添加），系统里也要配上，`ip a` 看得到才算；Nginx 监听的是这些内网 IP。**static 和 video 的备案：** static 没备案，`oss.static` 就绑不上，转码机一张图片都存不进去。在那之前内部测试可以先建一个香港地域的桶（不要备案），`OSS_HOST` 填 `<桶名>.oss-cn-hongkong.aliyuncs.com`，`OSS_REGION` 填 `cn-hongkong`，`static` 的 CDN 加速区域选“全球（不包含中国内地）”（也不要备案），代码不用改；换回大陆的桶时按“恢复”里的命令把文件拷过去。
 
-每个域名单独申请证书，不要合成一张：证书是公开可查的，合成一张等于公布这几个域名是一家的。一共 7 张，用 DNS 验证签发；服务器上的 4 张让签发工具自动续期，传到控制台的 3 张（`oss.static`、`static`、`video`）要自己记到期日，过期的那天所有图片或视频一起打不开。
+每个域名单独申请证书，不要合成一张：证书是公开可查的，合成一张等于公布这几个域名是一家的。没有备用域名时一共 8 张，每个备用域名再加一张（备用的 static 是两张，它也要有 `oss.<备用 static>`）。用 DNS 验证签发；放在服务器上的让签发工具自动续期，传到控制台的（`oss.static`、`static`、`video` 和它们的备用）要自己记到期日，过期的那天所有图片或视频一起打不开。换下来的 drive，证书也要一直续。
 
 ### 数据库（AWS RDS 香港，MySQL 8.4）
 
@@ -65,58 +66,112 @@ GRANT SELECT, UPDATE, DELETE ON niuniu.posts TO worker;  -- DELETE：帖子编�
 
 桶私有，CDN 打开 HTTPS 并上传 `video` 的证书，打开回源鉴权和 A 型鉴权，有效时间必须设为 6 小时（签名时间戳就是 `/play` 签发的时间），返回 `Access-Control-Allow-Origin: *`。签名公式待 T9 实测确认。
 
+### 备份桶（腾讯云）
+
+drive 连不上时，手机从 backup 域名和这个桶里找新地址。
+
+1. 单独建一个桶，大陆地域，“公有读私有写”，用默认地址，不绑自己的域名，只放程序写的 `list` 这一个对象。
+2. 桶的“跨域访问 CORS”加一条：来源 `*`，方法 GET。
+3. 视频桶的那个子账号，加上对 `<这个桶>/list` 的 `PutObject`、`GetObject`，别的不给。
+
+验证（API 服务启动之后）：`curl -sD - -H 'Origin: https://drive' https://<桶的默认地址>/list`，要有一个 `access-control-allow-origin: *`。
+
 ### 主服务器
 
 `go build ./cmd/server`。监听 `127.0.0.1:8080`，由同机 Nginx 终止 TLS。启动时自动执行数据库迁移。
 
+第一次部署：先启动一次，它建好表就退出，因为还不知道当前用哪几个域名；用下面的命令告诉它，再启动。
+
+```sh
+admin domain set --drive <drive 域名> --find <find 域名> --static <static 域名> --video <video 域名> --mail <求助邮箱>
+# 启动 API 服务，把 Nginx 也配好（见下面），然后：
+admin domain show   # 三处都要是 same list as the table。把显示的 key 记下来，以后每次部署之后核对它没有变
+```
+
 | 变量 | 说明 |
 | --- | --- |
 | `MYSQL_DSN` | 例如 `app:pw@tcp(rds-host:3306)/niuniu`；时区参数由程序强制设为 UTC |
-| `FIND_HOST`、`DRIVE_HOST` | 两个域名，例如 `pan.example.com`，不带 `https://`。`DRIVE_HOST` 同时决定允许的 Origin |
+| `DRIVE_HOSTS`、`FIND_HOSTS`、`BACKUP_HOSTS` | 域名名单，用逗号分隔，例如 `pan.example.com,pan2.example.com`，不带 `https://`。备用的、换下来的 drive 都写进去。`BACKUP_HOSTS` 的第一个写进给手机的清单。改名单要重启 |
+| `HELP_MAILS` | 求助邮箱名单，用逗号分隔，用外面的邮箱服务。`admin domain set --mail` 只能换成这里面的 |
 | `BACKEND_HOST` | backend 域名本身，程序由它推导出 `kol.backend` 和 `upload.backend` |
-| `STATIC_HOST`、`VIDEO_HOST` | 两个 CDN 域名，用来拼图片和视频分片的地址 |
 | `VIDEO_AUTH_KEY` | video 的 A 型鉴权密钥 |
-| `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节 |
+| `SIGN_MASTER_KEY` | 签名主密钥，十六进制，至少 32 字节。上线之后不能直接换，见契约“部署”第 7 条 |
 | `CONTENT_MASTER_KEY` | 内容主密钥（版本 1），十六进制，恰好 32 字节。解开 `videos.enc_key`，并推导图片的密钥；转码机用同一把 |
 | `COS_VIDEO_BUCKET` | 视频桶的访问地址，例如 `https://name-1250000000.cos.ap-shanghai.myqcloud.com`。API 只用它删除已删视频的分片 |
-| `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥，只授权这一个桶的 `GetBucket`、`PutObject`、`DeleteMultipleObjects`，备份还要 `GetObject`、`HeadObject` |
+| `COS_SECRET_ID`、`COS_SECRET_KEY` | 腾讯云子账号的密钥，只授权这一个桶的 `GetBucket`、`PutObject`、`DeleteMultipleObjects`，备份还要 `GetObject`、`HeadObject`；备份桶见上面 |
+| `BACKUP_BUCKET` | 备份桶的默认地址，例如 `https://name-1250000000.cos.ap-guangzhou.myqcloud.com` |
 | `OSS_HOST` | `oss.static`，不带 `https://` |
 | `OSS_REGION`、`OSS_BUCKET` | 例如 `cn-hangzhou`（前面没有 `oss-`）、桶名。API 用这个桶删除已删或被替换的媒体，以及编辑帖子时复制保留的图片 |
 | `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 上面那个 RAM 用户的密钥 |
 
 三个网页的产物（构建方法见后面三节）放在 `/srv/niuniu/find`、`drive`、`kol`。都是 hash 路由，不需要回退规则。先删掉 Ubuntu 自带的 `/etc/nginx/sites-enabled/default`，否则和下面的默认站点冲突，Nginx 起不来。
 
+每个网站只监听自己的那个 IP；认不出的域名，每个 IP 都拒绝握手，不告诉对方这里有哪些网站。否则拿 drive 的域名去连别的 IP 也连得上，备用域名的 IP 就等于提前公开了。下面的 `10.0.0.…` 换成网卡上的内网 IP，`drive`、`find` 这些换成真的域名。
+
 ```nginx
 # /etc/nginx/conf.d/niuniu.conf
 
-# index.html 不缓存：App 里没有刷新按钮，缓存了就收不到新版本。
+# index.html 和 sw.js 不缓存：App 里没有刷新按钮，缓存了就收不到新版本。
 map $uri $page_cache {
   default     no-cache;
   ~^/assets/  "public, max-age=31536000, immutable";
 }
 gzip_types text/css application/javascript application/json;
 
-# 用 IP 或别的域名来访问的，不告诉它这里有哪些网站。
-server { listen 443 ssl http2 default_server; ssl_reject_handshake on; }
+server {
+  listen 443 ssl default_server;
+  # 下面每一个 IP 都要在这里写一行
+  listen 10.0.0.11:443 ssl default_server;
+  listen 10.0.0.12:443 ssl default_server;
+  listen 10.0.0.13:443 ssl default_server;
+  listen 10.0.0.14:443 ssl default_server;
+  listen 10.0.0.15:443 ssl default_server;
+  listen 10.0.0.16:443 ssl default_server;
+  ssl_reject_handshake on;
+}
 server { listen 80 default_server; return 301 https://$host$request_uri; }
 
+# DRIVE_HOSTS 里的每一个各一段，只有 IP、域名、证书不同。
 server {
-  server_name find;
-  ssl_certificate     /etc/nginx/certs/find.pem;
-  ssl_certificate_key /etc/nginx/certs/find.key;
-  root /srv/niuniu/find;
-  set $csp "default-src 'self'; connect-src 'self' https://static; img-src 'self' blob:; media-src https://static; object-src 'none'; base-uri 'none'; frame-ancestors https://drive";
-  include /etc/nginx/niuniu-site.inc;
-}
-server {
+  listen 10.0.0.11:443 ssl http2;
   server_name drive;
   ssl_certificate     /etc/nginx/certs/drive.pem;
   ssl_certificate_key /etc/nginx/certs/drive.key;
-  root /srv/niuniu/drive;
-  set $csp "default-src 'self'; connect-src 'self' https://video https://static; img-src 'self' blob:; media-src 'self' blob: https://video; frame-src https://find; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
-  include /etc/nginx/niuniu-site.inc;
+  include /etc/nginx/niuniu-drive.inc;
 }
 server {
+  listen 10.0.0.12:443 ssl http2;
+  server_name drive-b;
+  ssl_certificate     /etc/nginx/certs/drive-b.pem;
+  ssl_certificate_key /etc/nginx/certs/drive-b.key;
+  include /etc/nginx/niuniu-drive.inc;
+}
+# FIND_HOSTS 里的每一个，同样。
+server {
+  listen 10.0.0.13:443 ssl http2;
+  server_name find;
+  ssl_certificate     /etc/nginx/certs/find.pem;
+  ssl_certificate_key /etc/nginx/certs/find.key;
+  include /etc/nginx/niuniu-find.inc;
+}
+server {
+  listen 10.0.0.14:443 ssl http2;
+  server_name find-b;
+  ssl_certificate     /etc/nginx/certs/find-b.pem;
+  ssl_certificate_key /etc/nginx/certs/find-b.key;
+  include /etc/nginx/niuniu-find.inc;
+}
+server {
+  listen 10.0.0.15:443 ssl http2;
+  server_name backup;
+  ssl_certificate     /etc/nginx/certs/backup.pem;
+  ssl_certificate_key /etc/nginx/certs/backup.key;
+  include /etc/nginx/niuniu-proxy.inc;
+  location / { return 404; }
+  location = /list { include /etc/nginx/niuniu-open.inc; }
+}
+server {
+  listen 10.0.0.16:443 ssl http2;
   server_name kol.backend;
   ssl_certificate     /etc/nginx/certs/kol.pem;
   ssl_certificate_key /etc/nginx/certs/kol.key;
@@ -127,23 +182,76 @@ server {
 ```
 
 ```nginx
+# /etc/nginx/niuniu-drive.inc
+root /srv/niuniu/drive;
+# frame-src 写 FIND_HOSTS 里的每一个。
+set $csp "default-src 'self'; connect-src 'self' https:; img-src 'self' blob:; media-src 'self' blob: https:; frame-src https://find https://find-b; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+include /etc/nginx/niuniu-site.inc;
+location = /api/v1/domains { include /etc/nginx/niuniu-open.inc; }
+```
+
+```nginx
+# /etc/nginx/niuniu-find.inc
+root /srv/niuniu/find;
+# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开。
+set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b";
+include /etc/nginx/niuniu-site.inc;
+```
+
+```nginx
 # /etc/nginx/niuniu-site.inc
-listen 443 ssl http2;
+include /etc/nginx/niuniu-proxy.inc;
 location / {
   add_header Content-Security-Policy $csp;
   add_header Cache-Control $page_cache;
 }
-# 不传 Host，所有接口都是 404；不设 X-Real-IP，所有人共用一个限流计数。
 # 播放列表和密钥的地址里有签名，访问日志不记；API 自己记了一份不带参数的。
 location /api/ {
   access_log off;
   proxy_pass http://127.0.0.1:8080;
-  proxy_set_header Host $host;
-  proxy_set_header X-Real-IP $remote_addr;
 }
 ```
 
-CSP 里 `img-src` 的 `blob:` 是解密后的图片，`connect-src` 的 static 是下载图片，`media-src` 的 `blob:` 是 hls.js，`frame-src` 是发现页的 iframe。改了 CSP，要同步改 `web/shell/vite.config.ts`、`web/discover/vite.config.ts` 里测试用的那一份。
+```nginx
+# /etc/nginx/niuniu-proxy.inc
+# 不传 Host，所有接口都是 404；不设 X-Real-IP，所有人共用一个限流计数。
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+```
+
+```nginx
+# /etc/nginx/niuniu-open.inc
+# 旧域名上的外壳靠这两个接口找新地址。API 没起来时的 502 也要带这个响应头，否则手机当成连不上；带两个，浏览器同样不认。
+proxy_pass http://127.0.0.1:8080;
+proxy_hide_header Access-Control-Allow-Origin;
+add_header Access-Control-Allow-Origin * always;
+```
+
+drive 的 CSP 里，`connect-src`、`media-src` 放开到任何 https 地址，因为离线网页连同它的 CSP 一起存在手机里，以后新买的域名写不进去；`img-src` 的 `blob:` 是解密后的图片，`media-src` 的 `blob:` 是 hls.js。改了 CSP，要同步改 `web/shell/vite.config.ts`、`web/discover/vite.config.ts` 里测试用的那一份。
+
+配好之后检查，每加一个备用域名也检查一次：
+
+```sh
+nginx -t
+# 别的 IP 上连不到当前的 drive，必须是握手失败
+curl --resolve <drive>:443:<备用 drive 的 IP> https://<drive>/
+# 两个接口都正好一个 access-control-allow-origin: *。停掉 API 服务再各来一次，502 也要有
+curl -sD - -o /dev/null https://<drive>/api/v1/domains
+curl -sD - -o /dev/null https://<backup>/list
+# frame-ancestors 里有 DRIVE_HOSTS 的每一个
+curl -sD - -o /dev/null https://<find>/ | grep -i content-security-policy
+```
+
+最后在大陆的手机上，把每一个备用域名实际打开一次。
+
+**换域名。** 哪个域名连不上了，就换哪个，不用重启。备用域名没有提前接好就换不过去（见契约“部署”第 10 条）。
+
+```sh
+admin domain set --drive <备用的 drive>   # find、static、video、求助邮箱同理：--find、--static、--video、--mail
+sleep 10; admin domain show                # 三处一致才算换好
+```
+
+换了 drive 之后：重新出描述文件和安装包，换掉下载页和求助邮箱里的；旧的 drive 永远不放手（契约“部署”第 9 条）；再接一个新的备用域名。换了 static 之后，把两台机器的 `OSS_HOST` 换成 `oss.<当前的 static>`。
 
 ### 转码机
 
@@ -241,6 +349,7 @@ aws cloudwatch put-metric-alarm --region ap-east-1 --alarm-name niuniu-backup --
 3. 在转码机上执行下面的命令。数据库用 RDS 的管理员账号，私钥临时拷上去，用完删掉。
 4. 用前面“验证”的命令看一张图和一个帖子视频：`cache-control` 要在，帖子视频的 `content-type` 要是 `video/mp4`。
 5. 如果是真的换桶换库：改两家 CDN 的源站、两台服务器的环境变量和 `backup.env`，再打开每日备份。
+6. 还原了数据库，启动 API 服务之前执行 `admin domain set --no-check`，值不对的一起带上（为什么，见契约“部署”最后）。启动之后用 `admin domain show` 核对 key 没有变。
 
 ```sh
 . /etc/niuniu/backup.env
@@ -263,7 +372,7 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 ## 管理员命令
 
-`go build ./cmd/admin`，在服务器上用同一个 `MYSQL_DSN` 运行，用法见 `cmd/admin/main.go` 文件头。密码从标准输入读取。
+`go build ./cmd/admin`，在服务器上用同一个 `MYSQL_DSN` 运行，用法见 `cmd/admin/main.go` 文件头。密码从标准输入读取。`admin domain` 要能从服务器访问外网：它会连一次新地址。
 
 ## KOL 后台网页（`web/kol`）
 
@@ -277,11 +386,11 @@ Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），
 
 ## 外壳网页（`web/shell`）
 
-用户端网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_DISCOVER_URL=https://find/ npm run build`（先做类型检查），产物在 `web/shell/dist`。
+用户端网页，Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/shell/dist`。
 
-部署在 `https://drive/`。
+部署在 `https://drive/`，每一个 drive 都是同一份产物。`public/sw.js` 是离线网页的 Service Worker，手写，没有依赖。
 
-端到端测试（验收标准 2–4、28–37、40、41、58–63，以及 24、25、51–56、66、68 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，发现页的地址换成测试用的，不碰 `dist`：
+端到端测试（验收标准 2–4、28–37、40、41、58–63、69–76、80、81，以及 24、25、51–56、66、68 的页面部分）在无头 Chromium 里跑正式构建的网页，接口是内存里的替身，视频由 ffmpeg 生成。`npm test` 自己构建一份，不碰 `dist`：
 
 ```sh
 npx playwright install --with-deps chromium
@@ -293,9 +402,9 @@ npm test
 
 ## 发现网页（`web/discover`）
 
-外壳的 iframe 里的网页，Vue 3 + TypeScript + Vite。`npm ci && VITE_SHELL_ORIGIN=https://drive npm run build`（先做类型检查），产物在 `web/discover/dist`。
+外壳的 iframe 里的网页，Vue 3 + TypeScript + Vite。`npm ci && npm run build`（先做类型检查），产物在 `web/discover/dist`。
 
-部署在 `https://find/`。
+部署在 `https://find/`，每一个 find 都是同一份产物。
 
 端到端测试（验收标准 48–50、56、57、67、68 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成。和外壳一样，`npm test` 自己构建一份：
 
