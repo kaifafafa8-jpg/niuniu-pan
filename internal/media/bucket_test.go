@@ -41,6 +41,8 @@ func TestCOSRead(t *testing.T) {
 		switch r.URL.Path {
 		case "/list":
 			io.WriteString(w, "signed")
+		case "/huge":
+			w.Write(make([]byte, 2<<20))
 		case "/gone":
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
@@ -58,6 +60,9 @@ func TestCOSRead(t *testing.T) {
 	}
 	if got, err := b.Read(context.Background(), "gone"); err != nil || got != nil {
 		t.Fatalf("Read of nothing = %q, %v; want nil, nil", got, err)
+	}
+	if got, err := b.Read(context.Background(), "huge"); err != nil || len(got) != 1<<20 {
+		t.Fatalf("Read took %d bytes, %v; want 1 MiB of them", len(got), err)
 	}
 	if _, err := b.Read(context.Background(), "denied"); err == nil {
 		t.Fatal("a refused read went unnoticed")

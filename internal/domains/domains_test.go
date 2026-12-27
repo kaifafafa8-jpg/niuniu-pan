@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -414,4 +415,34 @@ func TestRule_BucketRetry(t *testing.T) {
 		stop()
 		<-done
 	})
+}
+
+// While an upload hangs, a switch comes through as fast as ever, and phones get their answers.
+func TestRule_BucketRetry_HoldsNothingUp(t *testing.T) {
+	h := start(t, &clock{now: time.Unix(1_800_000_000, 0)})
+	b := &bucket{Bucket: mediatest.NewBucket(), hang: true}
+	h.Bucket = b
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.Publish(ctx); close(done) }()
+	for b.times() == "[]" {
+		time.Sleep(time.Millisecond)
+	}
+	begin := time.Now()
+	set(t, Row{Drive: "drive-b.test"}, false)
+	h.poll(ctx)
+	drive, backup := httptest.NewRecorder(), httptest.NewRecorder()
+	h.Domains(drive, httptest.NewRequest("GET", "/api/v1/domains", nil))
+	h.List(backup, httptest.NewRequest("GET", "/list", nil))
+	if took := time.Since(begin); took > bucketTimeout/2 {
+		t.Errorf("took %s", took)
+	}
+	if l := served(t, h); l.Drive != "https://drive-b.test" {
+		t.Errorf("still serves %+v", l)
+	}
+	if list := storedList(t); !strings.Contains(drive.Body.String(), list) || backup.Body.String() != list {
+		t.Errorf("the drive answers %s and the backup %s, want %s in both", drive.Body, backup.Body, list)
+	}
+	stop()
+	<-done
 }

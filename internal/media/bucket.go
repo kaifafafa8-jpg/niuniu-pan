@@ -79,7 +79,8 @@ func (b *COS) Put(ctx context.Context, key string, body io.ReadSeeker, contentTy
 	return err
 }
 
-// Read returns nil when there is no such object.
+// Read returns nil when there is no such object, and no more than 1 MiB: whoever got hold of the bucket must not fill
+// the memory of the API service too.
 func (b *COS) Read(ctx context.Context, key string) ([]byte, error) {
 	res, err := b.c.Object.Get(ctx, key, nil)
 	if cos.IsNotFoundError(err) {
@@ -89,7 +90,7 @@ func (b *COS) Read(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
-	return io.ReadAll(res.Body)
+	return io.ReadAll(io.LimitReader(res.Body, 1<<20))
 }
 
 // Copy duplicates an object inside the bucket; its content type is copied with it.

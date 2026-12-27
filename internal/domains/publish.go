@@ -25,8 +25,14 @@ type List struct {
 // Poll takes up what "admin domain set" wrote, within 10 seconds: that is another process, with no way to tell
 // this one.
 func (h *Handler) Poll(ctx context.Context) {
-	for range time.Tick(10 * time.Second) {
-		h.poll(ctx)
+	tick := time.Tick(10 * time.Second)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+			h.poll(ctx)
+		}
 	}
 }
 

@@ -61,6 +61,9 @@ func main() {
 		return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
 	}
 	cfg := config{backupHosts: split(host("BACKUP_HOSTS")), backendHost: host("BACKEND_HOST"), videoAuthKey: env("VIDEO_AUTH_KEY")}
+	if len(cfg.backupHosts) == 0 {
+		log.Fatal("BACKUP_HOSTS names no domain")
+	}
 	var err error
 	if cfg.signMaster, err = hex.DecodeString(env("SIGN_MASTER_KEY")); err != nil || len(cfg.signMaster) < 32 {
 		log.Fatal("SIGN_MASTER_KEY must be at least 32 bytes, hex encoded")

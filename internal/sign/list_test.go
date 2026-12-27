@@ -85,7 +85,7 @@ func TestOpenListRefuses(t *testing.T) {
 	}
 }
 
-func TestListKeyRefusesNoKey(t *testing.T) {
+func TestRule_ListVector_RefusesNoKey(t *testing.T) {
 	order := elliptic.P256().Params().N.Bytes()
 	for name, raw := range map[string][]byte{"zero": make([]byte, 32), "the order": order, "above the order": []byte(strings.Repeat("\xff", 32))} {
 		if _, err := ListKey(raw); err == nil {
