@@ -194,9 +194,9 @@ func (s *Store) Folder(ctx context.Context, id uint64) (f *folder, last, latest 
 func lastVerdict(ctx context.Context, q queryer, folderID uint64, max int) (*verdict, error) {
 	v := verdict{FolderID: folderID}
 	var media, videos []byte
-	err := q.QueryRowContext(ctx, `SELECT v.id, v.kind, v.grade, v.reason, v.text, v.media, v.videos, v.sent_at, v.created_at, s.name
+	err := q.QueryRowContext(ctx, `SELECT v.kind, v.grade, v.reason, v.text, v.media, v.videos, v.sent_at, v.created_at, s.name
 		FROM verdicts v JOIN staff s ON s.id = v.staff_id WHERE v.folder_id = ? AND v.kind <= ? ORDER BY v.id DESC LIMIT 1`, folderID, max).
-		Scan(&v.ID, &v.Kind, &v.Grade, &v.Reason, &v.Text, &media, &videos, &v.SentAt, &v.CreatedAt, &v.By)
+		Scan(&v.Kind, &v.Grade, &v.Reason, &v.Text, &media, &videos, &v.SentAt, &v.CreatedAt, &v.By)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -506,6 +506,7 @@ func (f *folder) refused(latest *verdict) *post {
 	post := f.Post != nil && f.Post.Status == discover.StatusRefused
 	edit := f.Edit != nil && f.Edit.Status == discover.StatusRefused
 	switch {
+	case edit && f.Post.Status == discover.StatusWaiting: // put back before, and what the desk judges next
 	case edit && (!post || latest.Kind != kindChange && latest.SentAt.Equal(f.Edit.CreatedAt)):
 		return f.Edit
 	case post && (edit || f.Edit == nil || f.Edit.Status == discover.StatusFailed):

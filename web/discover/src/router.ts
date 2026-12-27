@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import { followed, type Kol as Author } from './api'
+import { followed, follows, type Kol as Author } from './api'
 import { receive } from './shell'
 import Feed from './views/Feed.vue'
 import Kol from './views/Kol.vue'
@@ -15,9 +15,9 @@ export const router = createRouter({
 })
 
 // The name and the face go along, so the page has them at once. The page asks the server for the KOL, which counts as
-// having seen what is new.
+// having seen what is new. Always a new list, also without a dot: an answer that is on its way may still have one.
 export function openKol({ id, name, avatar_url }: Author) {
-  if (followed.value?.some(k => k.id === id && k.has_new)) followed.value = followed.value.map(k => (k.id === id ? { ...k, has_new: false } : k))
+  if (follows(id)) followed.value = followed.value!.map(k => (k.id === id ? { ...k, has_new: false } : k))
   router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
 }
 

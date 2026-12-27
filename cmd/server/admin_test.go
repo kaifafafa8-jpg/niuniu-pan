@@ -69,7 +69,13 @@ func TestAC87_AdminMakesAccounts(t *testing.T) {
 	if got := admin("GET", path, nil, http.StatusOK); fmt.Sprint(got) != fmt.Sprint(k) {
 		t.Fatalf("GET %v, PATCH %v", got, k)
 	}
-	if items := admin("GET", "/kols?q=100%25"+name, nil, http.StatusOK)["items"].([]any); len(items) != 0 {
+	// What is left out is not taken for empty or 0.
+	for field, body := range map[string]map[string]any{"bio": {"name": "x", "fans_base": 3}, "fans_base": {"name": "x", "bio": "x"}, "name": {"bio": "x", "fans_base": 3}} {
+		if out := admin("PATCH", path, body, http.StatusBadRequest); out["error"].(map[string]any)["field"] != field {
+			t.Fatalf("without %s: %v", field, out)
+		}
+	}
+	if items := admin("GET", "/kols?q=n%25"+name[4:], nil, http.StatusOK)["items"].([]any); len(items) != 0 {
 		t.Fatalf("a %% is a wildcard: %v", items)
 	}
 
@@ -327,6 +333,11 @@ func TestAC106_DomainPage(t *testing.T) {
 	if got, want := show(), want(driveHost2, driveHost, findHost2, findHost, "static2.test", "help@example.org", helpMail, true, true, true, true, true); got != want {
 		t.Fatalf("after it has\n%s, want\n%s", got, want)
 	}
+	lines := func() string { return e.text(`SELECT COUNT(*) FROM logs WHERE staff_id = ?`, boss.id) }
+	before := lines()
+	if set("find", findHost2, http.StatusNoContent); lines() != before {
+		t.Fatal("a line about a change that was none")
+	}
 	if got := e.staffDo("review", boss, "GET", "/queue", nil, http.StatusUnauthorized); got == nil {
 		t.Fatal("no answer")
 	}
@@ -366,8 +377,8 @@ func TestAC107_LogWithWrite(t *testing.T) {
 	}{
 		{boss, "POST", "/kols", func() any { return map[string]any{"account": k.account + "b", "name": "小明"} }, 201, "创建 KOL 小明（" + k.account + "b）"},
 		{boss, "POST", "/kols", func() any { return map[string]any{"account": k.account + "b", "name": "小明"} }, 409, ""},
-		{boss, "PATCH", "/kols/" + k.id, func() any { return map[string]any{"name": kol, "fans_base": 5} }, 200, "修改 KOL " + kol + " 的资料，冷启动粉丝 5"},
-		{boss, "PATCH", "/kols/999999999", func() any { return map[string]any{"name": "x"} }, 404, ""},
+		{boss, "PATCH", "/kols/" + k.id, func() any { return map[string]any{"name": kol, "bio": "", "fans_base": 5} }, 200, "修改 KOL " + kol + " 的资料，冷启动粉丝 5"},
+		{boss, "PATCH", "/kols/999999999", func() any { return map[string]any{"name": "x", "bio": "", "fans_base": 5} }, 404, ""},
 		{boss, "POST", "/kols/" + k.id + "/avatar-upload", nil, 200, "上传 KOL " + kol + " 的新头像"},
 		{boss, "POST", "/kols/999999999/avatar-upload", nil, 404, ""},
 		{boss, "POST", "/kols/" + k.id + "/reset", nil, 200, "重置 KOL " + kol + " 的密码和二步验证"},

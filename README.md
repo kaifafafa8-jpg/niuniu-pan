@@ -39,14 +39,14 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 
 ```sql
 CREATE DATABASE niuniu CHARACTER SET utf8mb4;
-CREATE USER app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
+CREATE USER IF NOT EXISTS app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON niuniu.* TO app;
-CREATE USER backup IDENTIFIED BY '…';  -- 每日备份用
+CREATE USER IF NOT EXISTS backup IDENTIFIED BY '…';  -- 每日备份用
 GRANT SELECT ON niuniu.* TO backup;
 
 -- 下面的要等 API 第一次启动、把表建好之后再执行
-CREATE USER worker IDENTIFIED BY '…';  -- 转码机用
-REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;  -- 从旧版本升级时，先收回以前给的；GRANT 只会加，不会减
+CREATE USER IF NOT EXISTS worker IDENTIFIED BY '…';  -- 转码机用。已经有这个账号时，密码不变
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先收回以前给的；GRANT 只会加，不会减
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
 GRANT SELECT, UPDATE ON niuniu.posts TO worker;
 GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
@@ -253,7 +253,7 @@ proxy_hide_header Access-Control-Allow-Origin;
 add_header Access-Control-Allow-Origin * always;
 ```
 
-drive 的 CSP 里，`connect-src`、`media-src` 放开到任何 https 地址，因为离线网页连同它的 CSP 一起存在手机里，以后新买的域名写不进去；`img-src` 的 `blob:` 是解密后的图片，`media-src` 的 `blob:` 是 hls.js。改了 CSP，要同步改 `web/shell/vite.config.ts`、`web/discover/vite.config.ts` 里测试用的那一份。
+drive 的 CSP 里，`connect-src`、`media-src` 放开到任何 https 地址，因为离线网页连同它的 CSP 一起存在手机里，以后新买的域名写不进去；`img-src` 的 `blob:` 是解密后的图片，`media-src` 的 `blob:` 是 hls.js。改了 CSP，要同步改 `web/shell/vite.config.ts`、`web/discover/vite.config.ts`、`web/backend/vite.config.ts` 里测试用的那一份。
 
 配好之后检查，每加一个备用域名也检查一次：
 
@@ -292,6 +292,22 @@ Match User tunnel
   PermitTTY no
 EOF
 sshd -t && systemctl reload ssh
+```
+
+SSH 只在 kol.backend 的那个 IP 上应答。不关掉别的，每个公网 IP 的 22 端口都会拿出同一把主机密钥，扫一遍就知道这些域名（包括还没启用的备用域名）是同一台机器。用防火墙挡，不用 sshd 的 `ListenAddress`：Ubuntu 24.04 由 systemd 替 sshd 监听，配置里有 `Match` 时，旧一点的 openssh 会不理它。你自己和部署程序的 SSH 也要改用这个 IP，**先用它连上一次，再执行**，否则会把自己关在外面。
+
+```sh
+cat >> /etc/nftables.conf <<'EOF'
+table inet ssh_only_here {
+  chain input {
+    type filter hook input priority 0;
+    tcp dport 22 ip daddr != <kol.backend 的内网 IP> drop
+  }
+}
+EOF
+nft -c -f /etc/nftables.conf && systemctl enable --now nftables && systemctl reload nftables
+# 在自己的电脑上执行：每一个都必须连不上
+for ip in <主服务器别的每一个公网 IP>; do nc -vz -w 5 $ip 22; done
 ```
 
 管理员的电脑（Mac）：第一条只做一次，第二条每次用之前执行，窗口开着就是连着。然后用浏览器打开 `https://admin.<backend>`。Windows 上把同一行写进 `C:\Windows\System32\drivers\etc\hosts`，第二条不用 `sudo`。

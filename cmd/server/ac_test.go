@@ -83,7 +83,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	root.Exec("DROP USER IF EXISTS " + workerName) // its password is no secret
+	os.Exit(code)
 }
 
 // env is one server instance with its own fake clock and fresh rate limiters.

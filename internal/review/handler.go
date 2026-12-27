@@ -47,14 +47,16 @@ type desk struct {
 const deskTTL = 30 * time.Second
 
 // sit notes what a reviewer looks at and returns what the others do, by folder.
-func (h *Handler) sit(staffID uint64, name string, folders []string) map[string]string {
+func (h *Handler) sit(staffID uint64, name, at string) map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.desks == nil {
 		h.desks = map[uint64]desk{}
 	}
 	now := h.Now()
-	h.desks[staffID] = desk{name, folders, now}
+	if at != "" { // a second tab without a desk says nothing, and takes nothing back
+		h.desks[staffID] = desk{name, strings.Split(at, ","), now}
+	}
 	others := map[string]string{}
 	for id, d := range h.desks {
 		if id == staffID || now.Sub(d.at) > deskTTL {
@@ -140,7 +142,7 @@ func (h *Handler) Queue(w http.ResponseWriter, r *http.Request) {
 		By      *string `json:"by"`
 	}
 	items := []waiting{}
-	others := h.sit(staff.ID(r), name, strings.Split(r.URL.Query().Get("at"), ","))
+	others := h.sit(staff.ID(r), name, r.URL.Query().Get("at"))
 	for _, f := range folders {
 		item := waiting{ID: id(f.ID), Version: f.version()}
 		if by, ok := others[item.ID]; ok {

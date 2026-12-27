@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { duration, when } from '../../shared/format'
 import { grades } from '../../shared/grades'
 import { diff } from '../diff'
 import { keys } from '../keys'
-import { queue, TOP } from '../queue'
+import { TOP, top } from '../queue'
 import { kinds, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
 import Player from './Player.vue'
 
@@ -67,6 +67,7 @@ function mark(v: Video, reason: string | null) {
 // A key pressed twice, or a double click, must not judge what has only just appeared.
 let shownAt = performance.now()
 const early = () => locked || performance.now() - shownAt < 400
+watch(() => locked, () => (shownAt = performance.now())) // the 回车 that ends the lock may have been meant for the last one too
 // The reasons take the place of the grades while one is asked for, for the whole item or for one video.
 const asking = ref<{ video?: Video }>()
 const own = ref<string | null>(null)
@@ -219,7 +220,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <div v-else class="verdict">
         <button v-for="g in grades" :key="g.grade" class="grade" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused)" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
-          <small v-if="desk && g.grade === 1 && queue && queue.top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ queue.top }} 个</small>
+          <small v-if="desk && g.grade === 1 && top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ top }} 个</small>
           <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>
         <button class="grade no" :disabled="locked || !desk && refused" @click="ask()">

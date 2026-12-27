@@ -91,7 +91,7 @@ export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>
   // next shows one more page; all shows every page (new videos are appended at the end of a folder).
   const next = () => (pages++, load())
   const all = () => ((pages = Infinity), load())
-  const again = () => ((pages = 1), load())
+  const again = () => ((pages = 1), (error.value = ''), load())
   return { load, more, next, all, again }
 }
 

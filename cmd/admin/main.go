@@ -21,13 +21,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
@@ -82,7 +81,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, db *sql.DB, now f
 		if err := parse(fs, args[2:], nil); err != nil {
 			return err
 		}
-		return staffCommand(ctx, db, stdout, args[1], *account, strings.TrimSpace(*name), now().UTC().Truncate(time.Second))
+		return staffCommand(ctx, db, stdout, args[1], *account, *name, now().UTC().Truncate(time.Second))
 	case "user extend":
 		days := fs.Int("days", 0, "")
 		if err := parse(fs, args[2:], id); err != nil {
@@ -150,8 +149,11 @@ func staffCommand(ctx context.Context, db *sql.DB, stdout io.Writer, command, ac
 	if command == "create" && !staff.ValidAccount(account) {
 		return errors.New("--account must be 3-32 characters of a-z, 0-9 and _")
 	}
-	if n := utf8.RuneCountInString(name); command == "create" && (n < 1 || n > 32) {
-		return errors.New("--name must be 1-32 characters")
+	if command == "create" {
+		var err error
+		if name, err = httpx.Text(name, "name", 1, 32); err != nil {
+			return errors.New("--name must be 1-32 characters")
+		}
 	}
 	said := "stopped, its login ended"
 	err := staff.Write(ctx, db, 0, now, func(tx *sql.Tx) (string, error) {

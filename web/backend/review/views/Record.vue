@@ -15,7 +15,10 @@ const failed = ref(false)
 async function load() {
   item.value = await api<Item>('GET', `/folders/${id}`)
 }
+let busy = false
 async function act(what: () => Promise<unknown>, said: string) {
+  if (busy) return // a double click
+  busy = true
   try {
     await what()
     message.value = said
@@ -26,6 +29,7 @@ async function act(what: () => Promise<unknown>, said: string) {
     failed.value = true
   }
   await load().catch(() => {}) // what went wrong is on the screen already
+  busy = false
 }
 onMounted(() => load().catch(e => ((message.value = errorText(e)), (failed.value = true))))
 

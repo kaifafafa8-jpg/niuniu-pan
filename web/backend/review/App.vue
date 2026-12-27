@@ -2,7 +2,7 @@
 import { watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getToken, logout, poll } from '../shared/client'
-import { queue, refresh, send, TOP, waiting } from './queue'
+import { queue, refresh, send, TOP, top, waiting } from './queue'
 
 const route = useRoute()
 poll(refresh, () => !!getToken())
@@ -22,7 +22,7 @@ function leave() {
       <RouterLink to="/live" active-class="on">用户看到的页面</RouterLink>
       <RouterLink to="/history" active-class="on">已审记录</RouterLink>
       <template v-if="queue">
-        <span class="today" :class="{ err: queue.top >= TOP }">今天的夯 {{ queue.top }} / {{ TOP }}</span>
+        <span class="today" :class="{ err: top >= TOP }">今天的夯 {{ top }} / {{ TOP }}</span>
         <span class="muted">{{ queue.name }}</span>
       </template>
       <button class="quiet" @click="leave">退出登录</button>

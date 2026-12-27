@@ -64,6 +64,8 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 	return &workerEnv{env: e, w: w, h: h, db: db}
 }
 
+const workerName = "niuniu_test_worker"
+
 // workerAccount is the transcoder's own account in the database, with the rights the README gives it.
 func workerAccount(t *testing.T) *mysql.Config {
 	t.Helper()
@@ -71,11 +73,10 @@ func workerAccount(t *testing.T) *mysql.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const name = "niuniu_test_worker"
 	grants := regexp.MustCompile(`(?m)^GRANT (.*) ON niuniu\.(\w+) TO worker;`).FindAllStringSubmatch(string(readme), -1)
-	queries := []string{`CREATE USER IF NOT EXISTS ` + name + ` IDENTIFIED BY 'x'`, `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ` + name}
+	queries := []string{`CREATE USER IF NOT EXISTS ` + workerName + ` IDENTIFIED BY 'x'`, `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ` + workerName}
 	for _, g := range grants {
-		queries = append(queries, `GRANT `+g[1]+` ON niuniu_test.`+g[2]+` TO `+name)
+		queries = append(queries, `GRANT `+g[1]+` ON niuniu_test.`+g[2]+` TO `+workerName)
 	}
 	if len(grants) != 3 {
 		t.Fatalf("the README grants %v", grants)
@@ -86,7 +87,7 @@ func workerAccount(t *testing.T) *mysql.Config {
 		}
 	}
 	cfg := testCfg.Clone()
-	cfg.User, cfg.Passwd = name, "x"
+	cfg.User, cfg.Passwd = workerName, "x"
 	return cfg
 }
 

@@ -4,11 +4,12 @@ import { ApiError, api, errorText, fetchAll, pager, poll, remove as del, run, ty
 import { bytes, duration, time } from '../../shared/format'
 import { active, cancel, send, uploads } from '../../shared/upload'
 import { dragSort } from '../dragsort'
-import { videoStatus, type Folder, type KolVideo } from '../types'
+import { videoStatus, type Folder, type KolPost, type KolVideo } from '../types'
 import Cover from './Cover.vue'
 
 const props = defineProps<{ id: string }>()
 const folder = ref<Folder>()
+const until = ref('') // what has to happen before users see the videos that are not reviewed
 const videos = ref<KolVideo[]>([])
 const error = ref('')
 const MAX = 4 * 1024 ** 3
@@ -25,6 +26,9 @@ onMounted(async () => {
   else load()
   try {
     folder.value = (await fetchAll<Folder>('/folders')).find(f => f.id === props.id)
+    const post = folder.value?.post_id && (await fetchAll<KolPost>('/posts')).find(p => p.folder.id === props.id)
+    // Nobody reviews the videos of a post that failed or was turned down until the KOL has sent it in again.
+    until.value = `，${post && post.status !== 3 && post.status !== 7 ? '' : '发帖并'}通过审核后可见`
   } catch (e) {
     error.value = errorText(e)
   }
@@ -200,7 +204,7 @@ function stopSorting() {
               <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
               <div class="muted note">续传不了就删除后重新上传</div>
             </template>
-            <span v-else :class="{ err: v.reason }">{{ videoStatus[v.status] }}{{ v.status === 5 ? `，${folder?.post_id ? '' : '发帖并'}通过审核后可见` : v.reason && `：${v.reason}` }}</span>
+            <span v-else :class="{ err: v.reason }">{{ videoStatus[v.status] }}{{ v.status === 5 ? until : v.reason && `：${v.reason}` }}</span>
           </td>
           <td>{{ duration(v.duration_sec) }}</td>
           <td>{{ bytes(v.size_bytes) }}</td>

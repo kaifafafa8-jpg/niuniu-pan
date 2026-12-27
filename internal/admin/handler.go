@@ -179,16 +179,22 @@ func (h *Handler) CreateReviewer(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) PatchKol(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Name     string `json:"name"`
-		Bio      string `json:"bio"`
-		FansBase uint32 `json:"fans_base"`
+		Name     string  `json:"name"`
+		Bio      *string `json:"bio"`
+		FansBase *uint32 `json:"fans_base"`
 	}
 	err := httpx.DecodeJSON(w, r, &b)
 	if err == nil {
 		b.Name, err = httpx.Text(b.Name, "name", 1, 32)
 	}
-	if err == nil {
-		b.Bio, err = httpx.Text(b.Bio, "bio", 0, 500)
+	switch {
+	case err != nil:
+	case b.Bio == nil: // empty and 0 are values: one that was left out must not become them
+		err = httpx.InvalidArgument("bio")
+	case b.FansBase == nil:
+		err = httpx.InvalidArgument("fans_base")
+	default:
+		*b.Bio, err = httpx.Text(*b.Bio, "bio", 0, 500)
 	}
 	var kolID uint64
 	if err == nil {
@@ -198,9 +204,9 @@ func (h *Handler) PatchKol(w http.ResponseWriter, r *http.Request) {
 		err = h.write(r, func(tx *sql.Tx) (string, error) {
 			name, err := kolName(r.Context(), tx, kolID)
 			if err == nil {
-				err = updateKol(r.Context(), tx, kolID, b.Name, b.Bio, b.FansBase)
+				err = updateKol(r.Context(), tx, kolID, b.Name, *b.Bio, *b.FansBase)
 			}
-			return "修改 KOL " + name + " 的资料，冷启动粉丝 " + strconv.FormatUint(uint64(b.FansBase), 10), err
+			return "修改 KOL " + name + " 的资料，冷启动粉丝 " + strconv.FormatUint(uint64(*b.FansBase), 10), err
 		})
 	}
 	h.writeKol(w, r, kolID, err)

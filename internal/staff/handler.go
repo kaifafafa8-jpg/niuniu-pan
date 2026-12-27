@@ -214,12 +214,14 @@ func (h *Handler) Code(o Office) http.HandlerFunc {
 			over, window := h.CodeFails.Reserve(key)
 			if over {
 				h.CodeFails.Release(key, window)
-				slog.Error("ALERT wrong codes for one account, and whoever types them has its password: reset it", "office", o.name, "id", t.account.ID)
 				return nil, httpx.ErrRateLimited
 			}
 			step, ok := totpMatch(t.secret, req.Code, h.Now(), t.account.Step)
-			if !ok {
-				return nil, httpx.ErrCodeWrong // the reservation stays
+			if !ok { // the reservation stays
+				if h.CodeFails.Exceeded(key) { // by this one; a sixth try may never come
+					slog.Error("ALERT wrong codes for one account, and whoever types them has its password: reset it", "office", o.name, "id", t.account.ID)
+				}
+				return nil, httpx.ErrCodeWrong
 			}
 			h.CodeFails.Release(key, window)
 			token := randomToken()

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -220,19 +222,28 @@ func TestAC83_CodesOfThePhone(t *testing.T) {
 			t.Fatalf("the code of step %d = %d %v, want it taken: %v", c.off, st, out, c.good)
 		}
 	}
-	// Four were wrong. The fifth is the last one looked at, from whatever address.
-	e.now = e.now.Add(5 * time.Minute)
-	try(2)
-	m.ip = "10.21.0.1"
+	// Four were wrong. The fifth is the last one looked at, from whatever address, and the one that is told of: whoever
+	// guesses may stop there and come back later.
 	logs := captureLog(t)
+	alerts := func() int { return strings.Count(logs.String(), "ALERT") }
+	if alerts() != 0 {
+		t.Fatalf("too soon: %s", logs)
+	}
+	e.now = e.now.Truncate(10 * time.Minute).Add(8 * time.Minute)
+	try(2)
+	if alerts() != 1 {
+		t.Fatalf("after the fifth: %s", logs)
+	}
+	m.ip = "10.21.0.1"
 	st, out := try(0)
 	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-	if !strings.Contains(logs.String(), "ALERT") {
-		t.Fatalf("no alert in %s", logs)
-	}
-	e.now = e.now.Add(10 * time.Minute)
-	if st, out := try(0); st != http.StatusOK {
-		t.Fatalf("after ten minutes = %d %v", st, out)
+	e.now = e.now.Add(119 * time.Second)
+	st, out = try(0)
+	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
+	// The ten minutes are those of the clock, not from the fifth on.
+	e.now = e.now.Add(time.Second)
+	if st, out := try(0); st != http.StatusOK || alerts() != 1 {
+		t.Fatalf("in the next ten minutes = %d %v, log %s", st, out, logs)
 	}
 }
 
@@ -300,6 +311,7 @@ func TestRule_TotpSecretSealed(t *testing.T) {
 	logs := captureLog(t)
 	m, other := e.newMember("review"), e.newMember("review")
 	m.begin()
+	code := m.code(0)
 	other.begin()
 	stored := e.text(`SELECT totp_secret FROM staff WHERE id = ?`, m.id)
 	shown := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(m.phone)
@@ -317,7 +329,24 @@ func TestRule_TotpSecretSealed(t *testing.T) {
 			t.Fatalf("%s has the secret", path)
 		}
 	}
-	for _, secret := range []string{shown, m.password, m.code(0), string(m.phone)} {
+	// Nor does the login tell it a second time.
+	ticket := ""
+	for _, c := range []struct {
+		path string
+		body func() map[string]string
+	}{
+		{"", func() map[string]string { return map[string]string{"account": m.account, "password": m.password} }},
+		{"/code", func() map[string]string { return map[string]string{"ticket": ticket, "code": m.code(0)} }},
+	} {
+		w := e.raw(call{method: "POST", path: "/api/v1/review/login" + c.path, body: c.body()})
+		if body := w.Body.String(); w.Code != http.StatusOK || strings.Contains(body, shown) || strings.Contains(body, "otpauth") {
+			t.Fatalf("login%s = %d %s", c.path, w.Code, body)
+		}
+		var out map[string]string
+		json.Unmarshal(w.Body.Bytes(), &out)
+		ticket = cmp.Or(out["ticket"], ticket)
+	}
+	for _, secret := range []string{shown, m.password, "=" + code, "=" + m.code(0), `"` + code, ticket, string(m.phone)} {
 		if strings.Contains(logs.String(), secret) {
 			t.Fatalf("%q is in the log", secret)
 		}
@@ -360,13 +389,17 @@ func TestAC84_ResetKillsTicket(t *testing.T) {
 	dead("/password", bind) // the ticket of the third step does not do the second again
 	reset()
 	dead("/code", bind)
+	// From before the reset too: the second step cannot know, the last one does.
+	ticket := m.enter("password")
+	reset()
+	dead("/code", m.choose(ticket, ownPassword))
 	token := m.begin()
 	if state() != 2.0 {
 		t.Fatalf("state %v after the first login, want 2", state())
 	}
 
 	e.now = e.now.Add(time.Minute)
-	ticket := m.enter("code")
+	ticket = m.enter("code")
 	reset()
 	e.expectOut("review", token)
 	dead("/code", ticket)
@@ -441,6 +474,11 @@ func TestRule_BackOfficeSharesTheIPBudget(t *testing.T) {
 	m := e.newMember("kol")
 	token := m.begin()
 	const ip = "10.7.0.2"
+	m.ip = ip
+	e.now = e.now.Truncate(time.Minute)
+	for range 31 {
+		m.enter("code") // all admins come from one address: their logins must not shut each other out
+	}
 	for n := range 30 {
 		c := call{method: "GET", token: "bogus", ip: ip, path: []string{"/api/v1/me", "/api/v1/kol/me", "/api/v1/review/queue", "/api/v1/admin/log"}[n%4]}
 		want := "UNAUTHENTICATED"
@@ -451,7 +489,6 @@ func TestRule_BackOfficeSharesTheIPBudget(t *testing.T) {
 		st, out := e.do(c)
 		expectErr(t, st, out, http.StatusUnauthorized, want)
 	}
-	m.ip = ip
 	for _, c := range []call{
 		{method: "GET", path: "/api/v1/kol/me", token: "bogus", ip: ip},
 		{method: "POST", path: "/api/v1/kol/login", ip: ip, body: map[string]string{"account": m.account, "password": m.password}},

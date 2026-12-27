@@ -42,7 +42,7 @@ async function submit() {
     password.value = again.value = code.value = ''
     step.value = answer.step
   } catch (e) {
-    error.value = e instanceof ApiError && e.code === 'RATE_LIMITED' ? '试的次数太多了，请 10 分钟后再试' : errorText(e)
+    error.value = e instanceof ApiError && e.code === 'RATE_LIMITED' ? '试的次数太多了，请过一会儿再试，最多等 10 分钟' : errorText(e)
     code.value = ''
     if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') {
       step.value = 'login' // too slow, or reset or stopped meanwhile

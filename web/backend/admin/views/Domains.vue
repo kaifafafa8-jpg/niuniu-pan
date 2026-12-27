@@ -6,14 +6,14 @@ import type { Setting } from '../types'
 const texts: Record<string, { name: string; use: string; after: string }> = {
   drive: { name: '网盘', use: '手机里的 App 打开的就是它', after: '旧域名连不上的手机会自动换到新域名，用户什么都不用做。旧域名要一直续费：还有手机记着它。' },
   find: { name: '发现', use: '【发现】页', after: '用户下次打开 App 时，【发现】走新域名，已经打开的还用旧的。' },
-  static: { name: '图片', use: '帖子的图片和视频、头像、封面', after: '新打开的页面从新域名取图，已经打开的还用旧的。' },
+  static: { name: '图片', use: '帖子的图片和视频、头像、封面', after: '新打开的页面从新域名取图，已经打开的还用旧的。服务器存图还走旧域名：两台机器的 OSS_HOST 改成新的并重启之前，旧域名不能放手。' },
   video: { name: '播放', use: '网盘里的视频', after: '新点开的视频走新域名，已经在看的还走旧的。' },
   mail: { name: '求助邮箱', use: '连接失败页、查看账号信息里给用户的邮箱', after: '用户看到的是新邮箱。旧邮箱要一直收信：还有用户记着它。' },
 }
 const settings = ref<Setting[]>([])
 const error = ref('')
 const said = ref('')
-const load = () => api<{ items: Setting[] }>('GET', '/domains').then(a => void (settings.value = a.items), e => void (error.value = errorText(e)))
+const load = () => api<{ items: Setting[] }>('GET', '/domains').then(a => void ((settings.value = a.items), (error.value = '')), e => void (error.value = errorText(e)))
 onMounted(load)
 poll(load, () => settings.value.some(s => !s.adopted))
 

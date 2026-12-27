@@ -63,7 +63,7 @@ type feedCursor struct {
 }
 
 // newest is the order of a feed, olderPost the condition for posts after an (At, id) cursor. The OR form (not a
-// row comparison) lets MySQL range-scan idx_feed / idx_kol_feed.
+// row comparison) lets MySQL range-scan idx_kol_feed.
 const (
 	newest    = `p.published_at DESC, p.id DESC`
 	olderPost = `(p.published_at < ? OR (p.published_at = ? AND p.id < ?))`

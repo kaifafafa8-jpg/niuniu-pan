@@ -164,14 +164,14 @@ func (v video) after(marks map[uint64]*string, reason *string, was, is bool) (st
 
 // verdict is one row of the table.
 type verdict struct {
-	ID, FolderID, KolID, StaffID uint64
-	Kind, Grade                  int
-	Reason                       *string
-	Text                         string
-	Media                        []string // hashes
-	Videos                       []seenVideo
-	SentAt, CreatedAt            time.Time
-	By                           string
+	FolderID, KolID, StaffID uint64
+	Kind, Grade              int
+	Reason                   *string
+	Text                     string
+	Media                    []string // hashes
+	Videos                   []seenVideo
+	SentAt, CreatedAt        time.Time
+	By                       string
 }
 
 // seenVideo is stored as [id, title].

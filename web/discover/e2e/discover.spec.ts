@@ -130,21 +130,25 @@ test('AC108_有新帖的人排在最前带红点_点开红点消失_重新加载
   await app.getByRole('tab', { name: '推荐' }).click()
   await expect.poll(dots).toBe('山野厨房,猫片研究所,老周纪录片,胶片日记')
 
-  // A list that was asked for before the page was opened does not bring the dot back.
-  api.fresh = new Set([c])
-  await app.getByRole('tab', { name: '推荐' }).click()
-  await expect.poll(dots).toBe('老周纪录片*,山野厨房,猫片研究所,胶片日记')
-  const [held, release] = gate()
-  let asked = false
-  api.hold = call => (call === 'GET /follows' ? ((asked = true), held) : undefined)
-  await app.getByRole('tab', { name: '推荐' }).click()
-  await expect.poll(() => asked).toBe(true)
-  await row.getByRole('button', { name: '老周纪录片' }).click()
-  await settled(page)
-  release()
-  await app.getByRole('button', { name: '返回' }).click()
-  await settled(page)
-  await expect.poll(dots).toBe('老周纪录片,山野厨房,猫片研究所,胶片日记')
+  // A list that was asked for before the page was opened does not bring the dot back, nor one that the screen never had.
+  for (const dot of [true, false]) {
+    api.fresh = new Set(dot ? [c] : [])
+    await app.getByRole('tab', { name: '推荐' }).click()
+    await expect.poll(dots).toBe(dot ? '老周纪录片*,山野厨房,猫片研究所,胶片日记' : '山野厨房,猫片研究所,老周纪录片,胶片日记')
+    api.fresh.add(c)
+    const [held, release] = gate()
+    let asked = false
+    api.hold = call => (call === 'GET /follows' ? ((asked = true), held) : undefined)
+    await app.getByRole('tab', { name: '推荐' }).click()
+    await expect.poll(() => asked).toBe(true)
+    await row.getByRole('button', { name: '老周纪录片' }).click()
+    await settled(page)
+    release()
+    await app.getByRole('button', { name: '返回' }).click()
+    await settled(page)
+    await expect.poll(dots).toBe(dot ? '老周纪录片,山野厨房,猫片研究所,胶片日记' : '山野厨房,猫片研究所,老周纪录片,胶片日记')
+    await settled(page)
+  }
 })
 
 test('AC50_图片横排等高_保持比例_加载之前就占好位置', async ({ page, app, api }) => {

@@ -53,8 +53,9 @@ let ahead: { key: string; item: Promise<Item | void> } | undefined
 // Shows this item, or with none given the one that has waited longest.
 let version = '' // of what is shown, or on its way to the screen
 let asked = 0
-async function open(q: Waiting | undefined = turn.value[0]) {
+async function open(given?: Waiting) {
   const n = ++asked
+  const q = given ?? turn.value[0]
   item.value = undefined
   shown.value = q?.id
   if (!q) return
@@ -63,15 +64,21 @@ async function open(q: Waiting | undefined = turn.value[0]) {
     const next = (ahead?.key === key(q) && (await ahead.item)) || (await fetchItem(q))
     if (n !== asked) return // meanwhile another one was asked for
     show(next)
-    refresh() // the others are told
-    const after = rest.value[0]
-    ahead = after && { key: key(after), item: fetchItem(after).catch(() => {}) }
   } catch (e) {
     if (n !== asked) return
     shown.value = undefined // tried again with the next answer of the queue
-    // NOT_FOUND: gone from the queue since it was read.
-    if (!same(e, 'NOT_FOUND')) trouble.value = errorText(e)
+    if (same(e, 'NOT_FOUND')) refresh() // gone since the queue was read
+    else trouble.value = errorText(e)
+    return
   }
+  const since = performance.now()
+  await refresh() // the others are told
+  if (n !== asked) return
+  // One of them has told the server first, after the queue was read. As long as no verdict can be meant for it (ItemView),
+  // it is left to them.
+  if (!given && performance.now() - since < 400 && queue.value?.items.find(i => i.id === q.id)?.by) return void open()
+  const after = rest.value[0]
+  ahead = after && { key: key(after), item: fetchItem(after).catch(() => {}) }
 }
 function show(it: Item, before: Verdict['videos'] = {}) {
   item.value = it

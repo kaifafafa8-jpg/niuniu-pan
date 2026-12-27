@@ -10,7 +10,7 @@ export default defineConfig({
     headers: {
       'Content-Security-Policy':
         "default-src 'self'; connect-src 'self' https://upload.test https://static.test https://video.test; img-src 'self' blob:; " +
-        "media-src blob: https://static.test; frame-src https://find.test; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "media-src 'self' blob: https://static.test; frame-src https://find.test; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     },
   },
 })
