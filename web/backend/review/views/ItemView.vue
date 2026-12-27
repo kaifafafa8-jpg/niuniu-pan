@@ -21,13 +21,12 @@ const things = computed(() => {
   const all: Thing[] = [
     ...item.pictures.map((picture, i) => ({ key: `p${i}`, change: picture.change, picture })),
     ...(item.film ? [{ key: 'film', change: item.film.change, film: { url: item.film.url, poster: item.film.poster_url } }] : []),
-    ...item.videos.map(video => ({ key: video.id, change: video.change, film: { url: video.url, poster: video.cover_url }, video })),
-  ].filter(t => t.change !== 'gone')
+    ...item.videos.map(video => ({ key: video.id, change: video.change, film: { url: `/api/v1/review/hls/${video.id}.m3u8`, poster: video.cover_url }, video })),
+  ]
   return [...all.filter(t => t.change !== 'same'), ...all.filter(t => t.change === 'same')]
 })
 const shown = ref(things.value[0]?.key)
-const gone = computed(() => item.pictures.find((p, i) => p.change === 'gone' && shown.value === `p${i}`))
-const thing = computed(() => (gone.value ? { key: shown.value!, change: 'gone', picture: gone.value } as Thing : things.value.find(t => t.key === shown.value)))
+const thing = computed(() => things.value.find(t => t.key === shown.value))
 const player = useTemplateRef('player')
 const words = useTemplateRef('words')
 
@@ -105,24 +104,39 @@ function waited(iso: string) {
   const min = Math.max(1, Math.floor((Date.now() - Date.parse(iso)) / 60000))
   return min < 60 ? `${min} 分钟` : min < 1440 ? `${Math.floor(min / 60)} 小时` : `${Math.floor(min / 1440)} 天`
 }
-const parts = computed(() => (item.text_before === null ? [{ text: item.text, change: null }] : diff(item.text_before, item.text)))
+const parts = computed(() => (item.text_before === null ? [{ text: item.text ?? '', change: null }] : diff(item.text_before, item.text!)))
 const changes = computed(() => {
-  if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null && !item.videos_gone.length) return ''
-  const count = (list: { change: string | null }[], change: string, sign: string) => {
-    const n = list.filter(t => t.change === change).length
-    return n ? `${sign}${n}` : ''
+  if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null && !item.pictures_gone && !item.videos_gone.length) return ''
+  const count = (list: { change: string | null }[], gone: number) => {
+    const n = list.filter(t => t.change === 'new').length
+    return [n && `+${n}`, gone && `−${gone}`].filter(Boolean).join(' ')
   }
-  const pictures = [count(item.pictures, 'new', '+'), count(item.pictures, 'gone', '−')].filter(Boolean).join(' ')
-  const videos = [count(item.videos, 'new', '+'), item.videos_gone.length && `−${item.videos_gone.length}`].filter(Boolean).join(' ')
+  const pictures = count(item.pictures, item.pictures_gone)
+  const videos = count(item.videos, item.videos_gone.length)
   const list = [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '帖子里的视频', videos && `文件夹里的视频 ${videos}`]
   return list.filter(Boolean).join('，') || '没有，和上次一样'
 })
 const time = computed(() => item.live?.published_at ?? item.publish_at)
-// What 5 does, for this one: only what was sent in is turned down, what is online stays.
+const everybody = computed(() => `谁都看不到${item.saves ? `，存过的 ${item.saves} 人也一样` : ''}`)
+// What 5 does, for this one. At the desk only what was sent in is turned down, and what is online stays.
 const no = computed(() =>
-  !desk ? (item.live ? `谁都看不到，存过的 ${item.saves} 人也一样` : '用户看不到')
+  !desk || item.kind === 'repost' ? everybody.value
     : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.hidden ? '帖子照旧隐藏' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
-const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']))
+
+// Elsewhere than at the desk, a verdict is about the post itself and not about what waits: a post that is online gets
+// another grade or is taken down, one that was turned down is put online, and the folder of one that is neither is closed
+// to those who have saved it.
+const refused = computed(() => !item.live && !!item.rejected?.again)
+const state = computed(() => (item.live ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']
+  : refused.value ? '不通过，用户看不到' : item.text === null ? '帖子已删除' : '帖子还没通过'))
+const note = computed(() => {
+  if (desk) return item.rejected && `上次不通过：${blame.value}`
+  if (item.kind) return `${item.live ? '下面是等审核的新版，要到【待审核】里审。这里改的是线上那版' : '正在等审核，要到【待审核】里审'}`
+  return item.rejected && (item.live ? `后来送审的没通过：${blame.value}。下面是线上的那版` : `不通过：${blame.value}`)
+})
+const blame = computed(() => item.rejected && `${item.rejected.reason}（${when(item.rejected.at)} ${item.rejected.by}）`)
+// One that is new since the last verdict waits for the desk.
+const markable = (v: Video) => desk || (item.live && v.change !== 'new')
 </script>
 
 <template>
@@ -131,22 +145,22 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
       <header>
         <img v-if="item.kol.avatar_url" v-picture="item.kol.avatar_url" alt="" />
         <b>{{ item.kol.name }}</b>
-        <span v-if="desk" class="tag kind">{{ kinds[item.kind] }}</span>
-        <span v-if="desk" class="muted">等了 {{ waited(item.waiting_since) }}</span>
+        <span v-if="desk" class="tag kind">{{ kinds[item.kind!] }}</span>
+        <span v-if="desk" class="muted">等了 {{ waited(item.waiting_since!) }}</span>
         <span v-else class="tag">{{ state }}</span>
       </header>
-      <p v-if="item.rejected" class="err">{{ !desk && item.live ? '后来送审的没通过' : item.kind === 'repost' ? '这个文件夹上次不通过' : '上次不通过' }}：{{ item.rejected.reason }}（{{ when(item.rejected.at) }} {{ item.rejected.by }}）{{ !desk && item.live ? '。下面是之前通过的那版' : '' }}</p>
+      <p v-if="note" class="err">{{ note }}</p>
       <p v-if="desk && changes">改动：{{ changes }}</p>
       <p v-if="item.videos_gone.length" class="gone" :title="item.videos_gone.join('、')">删掉的视频：{{ item.videos_gone.join('、') }}</p>
-      <p v-if="time" class="muted">发布时间 {{ when(time) }}<template v-if="item.publish_at && item.publish_at !== time">，新视频通过后变成 {{ when(item.publish_at) }}</template></p>
+      <p v-if="time" class="muted">{{ item.live ? '发布时间' : '通过后的发布时间' }} {{ when(time) }}</p>
       <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
         <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
-        <span v-if="!item.text" class="muted">（没有正文）</span>
+        <span v-if="!item.text" class="muted">{{ item.text === null ? '（KOL 删掉了帖子，文件夹还在）' : '（没有正文）' }}</span>
       </div>
       <p v-if="below" class="more">正文还没完，按 ↓</p>
       <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos', tight }">
-        <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: shown === `p${i}`, gone: p.change === 'gone' }" @click="shown = `p${i}`">
-          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new' || p.change === 'gone'" class="flag">{{ p.change === 'new' ? '新' : '已删' }}</span>
+        <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: shown === `p${i}` }" @click="shown = `p${i}`">
+          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new'" class="flag">新</span>
         </button>
         <button v-if="item.film" :class="{ on: shown === 'film' }" @click="shown = 'film'">
           <img v-picture="item.film.poster_url" alt="视频" /><span class="flag">{{ item.film.change === 'new' ? '新视频' : '视频' }}</span>
@@ -160,7 +174,7 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
       <p v-else class="muted">这条只有文字，文件夹也是空的。</p>
       <div v-if="thing?.video" class="caption">
         <span>{{ thing.video.title }}<span v-if="why(thing.video)" class="err">　不通过：{{ why(thing.video) }}</span></span>
-        <button v-if="desk || item.live" @click="toggle(thing.video)">{{ why(thing.video) ? '撤回，这个视频可以' : '只是这个视频不通过' }}<kbd v-if="desk">V</kbd></button>
+        <button v-if="markable(thing.video)" @click="toggle(thing.video)">{{ why(thing.video) ? '撤回，这个视频可以' : '只是这个视频不通过' }}<kbd v-if="desk">V</kbd></button>
       </div>
     </section>
 
@@ -196,13 +210,13 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
         <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
       </div>
       <div v-else class="verdict">
-        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="!desk && item.live?.grade === g.grade" @click="judge(g.grade)">
+        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="!desk && (item.live ? item.live.grade === g.grade : !refused)" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
           <small v-if="desk && g.grade === 1 && queue && queue.top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ queue.top }} 个</small>
           <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>
-        <button class="grade no" :disabled="!desk && !item.live" @click="ask()">
-          <b><kbd v-if="desk" class="lead">5</kbd>{{ desk || !item.live ? '不通过' : '下架' }}</b><small>{{ no }}</small>
+        <button class="grade no" :disabled="!desk && refused" @click="ask()">
+          <b><kbd v-if="desk" class="lead">5</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
         </button>
       </div>
       <div class="right"><slot v-if="!asking" name="right" /></div>
@@ -233,7 +247,6 @@ const state = computed(() => (!item.live ? '用户看不到' : { kol: 'KOL 自�
 .item .thumbs.tight .flag { left: 0; top: 0; padding: 0 3px; }
 .item .thumbs button.on { border-color: var(--ink); }
 .item .thumbs img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.item .thumbs .gone img { opacity: .35; }
 .item .flag { position: absolute; left: 4px; top: 4px; padding: 0 6px; border-radius: 4px; background: rgba(31, 30, 29, .75); color: #fff; font-size: 12px; line-height: 18px; }
 
 .item .board { border: solid var(--line); border-width: 0 1px; }

@@ -105,6 +105,32 @@ test('AC49_顶部横排已关注的人_后关注的在前_点击进主页', asyn
   await expect(app.locator('.profile h1')).toHaveText('山野厨房')
 })
 
+test('AC108_有新帖的人排在最前带红点_点开红点消失_重新加载名单才重排', async ({ page, app, api }) => {
+  const [a, b, c, d] = ['山野厨房', '猫片研究所', '老周纪录片', '胶片日记'].map(name => kol(name))
+  api.posts = [a, b, c, d].map(k => words(k, `${k.name}的帖子`))
+  api.followed = [a, b, c, d]
+  api.fresh = new Set([b, d])
+  await open(page)
+  const row = app.locator('.posts:not(.off) .following')
+  const dots = () => row.getByRole('button').evaluateAll(all => all.map(b => b.querySelector('span:last-child')!.textContent + (b.querySelector('.dot') ? '*' : '')).join())
+  await expect.poll(dots).toBe('猫片研究所*,胶片日记*,山野厨房,老周纪录片')
+  await row.getByRole('button', { name: '胶片日记' }).click()
+  await expect(app.locator('.profile h1')).toHaveText('胶片日记')
+  await expect(app.locator('.profile .follow')).toHaveText('已关注')
+  await settled(page)
+  await app.getByRole('button', { name: '返回' }).click()
+  await expect.poll(dots).toBe('猫片研究所*,胶片日记,山野厨房,老周纪录片')
+  // From one of the posts it is the same.
+  await settled(page)
+  await posts(app).filter({ hasText: '猫片研究所的帖子' }).locator('.face').click()
+  await settled(page)
+  await app.getByRole('button', { name: '返回' }).click()
+  await expect.poll(dots).toBe('猫片研究所,胶片日记,山野厨房,老周纪录片')
+  await settled(page)
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await expect.poll(dots).toBe('山野厨房,猫片研究所,老周纪录片,胶片日记')
+})
+
 test('AC50_图片横排等高_保持比例_加载之前就占好位置', async ({ page, app, api }) => {
   const [loaded, load] = gate()
   api.hold = call => (call.endsWith('.bin') ? loaded : undefined)

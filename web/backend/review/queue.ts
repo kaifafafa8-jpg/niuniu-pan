@@ -1,18 +1,63 @@
-import { ref } from 'vue'
-import { api } from '../shared/client'
+import { computed, ref, shallowRef } from 'vue'
+import { api, getToken } from '../shared/client'
+import type { Item, Verdict } from './types'
 
-type Queue = { name: string; items: { id: string; version: string }[]; top: number }
+// by: another reviewer has it on the screen. find: where Phone.vue finds the 发现 page.
+export type Waiting = { id: string; version: string; by: string | null }
+type Queue = { name: string; items: Waiting[]; top: number; find: string }
 
 export const TOP = 3 // 夯 a day, the reviewers' own rule. A reminder: the fourth one is not refused.
 
 // What waits for a verdict, the longest waiting first, and how many posts got 夯 today from all reviewers. App.vue asks
-// for it every few seconds, the desk after every verdict.
-export const queue = ref<Queue>()
+// for it every few seconds, the desk whenever something changes there.
+export const queue = shallowRef<Queue>()
+export const shown = ref<string>() // the folder on the screen of the desk. The server tells it to the other reviewers.
 let seq = 0
 let latest = Promise.resolve()
 async function read(n: number) {
-  const answer = await api<Queue>('GET', '/queue').catch(() => undefined) // the next tick asks again
+  const at = [shown.value, held.value?.item.id].filter(Boolean).join()
+  const answer = await api<Queue>('GET', `/queue?at=${at}`).catch(() => undefined) // the next tick asks again
   if (n !== seq) return latest // overtaken: who waits for this one gets the answer that counts
-  if (answer) queue.value = answer
+  if (!answer) return
+  queue.value = answer
+  away.value = away.value.filter(id => onWay.has(id))
 }
 export const refresh = () => (latest = read(++seq))
+
+// A verdict stays here for 10 seconds, so that it can be taken back: the server has no way to undo one. It leaves at once
+// when the next one is given, when the page is out of sight or left, and at the logout.
+type Given = { item: Item; verdict: Verdict }
+export const held = shallowRef<Given>()
+export const refused = shallowRef<Given & { error: unknown }>()
+let timer = 0
+export function hold(given: Given) {
+  send()
+  held.value = given
+  timer = window.setTimeout(send, 10_000)
+}
+export function takeBack() {
+  const given = held.value
+  held.value = undefined
+  clearTimeout(timer)
+  return given
+}
+const onWay = new Set<string>() // folders whose verdict the server has not answered yet
+const away = ref<string[]>([]) // those, and the ones it answered since the queue was read: still in there
+export function send() {
+  const given = takeBack()
+  if (!given) return
+  const { id, version } = given.item
+  onWay.add(id)
+  away.value = [...away.value, id]
+  const answered = async (error?: unknown) => {
+    onWay.delete(id)
+    if (!getToken()) return // logged out
+    await refresh()
+    if (error) refused.value = { ...given, error }
+  }
+  api('PUT', `/queue/${id}`, { version, ...given.verdict }, true).then(() => answered(), answered)
+}
+document.addEventListener('visibilitychange', () => document.hidden && send())
+
+// What is left to judge.
+export const waiting = computed(() => (queue.value?.items ?? []).filter(q => q.id !== held.value?.item.id && !away.value.includes(q.id)))

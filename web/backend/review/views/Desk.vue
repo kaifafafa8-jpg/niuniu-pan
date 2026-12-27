@@ -1,126 +1,116 @@
 <script lang="ts">
-// Outlives a look at the other pages: what is still on its way to the server, and what was skipped.
-
-// The verdicts, the last one at the end: to take back, and to leave out of the queue until the server does.
-// id: the server has it. left: and the queue was read since; what is in there again after that was put back by somebody.
-type Done = { item: Item; verdict: Verdict; id?: string; left?: boolean }
-const done = ref<Done[]>([])
-// Skipped ones go to the end, for this reviewer until the page is closed: one hard case must not hold up the rest.
+// Skipped ones go to the end, for this reviewer until the page is closed: one hard case must not hold up the rest. Outlives
+// a look at the other pages.
 const skipped = ref<string[]>([])
-const notice = ref('')
-const sending = ref(0)
-let line = Promise.resolve()
 watch(queue, q => {
-  if (!q) done.value = skipped.value = [] // logged out
-  done.value.forEach(d => (d.left = !!d.id))
+  if (q) return
+  skipped.value = [] // logged out
+  refused.value = undefined
 })
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ApiError, api, errorText, getToken } from '../../shared/client'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ApiError, api, errorText } from '../../shared/client'
 import { gradeName } from '../../shared/grades'
 import { keys } from '../../shared/keys'
-import { queue, refresh } from '../queue'
+import { held, hold, queue, refresh, refused, send, shown, takeBack, waiting, type Waiting } from '../queue'
 import type { Item, Verdict } from '../types'
 import ItemView from './ItemView.vue'
 
-type Waiting = { id: string; version: string }
-const key = (q: Waiting) => `${q.id} ${q.version}`
 const same = (e: unknown, ...codes: string[]) => e instanceof ApiError && codes.includes(e.code)
-const name = (i: Item) => `${i.kol.name}：${i.text.trim().slice(0, 14) || i.folder}`
+const name = (i: Item) => `${i.kol.name}：${i.text?.trim().slice(0, 14) || i.folder}`
 
-const item = ref<Item>()
-const marks = ref<Verdict['videos']>({}) // what this reviewer had said about its videos, after an undo
+const item = shallowRef<Item>()
+const marks = shallowRef<Verdict['videos']>({}) // what this reviewer had said about its videos, when it comes back
+const notice = ref('')
 
-const last = computed(() => done.value.at(-1))
-const waiting = computed(() => {
-  const judged = new Set(done.value.filter(d => !d.left).map(d => key(d.item)))
-  const all = (queue.value?.items ?? []).filter(q => !judged.has(key(q)))
-  return [...all.filter(q => !skipped.value.includes(q.id)), ...skipped.value.flatMap(id => all.find(q => q.id === id) ?? [])]
+// What another reviewer has on the screen is left to them.
+const turn = computed(() => {
+  const free = waiting.value.filter(q => !q.by)
+  return [...free.filter(q => !skipped.value.includes(q.id)), ...skipped.value.flatMap(id => free.find(q => q.id === id) ?? [])]
 })
 
+const rest = computed(() => turn.value.filter(q => q.id !== shown.value))
+
 // The next one is read ahead, so that it is there at once.
-const read = new Map<string, Promise<Item>>()
-function get(q: Waiting) {
-  if (!read.has(key(q))) read.set(key(q), api<Item>('GET', `/queue/${q.id}`).catch(e => (read.delete(key(q)), Promise.reject(e))))
-  return read.get(key(q))!
-}
+const key = (q: Waiting) => `${q.id} ${q.version}`
+const fetchItem = (q: Waiting) => api<Item>('GET', `/queue/${q.id}`)
+let ahead: { key: string; item: Promise<Item | void> } | undefined
 
 // Shows this item, or with none given the one that has waited longest.
-let wanted: Waiting | undefined
-async function open(q: Waiting | undefined = waiting.value[0]) {
-  wanted = q
+let version = '' // of what is shown, or on its way to the screen
+let asked = 0
+async function open(q: Waiting | undefined = turn.value[0], before: Verdict['videos'] = {}) {
+  const n = ++asked
   item.value = undefined
-  marks.value = {}
+  shown.value = q?.id
   if (!q) return
+  version = q.version
   try {
-    const next = await get(q)
-    if (wanted !== q) return // meanwhile another one was asked for
-    item.value = next
-    const after = waiting.value.find(w => w.id !== q.id)
-    if (after) get(after).catch(() => {}) // asked for again when its turn comes
+    const next = (ahead?.key === key(q) && (await ahead.item)) || (await fetchItem(q))
+    if (n !== asked) return // meanwhile another one was asked for
+    show(next, before)
+    refresh() // the others are told
+    const after = rest.value[0]
+    ahead = after && { key: key(after), item: fetchItem(after).catch(() => {}) }
   } catch (e) {
-    // NOT_FOUND: gone from the queue since it was read. The next refresh leaves it out.
+    if (n !== asked) return
+    shown.value = undefined // tried again with the next answer of the queue
+    // NOT_FOUND: gone from the queue since it was read.
     if (!same(e, 'NOT_FOUND')) notice.value = errorText(e)
   }
+}
+function show(it: Item, before: Verdict['videos']) {
+  item.value = it
+  marks.value = before
+  shown.value = it.id
+  version = it.version
 }
 
 // The KOL and the other reviewers go on while an item is on the screen.
 function check() {
-  if (!item.value) return void open()
-  if (sending.value) return
-  const now = waiting.value.find(q => q.id === item.value!.id)
-  if (!now) notice.value = `「${name(item.value)}」刚被别人审完，或者被 KOL 删掉了，已换下一条。`
-  else if (now.version !== item.value.version) notice.value = '这条刚有变化，已换成最新的，请重新看。'
-  else return
+  if (!shown.value) return void open()
+  const now = waiting.value.find(q => q.id === shown.value)
+  if (now?.version === version) return
+  notice.value = now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，或者 KOL 正在改、已经删掉。已换下一条。'
   open(now)
 }
-watch([waiting, sending], check)
+watch(waiting, check)
 onMounted(check)
 onBeforeUnmount(() => {
-  notice.value = ''
-  done.value = done.value.filter(d => !d.left) // may be changed over there: no longer for Z
+  asked++
+  shown.value = undefined
+  send()
 })
 
-// Verdicts are sent one after the other, and the screen does not wait for them: the next item is there with the key.
-function send(what: () => Promise<unknown>, refused: (e: unknown) => void) {
-  sending.value++
-  const who = getToken() // not in the name of somebody who has logged in meanwhile
-  line = line.then(async () => void (getToken() === who && (await what()))).catch(refused).then(refresh).then(() => void sending.value--)
-}
+// Comes back to the screen, whatever is there.
+watch(refused, r => {
+  if (!r) return
+  refused.value = undefined
+  const q = waiting.value.find(w => w.id === r.item.id)
+  const why = same(r.error, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(r.error)
+  notice.value = `「${name(r.item)}」的结果没有生效：${why}。${q ? '请重新审这一条。' : '它已经不在待审核里了。'}`
+  if (q) open(q, q.version === r.item.version ? r.verdict.videos : {})
+}, { immediate: true })
 
 function judge(verdict: Verdict) {
-  const mine: Done = reactive({ item: item.value!, verdict })
-  const { id, version } = mine.item
-  done.value.push(mine)
   notice.value = ''
+  hold({ item: item.value!, verdict })
   open()
-  send(async () => (mine.id = (await api<{ id: string }>('PUT', `/queue/${id}`, { version, ...verdict })).id), e => {
-    done.value = done.value.filter(d => d !== mine)
-    const why = same(e, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(e)
-    notice.value = `「${name(mine.item)}」的结果没有生效：${why}。还要审的话，它会再出现在这里。`
-  })
 }
 
 function undo() {
-  const mine = done.value.pop()
-  if (!mine) return
+  const given = takeBack()
+  if (!given) return
   notice.value = ''
-  wanted = undefined
-  item.value = mine.item
-  marks.value = mine.verdict.videos
-  // Without an id it was refused: what stands now is the verdict of somebody else.
-  send(async () => mine.id && api('DELETE', `/verdicts/${mine.id}`), e => {
-    const late = same(e, 'INVALID_STATE', 'NOT_FOUND')
-    if (!late) done.value.push(mine)
-    notice.value = late ? '这条后来又有变化，撤销不了。请到【已审记录】里改。' : errorText(e)
-    open()
-  })
+  asked++
+  show(given.item, given.verdict.videos)
+  refresh()
 }
 
 function skip() {
-  if (!item.value || waiting.value.length < 2) return
+  if (!item.value || !rest.value.length) return
   const { id } = item.value
   skipped.value = [...skipped.value.filter(s => s !== id), id]
   notice.value = ''
@@ -133,19 +123,19 @@ keys({ KeyS: skip, KeyZ: undo })
   <p v-if="notice" class="strip" role="status">{{ notice }}</p>
   <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" :before="marks" desk @verdict="judge">
     <template #left>
-      <p v-if="last" class="last" :class="{ err: !last.verdict.grade }">
-        <span>上一条{{ last.verdict.grade ? `已定为 ${gradeName(last.verdict.grade)}` : `不通过：${last.verdict.reason}` }}</span><small>{{ name(last.item) }}</small>
+      <p v-if="held" class="last" :class="{ err: !held.verdict.grade }">
+        <span>上一条{{ held.verdict.grade ? `定为 ${gradeName(held.verdict.grade)}` : `不通过：${held.verdict.reason}` }}，10 秒后生效</span><small>{{ name(held.item) }}</small>
       </p>
     </template>
     <template #right>
-      <button v-if="last" @click="undo">撤销上一条<kbd>Z</kbd></button>
-      <button :disabled="waiting.length < 2" @click="skip">跳过<kbd>S</kbd></button>
+      <button v-if="held" @click="undo">撤销上一条<kbd>Z</kbd></button>
+      <button :disabled="!rest.length" @click="skip">跳过<kbd>S</kbd></button>
     </template>
   </ItemView>
-  <div v-else-if="queue && !waiting.length" class="none">
-    <h2>都审完了</h2>
+  <div v-else-if="queue && !turn.length" class="none">
+    <h2>{{ waiting.length ? '剩下的都有人在看' : '都审完了' }}</h2>
     <p class="muted">有新的会自动出现在这里。</p>
-    <button v-if="last" @click="undo">撤销上一条<kbd>Z</kbd></button>
+    <button v-if="held" @click="undo">撤销上一条<kbd>Z</kbd></button>
   </div>
 </template>
 

@@ -4,7 +4,9 @@ import { pager, poll } from '../../shared/client'
 import { when } from '../../shared/format'
 import { gradeName, grades } from '../../shared/grades'
 import Phone from '../../shared/Phone.vue'
+import { queue } from '../queue'
 
+// id: of the folder.
 type Row = { id: string; kol: string; text: string; folder: string; published_at: string; grade: number; saves: number }
 const rows = ref<Row[]>([])
 const error = ref('')
@@ -20,7 +22,7 @@ const place = (r: Row) => when(new Date(Date.parse(r.published_at) + hours[r.gra
 
 <template>
   <div class="page live">
-    <Phone :key="first" at="" />
+    <Phone v-if="queue" :key="first" :find="queue.find" at="" />
     <section>
       <h2>用户现在看到的【推荐】</h2>
       <p class="muted">所有用户看到的都一样。按“发布时间 + 等级加的时间”从晚到早排。点一条，改等级或下架。</p>
@@ -29,7 +31,7 @@ const place = (r: Row) => when(new Date(Date.parse(r.published_at) + hours[r.gra
         <tr><th></th><th>帖子</th><th>KOL</th><th>等级</th><th>发布时间</th><th>排在这个时间</th><th>被保存</th></tr>
         <tr v-for="(r, i) in rows" :key="r.id">
           <td class="muted">{{ i + 1 }}</td>
-          <td class="line"><RouterLink :to="`/posts/${r.id}`">{{ r.text || r.folder }}</RouterLink></td>
+          <td class="line"><RouterLink :to="`/folders/${r.id}`">{{ r.text || r.folder }}</RouterLink></td>
           <td class="name">{{ r.kol }}</td>
           <td>{{ gradeName(r.grade) }}</td>
           <td>{{ when(r.published_at) }}</td>

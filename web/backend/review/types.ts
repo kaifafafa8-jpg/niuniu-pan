@@ -1,32 +1,33 @@
-// What a reviewer judges in one go: a post with the folder behind it, as the KOL sent it in last. change says what is
-// different from the last time it was judged; it is null where there was no last time.
+// What a reviewer judges in one go: a folder, that is its post and its videos, as the KOL sent it in last. What is different
+// from the last time it was judged says change; it is null where there was no last time.
 export type Item = {
-  id: string
-  version: string // of the content. A verdict names it, and is refused when the KOL has changed the post meanwhile.
-  // new; new again: deleted and posted once more with the same folder; an edit of a post that is online; nothing but new
-  // videos in the folder of one; turned down or taken down before, and sent in again.
-  kind: 'new' | 'repost' | 'edit' | 'videos' | 'again'
+  id: string // of the folder: an edit gives the post another one
+  version: string // of the content. A verdict names it, and is refused when the KOL has changed something meanwhile.
+  // Nothing waits for a verdict: null. new; new again: deleted and posted once more with the same folder; an edit of a post
+  // that is online; nothing but new videos in the folder of one; turned down or taken down before, and sent in again.
+  kind: 'new' | 'repost' | 'edit' | 'videos' | 'again' | null
   kol: { id: string; name: string; avatar_url: string | null }
-  waiting_since: string
-  publish_at: string | null // while it waits: the publish time it has once all of it passes
+  waiting_since: string | null
+  publish_at: string | null // not online: the publish time it has once all of it passes
   live: { published_at: string; grade: number } | null // what users see now
   hidden: 'kol' | 'stopped' | null // online and yet not shown: by the KOL, or because the KOL was stopped with all posts
   saves: number // users who have the folder in their drive
-  // The last verdict, if it was a no. undo: its id, as long as nothing has happened since and it can be taken back.
-  rejected: { reason: string; at: string; by: string; undo: string | null } | null
-  text: string
+  // The last verdict, if it was a no. again: what it turned down can be put back into the queue as it is.
+  rejected: { reason: string; at: string; by: string; again: boolean } | null
+  text: string | null // null: the folder has no post
   text_before: string | null // only if it is different
   pictures: Picture[]
+  pictures_gone: number // of the last time, no longer there
   film: Film | null
   folder: string
   videos: Video[]
   videos_gone: string[] // titles of those the KOL has deleted since the last verdict
 }
-export type Picture = { small_url: string; url: string; change: 'new' | 'gone' | 'same' | null }
-export type Film = { url: string; poster_url: string | null; change: 'new' | 'same' | null }
+type Change = 'new' | 'same' | null
+export type Picture = { small_url: string; url: string; change: Change }
+export type Film = { url: string; poster_url: string | null; change: Change }
 export type Video = {
-  id: string; title: string; duration_sec: number; cover_url: string | null; url: string
-  change: 'new' | 'same' | null
+  id: string; title: string; duration_sec: number; cover_url: string | null; change: Change
   reason: string | null // turned down, and why
 }
 

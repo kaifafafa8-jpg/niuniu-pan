@@ -21,14 +21,15 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+// keepalive: the request survives the page, which may be closing right now.
+export async function api<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
   const headers: Record<string, string> = {}
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   let res: Response
   try {
-    res = await fetch(`/api/v1/${office}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    res = await fetch(`/api/v1/${office}${path}`, { method, headers, keepalive, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
     throw new ApiError('NETWORK')
   }
@@ -96,7 +97,7 @@ export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>
 
 const fieldNames: Record<string, string> = {
   name: '名称', bio: '简介', title: '标题', text: '正文', size_bytes: '文件大小', folder_id: '文件夹', body: '内容',
-  fans_base: '冷启动粉丝数',
+  fans_base: '冷启动粉丝数', account: '账号', password: '密码（至少 12 个字符，中文不超过 24 个）', to: '地址', reason: '原因',
 }
 
 const messages: Record<string, string> = {

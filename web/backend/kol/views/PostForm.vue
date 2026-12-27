@@ -67,8 +67,8 @@ async function submit() {
     const r = await (post
       ? api<Answer>('PUT', `/posts/${post.id}`, { ...body, keep: chosen.flatMap(m => m.slot ?? []) })
       : api<Answer>('POST', '/posts', { ...body, folder_id: folderId.value }))
-    const id = post?.id ?? r.post.id // an edit that needs no upload may already be answered with a new id
-    cancel(`post:${id}:`) // files of an earlier edit that are still on their way
+    if (post) cancel(`post:${post.id}:`) // files of an earlier edit that are still on their way
+    const { id } = r.post // a new one if the post was not online: then the edit has taken its place already
     // uploads has one entry for each new file, in the order of the form.
     chosen.filter(m => m.file).forEach((m, n) => send(`post:${id}:${n}`, m.file!, r.uploads[n]))
     emit('done')

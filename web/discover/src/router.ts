@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import type { Kol as Author } from './api'
+import { followed, type Kol as Author } from './api'
 import { receive } from './shell'
 import Feed from './views/Feed.vue'
 import Kol from './views/Kol.vue'
@@ -14,8 +14,13 @@ export const router = createRouter({
   ],
 })
 
-// The name and the face go along, so the page has them at once.
-export const openKol = ({ id, name, avatar_url }: Author) => router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
+// The name and the face go along, so the page has them at once. The page asks the server for the KOL, which counts as
+// having seen what is new.
+export function openKol({ id, name, avatar_url }: Author) {
+  const known = followed.value?.find(k => k.id === id)
+  if (known) known.has_new = false
+  router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
+}
 
 // 立即查看 has taken the user to 网盘. What is open here closes: its entries in the history would swallow the
 // next presses of the back key there, with nothing to be seen.

@@ -4,7 +4,7 @@ import { api, errorText, type Upload } from '../../shared/client'
 import { when } from '../../shared/format'
 import Phone from '../../shared/Phone.vue'
 import { send, uploads } from '../../shared/upload'
-import { accountState, type Kol, type Login } from '../types'
+import { accountState, type Kol, type Login, type Setting } from '../types'
 import LoginCard from './LoginCard.vue'
 
 const { id } = defineProps<{ id: string }>()
@@ -32,6 +32,8 @@ async function act(what?: () => Promise<unknown>, done = '') {
   }
 }
 onMounted(() => act())
+const find = ref('') // where the 发现 page is now
+onMounted(async () => (find.value = (await api<{ items: Setting[] }>('GET', '/domains')).items.find(s => s.key === 'find')!.now))
 
 const save = () => act(() => api('PATCH', `/kols/${id}`, form.value), '已保存')
 async function pickAvatar(ev: Event) {
@@ -93,7 +95,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
     </div>
     <div>
       <p class="muted" style="margin-top: 0">用户看到的主页</p>
-      <Phone :key="drawn" :at="`#/kols/${id}`" />
+      <Phone v-if="find" :key="drawn" :find="`https://${find}`" :at="`#/kols/${id}`" />
     </div>
   </div>
   <p v-else class="err">{{ said }}</p>

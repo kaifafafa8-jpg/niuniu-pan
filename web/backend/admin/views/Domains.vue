@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from 'vue'
-import { api, errorText } from '../../shared/client'
+import { api, errorText, poll } from '../../shared/client'
+import type { Setting } from '../types'
 
-// spare: what the server's configuration allows, because more than this setting has to know the address. null: any will do.
-type Setting = { key: string; now: string; spare: string[] | null }
 const texts: Record<string, { name: string; use: string; after: string }> = {
   drive: { name: '网盘', use: '手机里的 App 打开的就是它', after: '旧域名连不上的手机会自动换到新域名，用户什么都不用做。旧域名要一直续费：还有手机记着它。' },
   find: { name: '发现', use: '【发现】页', after: '用户下次打开 App 时，【发现】走新域名，已经打开的还用旧的。' },
@@ -14,8 +13,9 @@ const texts: Record<string, { name: string; use: string; after: string }> = {
 const settings = ref<Setting[]>([])
 const error = ref('')
 const said = ref('')
-const load = async () => (settings.value = (await api<{ items: Setting[] }>('GET', '/domains')).items)
-onMounted(() => load().catch(e => (error.value = errorText(e))))
+const load = () => api<{ items: Setting[] }>('GET', '/domains').then(a => void (settings.value = a.items), e => void (error.value = errorText(e)))
+onMounted(load)
+poll(load, () => settings.value.some(s => !s.adopted))
 
 const dialog = useTemplateRef('dialog')
 const chosen = ref<Setting>()
@@ -55,7 +55,7 @@ async function change() {
       <tr><th></th><th>现在用的</th><th>用在哪里</th><th>备用</th><th></th></tr>
       <tr v-for="s in settings" :key="s.key">
         <td>{{ texts[s.key].name }}</td>
-        <td><b>{{ s.now }}</b></td>
+        <td><b>{{ s.now }}</b><div v-if="!s.adopted" class="err">还没生效，最多等 10 秒</div></td>
         <td class="wrap muted">{{ texts[s.key].use }}</td>
         <td>
           <span v-if="!s.spare" class="muted">切换时填写</span>

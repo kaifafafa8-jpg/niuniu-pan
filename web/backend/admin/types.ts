@@ -10,5 +10,9 @@ export type Kol = Account & {
   posts_hidden: boolean // stopped together with the account
 }
 
+// One of the values of the domain page. spare: what the server's configuration allows, because more than this setting has to
+// know the address. null: any will do. adopted: the server works with it, which takes it up to 10 seconds.
+export type Setting = { key: string; now: string; spare: string[] | null; adopted: boolean }
+
 // Shown once: the server keeps only a hash of the password.
 export type Login = { url: string; account: string; password: string }
