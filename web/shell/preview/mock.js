@@ -141,9 +141,17 @@
     return URL.createObjectURL(new Blob([m3u8], { type: 'application/vnd.apple.mpegurl' }))
   }
 
+  // A file has no domain of its own: its origin is the word "null", which the app must be able to take for an address.
+  const RealURL = URL
+  window.URL = class extends RealURL {
+    constructor(url, base) { super(url === 'null' ? 'https://drive.demo' : url, base) }
+  }
+  Object.defineProperty(navigator, 'serviceWorker', { value: undefined })
+
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {
-    const url = typeof input === 'string' ? input : input.url
+    const asked = typeof input === 'string' ? input : input.url
+    const url = asked.startsWith(`${location.origin}/api/`) ? asked.slice(location.origin.length) : asked
     if (!url.startsWith('/api/v1/')) return realFetch(input, init)
     await new Promise(r => setTimeout(r, 250))
     if (flags.offline) throw new TypeError('Failed to fetch')
@@ -152,6 +160,8 @@
     const m = init.method || 'GET'
     let x
     settle()
+    // One domain, and no list to go to another with.
+    if (path === '/domains') return json(200, { list: '', key: '', find: 'https://discover.demo' })
     if (path === '/users' && m === 'POST') return json(201, { recovery_code: mine().code.match(/.{4}/g).join('-'), ...login(bank.user) })
     if (path === '/sessions' && m === 'POST') {
       const code = JSON.parse(init.body).recovery_code.replace(/-/g, '')
@@ -234,7 +244,7 @@
   }
   const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')
   Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
-    ...src, set(url) { url === 'https://discover.demo/' ? write(this) : src.set.call(this, url) },
+    ...src, set(url) { url === 'https://discover.demo' ? write(this) : src.set.call(this, url) },
   })
   const realPost = window.postMessage.bind(window)
   window.postMessage = (m, target) => {
