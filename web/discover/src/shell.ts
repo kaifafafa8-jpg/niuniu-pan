@@ -2,7 +2,10 @@ import { ref } from 'vue'
 
 // This page runs in an iframe of the shell, on another domain. These messages are all that crosses the
 // border: the shell gives a token that is good only for follows, and the page never touches the drive API.
-const SHELL = new URL(import.meta.env.VITE_SHELL_ORIGIN).origin
+// The shell is whoever shows this page: frame-ancestors lets in our own domains only, and they change. There is none
+// when the page was opened by itself, or the browser does not tell.
+const shell = location.ancestorOrigins?.[0]
+const known = !!shell && shell !== 'null'
 
 type Message =
   | { type: 'ready' }
@@ -10,9 +13,9 @@ type Message =
   | { type: 'save'; folder_id: string }
   // A page that covers the tab bar is open (KOL page, picture, video), or was closed.
   | { type: 'cover'; on: boolean }
-export const send = (m: Message) => parent.postMessage(m, SHELL)
+export const send = (m: Message) => { if (known) parent.postMessage(m, shell) }
 export const receive = (type: string, then: (data: any) => void) =>
-  addEventListener('message', e => e.origin === SHELL && e.source === parent && e.data?.type === type && then(e.data))
+  addEventListener('message', e => known && e.origin === shell && e.source === parent && e.data?.type === type && then(e.data))
 
 // Empty until the shell answers ready. One user for the life of this page: a change of session rebuilds
 // the shell's page, and this one with it.

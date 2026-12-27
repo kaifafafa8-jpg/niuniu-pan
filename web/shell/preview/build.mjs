@@ -43,9 +43,9 @@ const media = {
 // Builds one app and returns its page as one HTML text, with these scripts ahead of the app.
 const esc = s => s.replace(/<\/script/gi, '<\\/script')
 const script = name => `<script>${esc(readFileSync(join(root, 'preview', name), 'utf8'))}</script>\n`
-async function page(app, title, scripts) {
+async function page(app, title, scripts, define = {}) {
   const dist = join(tmp, title)
-  await build({ root: app, plugins: [plainPictures], logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
+  await build({ root: app, plugins: [plainPictures], define, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
   const assets = join(dist, 'assets')
   const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
   return readFileSync(join(dist, 'index.html'), 'utf8')
@@ -55,9 +55,7 @@ async function page(app, title, scripts) {
     .replace('</head>', () => `<style>${read('.css')}</style>\n${scripts}<script type="module">${esc(read('.js'))}</script>\n</head>`)
 }
 
-process.env.VITE_SHELL_ORIGIN = 'https://drive.demo'
-process.env.VITE_DISCOVER_URL = 'https://discover.demo/'
-const discover = await page(join(root, '../discover'), '发现', script('discover.js'))
+const discover = await page(join(root, '../discover'), '发现', script('discover.js'), { 'location.ancestorOrigins': '["https://drive.demo"]' })
 // As data inside a script: no "<" may stand in it, or the page around it would end there.
 const data = value => JSON.stringify(value).replaceAll('<', '\\u003c')
 const html = await page(root, '牛牛网盘 我的 tab 和会员购买（验收预览）',

@@ -17,13 +17,12 @@ import (
 )
 
 type Handler struct {
-	Store     *Store
-	Users     *user.Store
-	Now       func() time.Time
-	URLs      media.StaticURLs
-	DriveHost string
-	// VideoHost is the CDN of paid HLS segments, VideoAuthKey its type-A auth key.
-	VideoHost    string
+	Store *Store
+	Users *user.Store
+	Now   func() time.Time
+	URLs  media.StaticURLs
+	// VideoHost is the CDN of paid HLS segments in use now, VideoAuthKey its type-A auth key.
+	VideoHost    func() string
 	VideoAuthKey string
 	// M3u8Key and KeyKey are the "m3u8" and "key" signing sub-keys; ContentKey opens videos.enc_key.
 	M3u8Key    []byte
@@ -263,6 +262,7 @@ const playTTL = 6 * time.Hour
 // Play issues the signed m3u8 URL, to members only. Ban was checked by the middleware. The video must be
 // playable and in a folder this user saved, so a member cannot walk sequential ids into folders they never
 // saved. That comes before membership: nobody is asked to buy a membership for a video that is gone.
+// The URL is on the drive domain the request came to: it is the one that works for this phone.
 func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 	videoID, ok := parseID(w, r, r.PathValue("video_id"))
 	if !ok {
@@ -287,7 +287,7 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 	vid, uid, e := strconv.FormatUint(videoID, 10), strconv.FormatUint(u.ID, 10), strconv.FormatInt(exp.Unix(), 10)
 	q := url.Values{"uid": {uid}, "sid": {u.Sid()}, "exp": {e}, "sig": {sign.Sign(h.M3u8Key, vid, uid, u.Sid(), e)}}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"url":        "https://" + h.DriveHost + "/api/v1/hls/" + vid + ".m3u8?" + q.Encode(),
+		"url":        "https://" + r.Host + "/api/v1/hls/" + vid + ".m3u8?" + q.Encode(),
 		"expires_at": exp,
 	})
 }
@@ -322,9 +322,10 @@ func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
 	}
 	// The key URL inherits the play window, so nothing a play URL leads to outlives it.
 	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, idStr, p.uid, p.sid, p.exp)}}
-	keyURL := "https://" + h.DriveHost + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
+	keyURL := "https://" + r.Host + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
+	videoHost := h.VideoHost()
 	out, err := rewritePlaylist(*playlist, keyURL, func(n int) string {
-		return media.SegmentURL(h.VideoHost, h.VideoAuthKey, p.videoID, n, p.expAt)
+		return media.SegmentURL(videoHost, h.VideoAuthKey, p.videoID, n, p.expAt)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)

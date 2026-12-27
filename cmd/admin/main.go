@@ -7,6 +7,8 @@
 //	admin user ban --id ID
 //	admin user unban --id ID
 //	admin user reset-recovery --id ID
+//	admin domain show
+//	admin domain set [--drive H] [--find H] [--static H] [--video H] [--mail M] [--no-check]
 //
 // Pipe the password in so it never appears in shell history or ps: read -rs P; printf %s "$P" | admin ...
 package main
@@ -26,6 +28,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
@@ -59,7 +62,7 @@ func openDB(dsn string) (*sql.DB, error) {
 // maxDays keeps the expiry inside DATETIME; no real grant comes close.
 const maxDays = 36500
 
-var errUsage = errors.New("usage: admin kol create|set, admin user extend|set-expiry|ban|unban|reset-recovery (see source header)")
+var errUsage = errors.New("usage: admin kol create|set, admin user extend|set-expiry|ban|unban|reset-recovery, admin domain show|set (see source header)")
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, db *sql.DB, now func() time.Time) error {
 	if len(args) < 2 {
@@ -68,7 +71,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 	fs := flag.NewFlagSet(args[0]+" "+args[1], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := new(uint64)
-	if args[0]+" "+args[1] != "kol create" {
+	if args[0] != "domain" && args[0]+" "+args[1] != "kol create" {
 		fs.Uint64Var(id, "id", 0, "")
 	}
 	switch args[0] + " " + args[1] {
@@ -117,6 +120,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 		}
 		code, err := (&user.Store{DB: db}).ResetRecovery(ctx, *id)
 		return report(stdout, err, "new recovery code (shown once, all devices logged out): "+code)
+	case "domain show":
+		if err := parse(fs, args[2:], nil); err != nil {
+			return err
+		}
+		return domainShow(ctx, &domains.Store{DB: db}, stdout)
+	case "domain set":
+		return report(stdout, domainSet(ctx, &domains.Store{DB: db}, fs, args[2:]), "written; the API service takes it over within 10 seconds, admin domain show tells")
 	}
 	return errUsage
 }

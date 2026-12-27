@@ -66,6 +66,7 @@ test('AC60_从视频进来_付完回到那个视频', async ({ page, api }) => {
   await expect(sheet(page)).toContainText('支付成功')
   await expect(sheet(page)).toContainText('大会员剩余 30 天')
   await expect(sheet(page)).toContainText(api.recovery)
+  await expect(sheet(page)).toContainText('help@example.com') // AC75
   await button(page, '我知道了').click()
   await playing(page)
   await expect(page.locator('.player-title')).toHaveText('第2集.mp4')

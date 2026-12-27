@@ -22,7 +22,9 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media/mediatest"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
 
@@ -32,11 +34,15 @@ import (
 
 const (
 	driveHost   = "drive.test"
+	driveHost2  = "drive-b.test" // answers as well, as every drive in DRIVE_HOSTS does
 	backendHost = "backend.test"
 	kolHost     = "kol.backend.test"
 	findHost    = "find.test"
+	findHost2   = "find-b.test"
 	staticHost  = "static.test"
 	videoHost   = "video.test"
+	backupHost  = "backup.test"
+	helpMail    = "help@example.com"
 )
 
 var (
@@ -87,19 +93,41 @@ type env struct {
 	h      http.Handler
 	videos *mediatest.Bucket // the video bucket, as the API sees it
 	static *mediatest.Bucket // the static bucket (avatars, covers, post media), shared with the transcoder
+	// domains is what the API answers its addresses from; a test calls Refresh where the service polls.
+	domains *domains.Handler
 }
 
 func newEnv(t *testing.T) *env {
 	e := &env{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), videos: mediatest.NewBucket(), static: mediatest.NewBucket()}
 	e.videos.Now = func() time.Time { return e.now }
 	e.static.Now = func() time.Time { return e.now }
+	key, err := sign.ListKey(sign.Key(testSignMaster, "domains"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.domains = &domains.Handler{Store: &domains.Store{DB: testDB}, Now: func() time.Time { return e.now }, Key: key,
+		DriveHosts: []string{driveHost, driveHost2}, FindHosts: []string{findHost, findHost2}, Mails: []string{helpMail, "help@example.org"},
+		Backups: [2]string{"https://" + backupHost + "/list", "https://bucket.test/list"}, Bucket: mediatest.NewBucket()}
+	e.useDomains(domains.Row{Drive: driveHost, Find: findHost, Static: staticHost, Video: videoHost, Mail: helpMail}, true)
 	e.serve(testDB)
 	return e
 }
 
+// useDomains is "admin domain set" and the API's next look at the table.
+func (e *env) useDomains(r domains.Row, clearList bool) {
+	e.t.Helper()
+	err := e.domains.Store.Set(context.Background(), r, clearList)
+	if err == nil {
+		err = e.domains.Refresh(context.Background())
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 // serve makes the API answer from db.
 func (e *env) serve(db *sql.DB) {
-	e.h = newServer(db, config{findHost: findHost, driveHost: driveHost, staticHost: staticHost, videoHost: videoHost, backendHost: backendHost,
+	e.h = newServer(db, config{backendHost: backendHost, backupHosts: []string{backupHost}, domains: e.domains,
 		videoAuthKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, static: e.static},
 		func() time.Time { return e.now })
 }
@@ -339,7 +367,8 @@ var (
 // is covered without touching this test. The price is coupling to how main.go registers routes: a
 // .Handle/.HandleFunc call this parser cannot read fails the count check below. A route registered some
 // other way (outside main.go, or through a helper) is not seen at all. Every route of
-// drive and kol.backend except /hls/ answers FORBIDDEN_ORIGIN to any other origin, before the (bogus) token is looked at, and not to its own origin.
+// drive and kol.backend except /hls/ and /domains answers FORBIDDEN_ORIGIN to any other origin, the other drive
+// domain included, before the (bogus) token is looked at, and not to its own origin.
 func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
@@ -351,29 +380,33 @@ func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 		t.Fatalf("parsed %d routes of %d registrations in main.go", len(routes), n)
 	}
 	e := newEnv(t)
-	hosts := map[string]string{"driveHost": driveHost, "kolHost": kolHost, "findHost": findHost}
+	hosts := map[string][]string{"driveHost": {driveHost, driveHost2}, "kolHost": {kolHost}, "findHost": {findHost, findHost2}, "backupHost": {backupHost}}
 	for _, r := range routes {
-		method, host, path := r[1], hosts[r[2]], pathParam.ReplaceAllString(r[3], "1")
+		method, path := r[1], pathParam.ReplaceAllString(r[3], "1")
 		switch {
-		case host == "":
+		case hosts[r[2]] == nil:
 			t.Fatalf("route %q on unknown host variable %s", r[0], r[2])
-		case host == findHost || host == driveHost && strings.HasPrefix(path, "/api/v1/hls/"):
-			continue // no Origin check on the find domain (same origin as its page) nor on /hls/ (rule 13)
+		case r[2] == "findHost" || r[2] == "backupHost" || strings.HasPrefix(path, "/api/v1/hls/") || path == "/api/v1/domains":
+			// No Origin check on the find domain (same origin as its page), on /hls/ (rule 13) and on the two that
+			// phones ask from other domains (TestRule_DomainsOpenToAnyOrigin).
+			continue
 		}
-		own := "https://" + host
-		for _, origin := range []string{"https://" + findHost, "https://" + driveHost, "https://" + kolHost,
-			"http://" + host, own + ".evil.test", "null"} {
-			if origin == own {
-				continue
+		for _, host := range hosts[r[2]] {
+			own := "https://" + host
+			for _, origin := range []string{"https://" + findHost, "https://" + driveHost, "https://" + driveHost2, "https://" + kolHost,
+				"http://" + host, own + ".evil.test", "null"} {
+				if origin == own {
+					continue
+				}
+				st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: origin, body: map[string]any{}})
+				if st != http.StatusForbidden || errCode(out) != "FORBIDDEN_ORIGIN" {
+					t.Errorf("%s %s%s from %s = %d %v, want 403 FORBIDDEN_ORIGIN", method, host, path, origin, st, out)
+				}
 			}
-			st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: origin, body: map[string]any{}})
-			if st != http.StatusForbidden || errCode(out) != "FORBIDDEN_ORIGIN" {
-				t.Errorf("%s %s%s from %s = %d %v, want 403 FORBIDDEN_ORIGIN", method, host, path, origin, st, out)
+			// From its own origin the request reaches the route: 401 for the bogus token, or what the route answers.
+			if st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: own, body: map[string]any{}}); st == http.StatusNotFound || errCode(out) == "FORBIDDEN_ORIGIN" {
+				t.Errorf("%s %s%s from its own origin = %d %v", method, host, path, st, out)
 			}
-		}
-		// From its own origin the request reaches the route: 401 for the bogus token, or what the route answers.
-		if st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: own, body: map[string]any{}}); st == http.StatusNotFound || errCode(out) == "FORBIDDEN_ORIGIN" {
-			t.Errorf("%s %s%s from its own origin = %d %v", method, host, path, st, out)
 		}
 	}
 	u := e.createUser()
@@ -480,10 +513,39 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: findHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
 		{host: kolHost, method: "POST", path: "/api/v1/orders", token: u.token},
 		{host: kolHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
+		// v1.12: the backup domain has /list and nothing else, and no other domain has it. static, video and a
+		// drive outside DRIVE_HOSTS are other people's as far as this service goes.
+		{host: driveHost, method: "GET", path: "/list"},
+		{host: findHost, method: "GET", path: "/list"},
+		{host: kolHost, method: "GET", path: "/list"},
+		{host: findHost, method: "GET", path: "/api/v1/domains"},
+		{host: kolHost, method: "GET", path: "/api/v1/domains"},
+		{host: backupHost, method: "GET", path: "/"},
+		{host: backupHost, method: "POST", path: "/list"},
+		{host: backupHost, method: "GET", path: "/api/v1/domains"},
+		{host: backupHost, method: "GET", path: "/api/v1/me", token: u.token},
+		{host: backupHost, method: "GET", path: "/api/v1/feed"},
+		{host: videoHost, method: "GET", path: "/list"},
+		{host: "drive-c.test", method: "GET", path: "/api/v1/domains"},
+		{host: driveHost2, method: "GET", path: "/api/v1/feed"},
+		{host: findHost2, method: "GET", path: "/api/v1/me", token: u.token},
 	} {
 		st, out := e.do(c)
 		if st != http.StatusNotFound || errCode(out) != "NOT_FOUND" {
 			t.Fatalf("%s %s%s = %d %v, want 404", c.method, c.host, c.path, st, out)
+		}
+	}
+	// The other find has what the first one has; TestAC26 goes through the routes of both drives.
+	k := e.newKol()
+	for _, c := range []call{
+		{method: "GET", path: "/api/v1/feed"}, {method: "GET", path: "/api/v1/follows", token: "bogus"}, {method: "GET", path: "/api/v1/kols/" + k.id},
+		{method: "PUT", path: "/api/v1/kols/" + k.id + "/follow", token: "bogus"}, {method: "DELETE", path: "/api/v1/kols/" + k.id + "/follow", token: "bogus"},
+	} {
+		first, second := c, c
+		first.host, second.host = findHost, findHost2
+		a, b := e.raw(first), e.raw(second)
+		if a.Code == http.StatusNotFound || a.Code != b.Code || a.Body.String() != b.Body.String() {
+			t.Fatalf("%s %s: %d %s on the first find, %d %s on the second", c.method, c.path, a.Code, a.Body, b.Code, b.Body)
 		}
 	}
 }

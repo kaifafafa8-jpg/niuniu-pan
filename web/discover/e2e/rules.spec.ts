@@ -1,4 +1,4 @@
-import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
+import { APP, back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
 
 test('Rule_KOL写的文字不会变成网页代码', async ({ page, app, api }) => {
   const evil = '<img src=x onerror="document.title=\'hacked\'">'
@@ -33,6 +33,56 @@ test('Rule_没有凭证也能看推荐_只认外壳发来的凭证', async ({ pa
   await expect(posts(app).locator('.follow')).toHaveText('关注')
   expect(await frame.evaluate(() => localStorage.length)).toBe(0)
 })
+
+// The shell is whoever shows this page, and frame-ancestors has let in only our own domains.
+test('Rule_ShellIsTheEmbedder_换一个外壳的域名不用重新构建', async ({ page, app, api }) => {
+  api.posts = [words(kol('山野厨房'), '饺子')]
+  for (const shell of ['https://shell.test/', 'https://shell-b.test/']) {
+    await page.goto(shell)
+    await expect(posts(app).locator('.follow')).toHaveText('关注')
+    await posts(app).getByRole('button', { name: '获得资源' }).click()
+    await expect.poll(() => heard(page)).toEqual([{ type: 'ready' }, { type: 'save', folder_id: api.posts[0].folder.id }])
+  }
+})
+
+test('Rule_ShellIsTheEmbedder_没有被嵌在别的页面里时_不收也不发', async ({ page, api }) => {
+  api.posts = [words(kol('山野厨房'), '饺子')]
+  await page.addInitScript(() => {
+    const heard = ((window as any).heard = [] as object[])
+    addEventListener('message', e => heard.push(e.data))
+  })
+  await page.goto(APP)
+  await expect(page.locator('.post .words')).toHaveText('饺子')
+  await page.getByRole('button', { name: '获得资源' }).click()
+  await page.waitForTimeout(300)
+  expect(await heard(page)).toEqual([])
+  await page.evaluate(() => window.postMessage({ type: 'auth', discover_token: '1.signature' }, location.origin))
+  await expect.poll(() => heard(page)).toHaveLength(1)
+  await page.waitForTimeout(300)
+  await expect(page.locator('.follow')).toHaveCount(0)
+})
+
+// What other browsers say, or this one under another referrer policy. The property itself cannot be changed, so the page
+// is made to read another one.
+for (const [name, origins] of [['没有这个属性', undefined], ['是空的', []], ['是null', ['null']]] as const) {
+  test(`Rule_ShellIsTheEmbedder_不知道是谁嵌的_照常显示_不收也不发_${name}`, async ({ page, app, api }) => {
+    api.posts = [words(kol('山野厨房'), '饺子')]
+    await page.addInitScript(given => void ((location as any).given = given), origins)
+    await page.route(`${APP}/assets/*.js`, async r => {
+      const body = await (await r.fetch({ url: r.request().url().replace(APP, 'http://localhost:4174') })).text()
+      expect(body).toContain('location.ancestorOrigins')
+      return r.fulfill({ contentType: 'text/javascript', body: body.replaceAll('location.ancestorOrigins', 'location.given') })
+    })
+    await open(page)
+    await expect(texts(app)).toHaveText(['饺子'])
+    await tell(page, { type: 'auth', discover_token: '1.signature' })
+    const frame = page.frames().find(f => f.url().startsWith(APP))!
+    await frame.evaluate(() => void dispatchEvent(new MessageEvent('message', { data: { type: 'auth', discover_token: '1.signature' }, origin: 'null', source: parent })))
+    await page.waitForTimeout(300)
+    await expect(posts(app).locator('.follow')).toHaveCount(0)
+    expect(await heard(page)).toEqual([])
+  })
+}
 
 test('Rule_关注失败_按钮和名单都改回去并提示', async ({ page, app, api }) => {
   const [a, b, c] = ['山野厨房', '猫片研究所', '老周纪录片'].map(name => kol(name))

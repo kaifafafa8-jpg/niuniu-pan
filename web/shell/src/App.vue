@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ask, boot, me, order, relogin, result, state, type State } from './api'
+import { ask, me, order, result, state, type State } from './api'
+import { boot, lookAgain, relogin, trouble } from './connect'
+import Lost from './Lost.vue'
 import { notice, openSheet } from './ui'
 import Account from './views/Account.vue'
 import Purchase from './views/Purchase.vue'
@@ -44,7 +46,10 @@ async function look() {
   if (result.value && free()) openSheet(router, { sheet: 'buy' })
 }
 setInterval(look, 3000)
-document.addEventListener('visibilitychange', look) // back from paying
+document.addEventListener('visibilitychange', () => {
+  look() // back from paying
+  if (document.visibilityState === 'visible') lookAgain()
+})
 
 boot()
 </script>
@@ -60,6 +65,11 @@ boot()
     </template>
   </div>
   <Transition name="sheet"><component :is="sheet" v-if="sheet" /></Transition>
+  <!-- The page stays below it, for when the drive answers. -->
+  <div v-if="trouble" class="screen over">
+    <template v-if="trouble === 'connecting'"><i class="spin" /><p>连接中，请稍候...</p></template>
+    <Lost v-else />
+  </div>
   <p v-if="notice && state === 'ready'" class="notice" role="status">{{ notice }}</p>
 </template>
 
@@ -132,6 +142,8 @@ button:disabled { opacity: .4; }
   height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
   padding: 24px; text-align: center;
 }
+.screen.over { position: fixed; inset: 0; z-index: 60; background: var(--paper); }
+.over .spin { border-color: var(--line); border-top-color: var(--ink); }
 .brand { font: 600 24px/1.3 var(--serif); color: var(--muted); }
 
 .notice {

@@ -94,6 +94,9 @@ func (b *Bucket) List(ctx context.Context, prefix string, fn func(media.Object) 
 	return nil
 }
 
+// Read is Get as media.COS has it.
+func (b *Bucket) Read(ctx context.Context, key string) ([]byte, error) { return b.Get(key), nil }
+
 // Get returns an object's bytes, or nil when absent.
 func (b *Bucket) Get(key string) []byte {
 	b.mu.Lock()

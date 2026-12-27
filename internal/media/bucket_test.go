@@ -34,3 +34,37 @@ func TestCOSPut(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// The hourly check of the backup bucket must tell an object that is gone from a bucket that did not answer.
+func TestCOSRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/list":
+			io.WriteString(w, "signed")
+		case "/huge":
+			w.Write(make([]byte, 2<<20))
+		case "/gone":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	b, err := NewCOS(srv.URL, "id", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Read(context.Background(), "list"); err != nil || string(got) != "signed" {
+		t.Fatalf("Read = %q, %v", got, err)
+	}
+	if got, err := b.Read(context.Background(), "gone"); err != nil || got != nil {
+		t.Fatalf("Read of nothing = %q, %v; want nil, nil", got, err)
+	}
+	if got, err := b.Read(context.Background(), "huge"); err != nil || len(got) != 1<<20 {
+		t.Fatalf("Read took %d bytes, %v; want 1 MiB of them", len(got), err)
+	}
+	if _, err := b.Read(context.Background(), "denied"); err == nil {
+		t.Fatal("a refused read went unnoticed")
+	}
+}

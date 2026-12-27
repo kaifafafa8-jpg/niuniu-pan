@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { call, errorText, loader } from '../api'
+import { retry } from '../connect'
 import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
 import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
@@ -92,7 +93,7 @@ async function remove() {
 <template>
   <section ref="pane">
     <header class="head"><h1>网盘</h1></header>
-    <p v-if="error" class="load-error">{{ error }}<button @click="load">重试</button></p>
+    <p v-if="error" class="load-error">{{ error }}<button @click="retry(load)">重试</button></p>
 
     <div v-if="folders?.length === 0" class="blank">
       <svg class="icon big" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>

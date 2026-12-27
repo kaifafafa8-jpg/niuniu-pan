@@ -14,7 +14,8 @@ let lastId = 0
 export const kol = (name: string, more: Partial<Kol> = {}): Kol => ({ id: String(++lastId), name, avatar_url: null, bio: '', fans: 0, ...more })
 
 // The built page answers under a public name: Chrome lets no public page, as the shell is, embed localhost.
-const APP = 'https://discover.test', STATIC = 'https://static.test'
+export const APP = 'https://discover.test'
+const STATIC = 'https://static.test'
 const post = (author: Kol, text: string, more: Partial<Post>): Post => ({
   id: String(++lastId), kol: author, text, media_type: 0, image_urls: [], image_small_urls: [], video_url: null, video_poster_url: null,
   media_sizes: [], folder: { id: String(++lastId), name: text }, published_at: '2026-01-01T00:00:00Z', pinned: false, ...more,
@@ -58,8 +59,9 @@ export class Api {
       }
       return r.fulfill(stored(pathname))
     })
-    // Stands for the shell: the frame it gives to this page, and what it hears from it. A test sends the rest.
-    await context.route('https://shell.test/**', r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><style>* { margin: 0; border: 0 }</style>
+    // Stands for the shell, on two domains: the frame it gives to this page, and what it hears from it. A test sends the
+    // rest. #silent: it does not answer.
+    await context.route(/^https:\/\/shell(-b)?\.test\//, r => r.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8"><style>* { margin: 0; border: 0 }</style>
       <script>
         heard = []
         tell = m => document.querySelector('iframe').contentWindow.postMessage(m, '${APP}')

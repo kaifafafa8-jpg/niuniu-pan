@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, call, errorText, loader, type Video } from '../api'
+import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
 import { back, notify, openSheet, sorted, stored, tab } from '../ui'
@@ -101,7 +102,7 @@ watch(() => route.params.vid, needLink, { immediate: true })
       <button class="plain back" aria-label="返回" @click="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
       <h1>{{ name }}</h1>
     </header>
-    <p v-if="error" class="load-error">{{ error }}<button @click="load">重试</button></p>
+    <p v-if="error" class="load-error">{{ error }}<button @click="retry(load)">重试</button></p>
 
     <p v-if="videos?.length === 0" class="loading">暂时没有可播放的视频</p>
     <template v-else-if="videos">

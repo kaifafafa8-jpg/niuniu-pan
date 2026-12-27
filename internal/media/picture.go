@@ -46,12 +46,13 @@ func SealPicture(key, webp []byte) ([]byte, error) {
 // StaticURLs derives the addresses of what the static domain serves. A picture's address carries its key
 // behind a "#": browsers never send that part to a server, so the CDN does not get it.
 type StaticURLs struct {
-	Host string
+	// Host is asked every time: the static domain can be switched while the service runs.
+	Host func() string
 	// ContentKey is CONTENT_MASTER_KEY.
 	ContentKey []byte
 }
 
-func (s StaticURLs) url(object string) string { return "https://" + s.Host + "/" + object }
+func (s StaticURLs) url(object string) string { return "https://" + s.Host() + "/" + object }
 
 func (s StaticURLs) picture(object string, key []byte) *string {
 	u := s.url(object) + "#" + hex.EncodeToString(key)

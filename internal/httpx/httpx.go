@@ -106,10 +106,11 @@ func NoStore(next http.Handler) http.Handler {
 // ClientIP trusts only the X-Real-IP set by Nginx, never client-supplied X-Forwarded-For.
 func ClientIP(r *http.Request) string { return r.Header.Get("X-Real-IP") }
 
-// CheckOrigin rejects browser requests coming from any origin other than allowed (rule 26).
-func CheckOrigin(allowed string, next http.Handler) http.Handler {
+// CheckOrigin rejects browser requests coming from any origin but the domain they are sent to (rule 26): with several
+// drive domains, the page of each may call only its own.
+func CheckOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && o != allowed {
+		if o := r.Header.Get("Origin"); o != "" && o != "https://"+r.Host {
 			WriteError(w, r, ErrForbiddenOrigin)
 			return
 		}
