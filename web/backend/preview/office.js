@@ -22,7 +22,7 @@
   // The 发现 page is on another domain in production. Here it is written into the frame that asks for it.
   const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')
   const show = (frame, url) => {
-    if (!url.startsWith('https://find.demo/')) return src.set.call(frame, url)
+    if (!url.startsWith('https:')) return src.set.call(frame, url)
     frame.srcdoc = '<p>'
     frame.addEventListener('load', () => {
       const d = frame.contentDocument

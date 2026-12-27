@@ -18,10 +18,25 @@ const text = file => readFileSync(join(here, file), 'utf8')
 const esc = js => js.replace(/<\/script/gi, '<\\/script') // inline code must not close its own tag
 const script = js => `<script>${esc(js)}</script>\n`
 
+// The films of the demo are plain mp4 files in the page around it, by the id of the video. hls.js would ask a server for a
+// playlist.
+const plainFilms = {
+  name: 'preview-hls', enforce: 'pre',
+  resolveId: id => (id === 'hls.js/light' ? '\0hls' : null),
+  load: id => (id === '\0hls' ? `export default class {
+    static Events = {}
+    on() {}
+    loadSource(url) { this.url = window.__WORLD__.film(url.match(/(\\d+)\\.m3u8/)[1]) }
+    attachMedia(video) { this.video = video, video.src = this.url }
+    destroy() { this.video.removeAttribute('src'), this.video.load() }
+  }` : null),
+}
+
 // Builds one app and returns its page as one HTML text, with this script ahead of the app.
 async function page(root, configFile, name, before) {
   const dist = join(tmp, name)
-  await build({ root, configFile, plugins: [plainPictures], logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
+  // ancestorOrigins: no shell is around the 发现 page here.
+  await build({ root, configFile, plugins: [plainPictures, plainFilms], define: { 'location.ancestorOrigins': '[]' }, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
   const assets = join(dist, 'assets')
   const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
   return readFileSync(join(dist, 'index.html'), 'utf8')
@@ -30,8 +45,6 @@ async function page(root, configFile, name, before) {
     .replace('</head>', () => `<style>${read('.css')}</style>\n${script(before)}<script type="module">${esc(read('.js'))}</script>\n</head>`)
 }
 
-process.env.VITE_FIND_URL = 'https://find.demo/'
-process.env.VITE_SHELL_ORIGIN = 'https://drive.demo'
 const discover = join(here, '../../discover')
 const find = await page(discover, join(discover, 'vite.config.ts'), 'find', text('find.js'))
 const offices = {}

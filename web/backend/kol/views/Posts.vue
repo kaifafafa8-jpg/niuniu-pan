@@ -74,10 +74,12 @@ const state = (p: KolPost): State =>
     : { text: postStatus[p.status] + (p.status === 7 ? `：${p.reason}` : ''), bad: p.status === 3 || p.status === 7 }
 function editState(p: KolPost): State | null {
   if (p.edit_status === null) return null
-  if (p.edit_status === 3) return { text: `新版${failure(p) ?? '处理失败'}，线上还是旧版，请重新编辑`, bad: true }
-  if (p.edit_status === 7) return { text: `新版不通过：${p.reason}。线上还是旧版`, bad: true }
-  const s = p.edit_status === 1 ? progress(p, '新版', '线上还是旧版，请重新编辑')
-    : { text: `新版${postStatus[p.edit_status]}，线上还是旧版`, bad: false }
+  const down = p.status === 7 // taken down since: nothing is online, and the reason is the post's
+  const advice = `${down ? '' : '线上还是旧版，'}请重新编辑`
+  if (p.edit_status === 3) return { text: `新版${failure(p) ?? '处理失败'}，${advice}`, bad: true }
+  if (p.edit_status === 7) return { text: down ? '新版也不通过' : `新版不通过：${p.reason}。线上还是旧版`, bad: true }
+  const s = p.edit_status === 1 ? progress(p, '新版', advice)
+    : { text: `新版${postStatus[p.edit_status]}${down ? '' : '，线上还是旧版'}`, bad: false }
   return s.bad || p.status !== 6 ? s : { ...s, text: `${s.text}，通过后恢复显示` } // hidden: publishing shows it again
 }
 
@@ -138,7 +140,7 @@ function remove(p: KolPost) {
        Reload on close: the post may have been replaced under a new id meanwhile, by an edit on another device. -->
   <dialog v-if="editing" ref="dialog" aria-labelledby="edit-title" closedby="none" @keydown.esc.prevent="$event.isComposing || close()" @cancel.self.prevent="close" @close="editing = undefined, load()">
     <h3 id="edit-title">编辑帖子</h3>
-    <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : editing.edit_status === 7 ? `上一次修改没通过审核：${editing.reason}。` : '上一次修改没有成功。' }}这里是线上的版本。</p>
+    <p v-if="editing.edit_status" class="muted">{{ editing.edit_status === 4 ? '上一次修改还在等审核，再提交会替换它。' : editing.edit_status === 7 ? `上一次修改没通过审核${editing.status === 7 ? '' : `：${editing.reason}`}。` : '上一次修改没有成功。' }}这里是{{ editing.status === 7 ? '被下架' : '线上' }}的版本。</p>
     <PostForm ref="form" :post="editing" :folders="[]" @done="dialog!.close()">
       <button type="button" @click="close">取消</button>
       <span class="muted">{{ editing.status === 5 ? '审核通过前，用户看到的还是旧版。' : '' }}{{ editing.status === 6 ? '通过后，帖子恢复显示。' : '' }}{{ editing.published_at ? '编辑不改变发布时间，文件夹加了新视频才会更新。' : '' }}</span>

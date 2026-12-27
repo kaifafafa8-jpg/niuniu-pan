@@ -8,9 +8,6 @@
     const { status, body } = await W.answer('find', 'GET', String(input).replace('/api/v1', ''))
     return new Response(body, { status, headers: { 'Content-Type': 'application/json' } })
   }
-  window.postMessage = () => {} // 获得资源 belongs to the shell, which is not here
-  const real = parent.postMessage.bind(parent)
-  parent.postMessage = (m, target, ...rest) => (target === 'https://drive.demo' ? undefined : real(m, target, ...rest))
   // A mouse cannot swipe: let it drag the rows of pictures.
   let row = null, x = 0, from = 0, moved = false
   addEventListener('pointerdown', e => {

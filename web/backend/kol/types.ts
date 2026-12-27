@@ -20,5 +20,4 @@ export type KolPost = {
   // Why a reviewer turned down the post (status 7) or its last edit (edit_status 7).
   reason: string | null
 }
-// 2 lasts until the videos of the folder are transcoded too: a post is reviewed together with them.
 export const postStatus: Record<number, string> = { 1: '上传中', 2: '处理中', 3: '失败', 4: '待审核', 5: '已发布', 6: '已隐藏', 7: '不通过' }
