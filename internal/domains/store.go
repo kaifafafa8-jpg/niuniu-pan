@@ -30,8 +30,8 @@ func (s *Store) Get(ctx context.Context) (*Row, error) {
 
 // Set writes the hosts and the mailbox that r has; an empty one stays as it is. The list it leaves alone or clears,
 // because only the API service can sign.
-func (s *Store) Set(ctx context.Context, r Row, clearList bool) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO domains (id, drive_host, find_host, static_host, video_host, mail)
+func Set(ctx context.Context, tx *sql.Tx, r Row, clearList bool) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO domains (id, drive_host, find_host, static_host, video_host, mail)
 		VALUES (1, ?, ?, ?, ?, ?) AS new
 		ON DUPLICATE KEY UPDATE drive_host = IF(new.drive_host = '', domains.drive_host, new.drive_host),
 			find_host = IF(new.find_host = '', domains.find_host, new.find_host),

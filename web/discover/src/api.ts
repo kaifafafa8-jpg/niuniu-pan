@@ -35,20 +35,21 @@ export async function request<T>(method: string, path: string): Promise<T> {
   }
 }
 
-// Whom this user follows, the latest first, in one place: for the row at the top of the feed and for the button
-// of a KOL on every post and on the KOL page. null until known, and then no button shows: a wrong 关注 would
-// be tapped.
-export const followed = ref<readonly Kol[] | null>(null)
+// Whom this user follows, in one place: for the row at the top of the feed and for the button of a KOL on every post
+// and on the KOL page. null until known, and then no button shows: a wrong 关注 would be tapped.
+// has_new: a post that the user has not seen, since the last visit to the KOL's page. Missing after a tap on 关注.
+export const followed = ref<readonly (Kol & { has_new?: boolean })[] | null>(null)
 export const follows = (id: string) => !!followed.value?.some(k => k.id === id)
 // Every list that loads anew asks too: a failure is made good by the same 重试 or pull, and a KOL's new name
-// or face arrives with the posts.
+// or face arrives with the posts. Those with something new come first, then the latest followed. This is the only place
+// that orders them: a face must not jump away under the finger because its dot has gone.
 export async function loadFollowed() {
   if (!token.value) return
-  const before = followChanges.value
+  const before = followed.value
   await followsSent()
-  const list = await request<{ items: Kol[] }>('GET', '/follows').catch(() => null)
-  // Not over a change made meanwhile: the answer may be from before it.
-  if (list && before === followChanges.value) followed.value = list.items
+  const list = await request<{ items: (Kol & { has_new: boolean })[] }>('GET', '/follows').catch(() => null)
+  // Not over a change made meanwhile, each of which makes a new array: the answer may be from before it.
+  if (list && before === followed.value) followed.value = list.items.sort((a, b) => Number(b.has_new) - Number(a.has_new))
 }
 watch(token, loadFollowed)
 

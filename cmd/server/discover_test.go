@@ -56,37 +56,42 @@ func (e *env) feedOf(mine []string, query string) string {
 func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.newKol(), e.newKol()
-	// Created first, published last (an image post whose last image arrives late): the feed sorts by
-	// published_at, not by id.
-	late, _ := e.kolPost(a, e.kolFolder(a, "late"), "", 1, 1)
+	// Created first, published last because its folder gets the newest video: the feed sorts by published_at, not by id.
+	lateFolder := e.kolFolder(a, "late")
+	late := e.livePost(a, lateFolder, 0, 0)
 	var all, ofA []string
 	for i := range 5 {
 		k := a
 		if i%2 == 1 {
 			k = b
 		}
-		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
-		all = append([]string{p["id"].(string)}, all...)
+		p := e.published(k)
+		all = append([]string{p}, all...)
 		if k == a {
-			ofA = append([]string{p["id"].(string)}, ofA...)
+			ofA = append([]string{p}, ofA...)
 		}
 		if i != 2 {
 			e.now = e.now.Add(time.Second) // posts 2 and 3 share a second: the id breaks the tie
 		}
 	}
-	e.exec(`UPDATE posts SET status = 5, published_at = ? WHERE id = ?`, e.now, late["id"]) // as the transcoder publishes
-	all, ofA = append([]string{late["id"].(string)}, all...), append([]string{late["id"].(string)}, ofA...)
+	e.addVideo(lateFolder, "newest", 5)
+	e.pass(lateFolder)
+	all, ofA = append([]string{late}, all...), append([]string{late}, ofA...)
 
 	// Every other status stays out of both feeds.
-	hidden, _ := e.kolPost(a, e.kolFolder(a, "h"), "t", 0, 0)
-	e.kolDo(a, "PUT", "/posts/"+hidden["id"].(string)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	hidden := e.published(a)
+	e.kolDo(a, "PUT", "/posts/"+hidden+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
 	uploading, _ := e.kolPost(a, e.kolFolder(a, "u"), "", 1, 1)
 	processing, _ := e.kolPost(a, e.kolFolder(a, "p"), "", 2, 1)
 	failed, _ := e.kolPost(a, e.kolFolder(a, "x"), "", 1, 1)
+	waiting, _ := e.kolPost(a, e.kolFolder(a, "w"), "t", 0, 0)
 	e.exec(`UPDATE posts SET status = 2 WHERE id = ?`, processing["id"])
 	e.exec(`UPDATE posts SET status = 3 WHERE id = ?`, failed["id"])
-	mine := slices.Clone(all)
-	for _, p := range []map[string]any{hidden, uploading, processing, failed} {
+	refusedFolder := e.kolFolder(a, "r")
+	refused, _ := e.kolPost(a, refusedFolder, "t", 0, 0)
+	e.judge(refusedFolder, 0)
+	mine := append(slices.Clone(all), hidden)
+	for _, p := range []map[string]any{uploading, processing, failed, waiting, refused} {
 		mine = append(mine, p["id"].(string))
 	}
 	if got := e.feedOf(mine, ""); got != strings.Join(all, ",") {
@@ -172,8 +177,7 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 	e.follow("PUT", k.id, tok)
 	e.follow("PUT", k2.id, otherTok)
 	for token, k := range map[string]kolAccount{tok: k, otherTok: k2} {
-		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
-		for i, want := range []string{k.id, p["id"].(string)} {
+		for i, want := range []string{k.id, e.published(k)} {
 			_, out := e.do(call{host: findHost, method: "GET", path: reads[i], token: token})
 			if got := strings.Join(postIDs(out), ","); got != want {
 				t.Fatalf("%s = %s, want %s", reads[i], got, want)
@@ -231,8 +235,7 @@ func TestAC48_FollowingFeed(t *testing.T) {
 	a, b, c := e.newKol(), e.newKol(), e.newKol()
 	post := func(k kolAccount) string {
 		e.now = e.now.Add(time.Second)
-		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
-		return p["id"].(string)
+		return e.published(k)
 	}
 	a1, b1, c1, a2 := post(a), post(b), post(c), post(a)
 	following := func() string {
@@ -277,20 +280,23 @@ func TestRule_FollowingFeed(t *testing.T) {
 	var want []string
 	for i := range 7 {
 		k := []kolAccount{a, b}[i%2]
-		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", 0, 0)
-		want = append([]string{p["id"].(string)}, want...)
+		want = append([]string{e.published(k)}, want...)
 		if i%3 == 2 {
 			e.now = e.now.Add(time.Second) // three posts share each second: the id breaks the tie
 		}
 	}
 	e.pin(a, want[len(want)-1], true) // the oldest; pins count on the KOL's page only
-	hidden, _ := e.kolPost(a, e.kolFolder(a, "h"), "t", 0, 0)
-	e.kolDo(a, "PUT", "/posts/"+hidden["id"].(string)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	e.kolDo(a, "PUT", "/posts/"+e.published(a)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
 	e.kolPost(b, e.kolFolder(b, "u"), "", 1, 1)
 	e.now = e.now.Add(time.Second)
-	again := want[5] // edited, so published anew, under the id it had
-	e.edit(b, again, "again", 0, 0)
-	want = append([]string{again}, slices.Delete(want, 5, 6)...)
+	// A new video brings a post to the top; editing one leaves it where it is, under the id of the edit.
+	top := want[5]
+	grown, edited := e.folderOfPost(top), e.folderOfPost(want[0])
+	e.addVideo(grown, "new", 5)
+	e.pass(grown)
+	e.edit(a, want[0], "again", 0, 0)
+	e.pass(edited)
+	want = append([]string{top, e.postOf(edited)}, slices.Delete(want, 5, 6)[1:]...)
 
 	var got []string
 	cursor := ""
@@ -345,7 +351,7 @@ func TestAC49_FollowedKols(t *testing.T) {
 	e.follow("DELETE", b.id, tok)
 	e.exec(`UPDATE kols SET avatar_key = 'a1', name = '新名字' WHERE id = ?`, c.id)
 	_, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/follows", token: tok})
-	if k := out["items"].([]any)[1].(map[string]any); len(k) != 3 || k["id"] != c.id || k["name"] != "新名字" ||
+	if k := out["items"].([]any)[1].(map[string]any); len(k) != 4 || k["has_new"] != false || k["id"] != c.id || k["name"] != "新名字" ||
 		objectOf(k["avatar_url"]) != "kols/"+c.id+"/a1.bin" {
 		t.Fatalf("kol = %v", k)
 	}

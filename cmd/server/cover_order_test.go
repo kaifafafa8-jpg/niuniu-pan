@@ -29,7 +29,7 @@ func (e *env) coverToken(k kolAccount, videoID string) string {
 func (e *env) savedFolderOf(k kolAccount) (string, account) {
 	e.t.Helper()
 	f := e.kolFolder(k, "series")
-	e.kolPost(k, f, "t", 0, 0)
+	e.livePost(k, f, 0, 0)
 	u := e.createUser()
 	if st, out := e.save(u.token, f); st != http.StatusNoContent {
 		e.t.Fatalf("save = %d %v", st, out)

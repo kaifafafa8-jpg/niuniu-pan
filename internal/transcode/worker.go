@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -21,7 +22,6 @@ import (
 	tusd "github.com/tus/tusd/v2/pkg/handler"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/posts"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
@@ -45,8 +45,7 @@ type Worker struct {
 	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
 	// job.name: "123" for video 123, "p123" for post 123.
 	Dir string
-	// BackendHost is the back-office domain. The tus entry lives on upload.<backend> and allows one origin,
-	// the KOL back office on kol.<backend>.
+	// BackendHost is the back-office domain. The tus entry lives on upload.<backend>.
 	BackendHost string
 	// Sandbox is the low-privilege user ffmpeg, ffprobe and vips run as. Nil only in tests.
 	Sandbox *SandboxUser
@@ -123,19 +122,12 @@ func parseJob(name string) (job, bool) {
 	return job{post: post, id: id}, ok
 }
 
-// Statuses of a job's row: both tables use rowUploading and rowQueued; they differ in done and failed.
+// Statuses of a job's row: both tables use rowUploading and rowQueued; they differ in failed.
 func (j job) table() string {
 	if j.post {
 		return "posts"
 	}
 	return "videos"
-}
-
-func (j job) done() int {
-	if j.post {
-		return postPublished
-	}
-	return videoPlayable
 }
 
 func (j job) failed() int {
@@ -304,7 +296,7 @@ func (w *Worker) process(ctx context.Context, j job) (settled bool) {
 	}
 }
 
-// encode runs ffmpeg on a folder video, stores the segments and commits status 3.
+// encode runs ffmpeg on a folder video, stores the segments and sends it to its review (2 -> 5).
 func (w *Worker) encode(ctx context.Context, j job) error {
 	id := j.id
 	dir := w.workDir(j)
@@ -347,8 +339,7 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	if err := w.putSegments(ctx, id, root, segs); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoPlayable,
-		`, duration_sec = ?, enc_key = ?, playlist = ?, ready_at = ?`, duration, sealed, string(pl), w.Now().UTC().Truncate(time.Second))
+	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoWaiting, `, duration_sec = ?, enc_key = ?, playlist = ?`, duration, sealed, string(pl))
 	if err != nil {
 		return err
 	}
@@ -360,8 +351,8 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	return nil
 }
 
-// encodePost runs ffmpeg on a video post, stores the faststart mp4 and its poster and publishes the post
-// (2 -> 5), or puts it in the place of the post it is an edit of.
+// encodePost runs ffmpeg on a video post, stores the faststart mp4 and its poster and sends the post to its review
+// (2 -> 4).
 func (w *Worker) encodePost(ctx context.Context, j job) error {
 	dir := w.workDir(j)
 	w.box.removeTree(dir) // leftovers of a crashed start
@@ -389,15 +380,14 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	if err := w.storePostVideo(ctx, j.id, p.kolID, dir, size); err != nil {
+	if err := w.storePostVideo(ctx, j.id, p.kolID, dir, &size); err != nil {
 		return err
 	}
-	var ok bool
-	if p.edit {
-		ok, err = w.replacePost(ctx, j.id, postProcessing)
-	} else {
-		ok, err = w.st.transition(ctx, j.table(), j.id, postProcessing, postPublished, `, published_at = ?`, w.Now().UTC().Truncate(time.Second))
+	sizes, err := json.Marshal([]mediaSize{size})
+	if err != nil {
+		return err
 	}
+	ok, err := w.st.transition(ctx, j.table(), j.id, postProcessing, postWaiting, `, media_sizes = ?`, string(sizes))
 	if err != nil {
 		return err
 	}
@@ -408,8 +398,8 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	return nil
 }
 
-// storePostVideo stores everything a reader needs of the post, so it comes before the post is published.
-func (w *Worker) storePostVideo(ctx context.Context, id, kolID uint64, dir string, size mediaSize) error {
+// storePostVideo stores the video and its poster, and adds the video's hash to size.
+func (w *Worker) storePostVideo(ctx context.Context, id, kolID uint64, dir string, size *mediaSize) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -426,18 +416,13 @@ func (w *Worker) storePostVideo(ctx context.Context, id, kolID uint64, dir strin
 	if err := w.putPicture(ctx, media.PostPosterObject(prefix), media.KolPictureKey(w.ContentKey, kolID), poster); err != nil {
 		return err
 	}
-	return w.st.setVideoSize(ctx, id, size)
-}
-
-// replacePost publishes an edit row whose files are all stored in place of its post and deletes that post's
-// files. It reports false when the row was not in status from any more, or its post is gone.
-func (w *Worker) replacePost(ctx context.Context, editID uint64, from int) (bool, error) {
-	old, err := posts.Replace(ctx, w.st.db, editID, from, w.Now().UTC().Truncate(time.Second))
-	if err != nil || old == 0 {
-		return false, err
+	video, err := w.box.openOutput(root, "video.mp4")
+	if err != nil {
+		return err
 	}
-	w.removeObjects(job{post: true, id: old})
-	return true, nil
+	defer video.Close()
+	size.Hash, err = fileHash(video)
+	return err
 }
 
 func (w *Worker) postPrefix(postID uint64) string {
@@ -496,7 +481,7 @@ func (w *Worker) fail(ctx context.Context, j job) bool {
 }
 
 // removeUnlessLive removes the job's stored objects once its row is gone or failed, and never otherwise:
-// a row in any other status (above all done) means the objects are its playable video or published post.
+// a row in any other status (above all done) means the objects are its video or its post.
 // When the status cannot be read, the objects stay for the daily sweep, which applies the same rule.
 func (w *Worker) removeUnlessLive(ctx context.Context, j job) {
 	st, err := w.st.statuses(ctx, j.table(), []uint64{j.id})

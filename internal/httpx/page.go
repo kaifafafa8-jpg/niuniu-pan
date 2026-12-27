@@ -3,10 +3,12 @@ package httpx
 import (
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Page is a parsed cursor-pagination request. Cursor is nil on the first page.
@@ -65,8 +67,47 @@ func Cursor(fields ...string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Join(fields, "|")))
 }
 
+// IDPage parses a page whose cursor is a single id; before is the highest there can be on the first page.
+func IDPage(r *http.Request) (p Page, before uint64, err error) {
+	if p, err = ParsePage(r, 1); err != nil || p.Cursor == nil {
+		return p, math.MaxUint64, err
+	}
+	if before, err = strconv.ParseUint(p.Cursor[0], 10, 64); err != nil {
+		err = InvalidArgument("cursor")
+	}
+	return p, before, err
+}
+
+// Like finds q anywhere, for a MySQL LIKE.
+func Like(q string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+}
+
 // List is the response body of every paginated endpoint.
 type List[T any] struct {
 	Items      []T     `json:"items"`
 	NextCursor *string `json:"next_cursor"`
+}
+
+// Cut turns the rows of a page, read with one more than its limit, into its body.
+func Cut[R, T any](rows []R, p Page, cursor func(R) []string, item func(R) T) List[T] {
+	out := List[T]{Items: []T{}}
+	if len(rows) > p.Limit {
+		rows = rows[:p.Limit]
+		c := Cursor(cursor(rows[len(rows)-1])...)
+		out.NextCursor = &c
+	}
+	for _, row := range rows {
+		out.Items = append(out.Items, item(row))
+	}
+	return out
+}
+
+// Text trims surrounding whitespace, then requires min to max characters, which is how MySQL counts a VARCHAR.
+func Text(s, field string, min, max int) (string, error) {
+	s = strings.TrimSpace(s)
+	if n := utf8.RuneCountInString(s); n < min || n > max || !utf8.ValidString(s) {
+		return "", InvalidArgument(field)
+	}
+	return s, nil
 }

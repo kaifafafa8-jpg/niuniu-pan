@@ -83,7 +83,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	root.Exec("DROP USER IF EXISTS " + workerName) // its password is no secret
+	os.Exit(code)
 }
 
 // env is one server instance with its own fake clock and fresh rate limiters.
@@ -95,6 +97,8 @@ type env struct {
 	static *mediatest.Bucket // the static bucket (avatars, covers, post media), shared with the transcoder
 	// domains is what the API answers its addresses from; a test calls Refresh where the service polls.
 	domains *domains.Handler
+	// reviewer is who desk acts as.
+	reviewer staffAccount
 }
 
 func newEnv(t *testing.T) *env {
@@ -116,7 +120,14 @@ func newEnv(t *testing.T) *env {
 // useDomains is "admin domain set" and the API's next look at the table.
 func (e *env) useDomains(r domains.Row, clearList bool) {
 	e.t.Helper()
-	err := e.domains.Store.Set(context.Background(), r, clearList)
+	tx, err := testDB.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		err = domains.Set(context.Background(), tx, r, clearList)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err == nil {
 		err = e.domains.Refresh(context.Background())
 	}
@@ -189,8 +200,10 @@ func (e *env) raw(c call) *httptest.ResponseRecorder {
 	e.t.Helper()
 	if c.host == "" {
 		c.host = driveHost
-		if strings.HasPrefix(c.path, "/api/v1/kol/") {
-			c.host = kolHost
+		for prefix, host := range map[string]string{"/api/v1/kol/": kolHost, "/api/v1/review/": reviewHost, "/api/v1/admin/": adminHost} {
+			if strings.HasPrefix(c.path, prefix) {
+				c.host = host
+			}
 		}
 	}
 	if c.ip == "" {
@@ -355,58 +368,80 @@ func TestAC12_MembershipComesFromExpiryAndServerTime(t *testing.T) {
 	check(false, 0)
 }
 
-// registration is a line of main.go that registers a route; routeLine parses one into method, host
-// variable and path pattern.
+// A line of main.go that registers a route, on a host for users or in one of the back offices, whose function says in
+// which.
 var (
-	registration = regexp.MustCompile(`\.Handle(?:Func)?\(`)
-	routeLine    = regexp.MustCompile(`(?m)^\s*\w+\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
+	registration = regexp.MustCompile(`(?:\.Handle(?:Func)?|\bhandle)\(`)
+	hostRoute    = regexp.MustCompile(`^\s*mux\.Handle(?:Func)?\("([A-Z]+) "\+(\w+)\+"([^"]+)"`)
+	officeRoute  = regexp.MustCompile(`^\s*handle\("([A-Z]+)", "([^"]+)"`)
+	inFunc       = regexp.MustCompile(`^func (\w+)`)
 	pathParam    = regexp.MustCompile(`\{\w+\}`)
 )
 
 // AC26 for every route at once: the cases come from the registrations in main.go, so a route added later
 // is covered without touching this test. The price is coupling to how main.go registers routes: a
-// .Handle/.HandleFunc call this parser cannot read fails the count check below. A route registered some
-// other way (outside main.go, or through a helper) is not seen at all. Every route of
-// drive and kol.backend except /hls/ and /domains answers FORBIDDEN_ORIGIN to any other origin, the other drive
-// domain included, before the (bogus) token is looked at, and not to its own origin.
+// registration this parser cannot read fails the count check below. A route registered outside main.go is
+// not seen at all. Every route of drive and the back offices except /hls/ of drive and /domains answers FORBIDDEN_ORIGIN to
+// any other origin, the other drive domain and the other offices included, before the (bogus) token is looked at, and
+// not to its own origin.
 func TestAC26_EveryRouteRejectsForeignOrigin(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	routes := routeLine.FindAllStringSubmatch(string(src), -1)
-	// All registrations but the catch-all "/" must have been parsed, or a route would go untested.
-	if n := len(registration.FindAllIndex(src, -1)) - 1; n < 1 || len(routes) != n {
-		t.Fatalf("parsed %d routes of %d registrations in main.go", len(routes), n)
+	hosts := map[string][]string{"driveHost": {driveHost, driveHost2}, "findHost": {findHost, findHost2}, "backupHost": {backupHost}}
+	offices := map[string]string{"kol": kolHost, "review": reviewHost, "admin": adminHost}
+	type route struct{ method, host, path string }
+	var routes []route
+	read, function := 0, ""
+	for _, line := range strings.Split(string(src), "\n") {
+		if m := inFunc.FindStringSubmatch(line); m != nil {
+			function = m[1]
+		}
+		if m := hostRoute.FindStringSubmatch(line); m != nil {
+			read++
+			if hosts[m[2]] == nil {
+				t.Fatalf("route %q on unknown host variable %s", line, m[2])
+			}
+			for _, host := range hosts[m[2]] {
+				routes = append(routes, route{m[1], host, m[3]})
+			}
+		}
+		if m := officeRoute.FindStringSubmatch(line); m != nil {
+			read++
+			for office, host := range offices {
+				if function == "office" || function == office+"Routes" {
+					routes = append(routes, route{m[1], host, "/api/v1/" + office + m[2]})
+				}
+			}
+		}
+	}
+	// All registrations but the catch-all "/" and the two inside office must have been read, or a route would go untested.
+	if n := len(registration.FindAllIndex(src, -1)) - 3; read != n || len(routes) < 76 {
+		t.Fatalf("read %d of %d registrations in main.go, %d routes", read, n, len(routes))
 	}
 	e := newEnv(t)
-	hosts := map[string][]string{"driveHost": {driveHost, driveHost2}, "kolHost": {kolHost}, "findHost": {findHost, findHost2}, "backupHost": {backupHost}}
 	for _, r := range routes {
-		method, path := r[1], pathParam.ReplaceAllString(r[3], "1")
-		switch {
-		case hosts[r[2]] == nil:
-			t.Fatalf("route %q on unknown host variable %s", r[0], r[2])
-		case r[2] == "findHost" || r[2] == "backupHost" || strings.HasPrefix(path, "/api/v1/hls/") || path == "/api/v1/domains":
+		path := pathParam.ReplaceAllString(r.path, "1")
+		if r.host == findHost || r.host == findHost2 || r.host == backupHost || strings.HasPrefix(path, "/api/v1/hls/") || path == "/api/v1/domains" {
 			// No Origin check on the find domain (same origin as its page), on /hls/ (rule 13) and on the two that
 			// phones ask from other domains (TestRule_DomainsOpenToAnyOrigin).
 			continue
 		}
-		for _, host := range hosts[r[2]] {
-			own := "https://" + host
-			for _, origin := range []string{"https://" + findHost, "https://" + driveHost, "https://" + driveHost2, "https://" + kolHost,
-				"http://" + host, own + ".evil.test", "null"} {
-				if origin == own {
-					continue
-				}
-				st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: origin, body: map[string]any{}})
-				if st != http.StatusForbidden || errCode(out) != "FORBIDDEN_ORIGIN" {
-					t.Errorf("%s %s%s from %s = %d %v, want 403 FORBIDDEN_ORIGIN", method, host, path, origin, st, out)
-				}
+		own := "https://" + r.host
+		for _, origin := range []string{"https://" + findHost, "https://" + driveHost, "https://" + driveHost2, "https://" + kolHost,
+			"https://" + reviewHost, "https://" + adminHost, "http://" + r.host, own + ".evil.test", "null"} {
+			if origin == own {
+				continue
 			}
-			// From its own origin the request reaches the route: 401 for the bogus token, or what the route answers.
-			if st, out := e.do(call{host: host, method: method, path: path, token: "bogus", origin: own, body: map[string]any{}}); st == http.StatusNotFound || errCode(out) == "FORBIDDEN_ORIGIN" {
-				t.Errorf("%s %s%s from its own origin = %d %v", method, host, path, st, out)
+			st, out := e.do(call{host: r.host, method: r.method, path: path, token: "bogus", origin: origin, body: map[string]any{}})
+			if st != http.StatusForbidden || errCode(out) != "FORBIDDEN_ORIGIN" {
+				t.Errorf("%s %s%s from %s = %d %v, want 403 FORBIDDEN_ORIGIN", r.method, r.host, path, origin, st, out)
 			}
+		}
+		// From its own origin the request reaches the route: 401 for the bogus token, or what the route answers.
+		if st, out := e.do(call{host: r.host, method: r.method, path: path, token: "bogus", origin: own, body: map[string]any{}}); st == http.StatusNotFound || errCode(out) == "FORBIDDEN_ORIGIN" {
+			t.Errorf("%s %s%s from its own origin = %d %v", r.method, r.host, path, st, out)
 		}
 	}
 	u := e.createUser()
@@ -506,6 +541,17 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: backendHost, method: "GET", path: "/api/v1/kol/me"},
 		{host: backendHost, method: "GET", path: "/api/v1/me", token: u.token},
 		{host: "upload." + backendHost, method: "GET", path: "/api/v1/kol/me"},
+		// v1.13: neither of the other two offices answers anywhere but on its own domain, nor to another office's paths.
+		{host: driveHost, method: "GET", path: "/api/v1/review/queue"},
+		{host: findHost, method: "POST", path: "/api/v1/review/login"},
+		{host: kolHost, method: "GET", path: "/api/v1/review/queue"},
+		{host: adminHost, method: "GET", path: "/api/v1/review/queue"},
+		{host: backendHost, method: "POST", path: "/api/v1/admin/login"},
+		{host: driveHost, method: "POST", path: "/api/v1/admin/login"},
+		{host: findHost, method: "GET", path: "/api/v1/admin/kols"},
+		{host: kolHost, method: "GET", path: "/api/v1/admin/kols"},
+		{host: reviewHost, method: "GET", path: "/api/v1/admin/kols"},
+		{host: reviewHost, method: "GET", path: "/api/v1/kol/me"},
 		// v1.10: orders are only written down in the contract; no host serves them yet.
 		{host: driveHost, method: "POST", path: "/api/v1/orders", token: u.token},
 		{host: driveHost, method: "GET", path: "/api/v1/orders/1", token: u.token},

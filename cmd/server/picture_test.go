@@ -37,6 +37,8 @@ func (we *workerEnv) uploadEveryPicture() (addresses []string, keys [2]string) {
 	we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
 	vid := we.addPlayableVideo(images, 1)
 	up(we.coverToken(k, vid), makeImage(we.t, "cover.png", 320, 180))
+	we.pass(images)
+	we.pass(videos)
 
 	u := we.createUser()
 	st, out := we.save(u.token, images)
@@ -88,12 +90,14 @@ func (we *workerEnv) uploadEveryPicture() (addresses []string, keys [2]string) {
 func TestAC67_PostImagesComeInTwoSizes(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 2)
+	f := we.kolFolder(k, "f")
+	_, tokens := we.kolPost(k, f, "", 1, 2)
 	for i, img := range [][]byte{makeImage(t, "photo.jpg", 3000, 4000), makeImage(t, "wide.jpg", 4000, 2250)} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
+	we.pass(f)
 	st, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	if st != http.StatusOK {
 		t.Fatalf("feed = %d %v", st, out)
@@ -170,8 +174,11 @@ func TestRule_KeptPictureOpensAfterEdit(t *testing.T) {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
-	edited, _ := we.edit(k, post["id"].(string), "只留第二张", 1, 1, 1)
+	we.pass(f)
+	we.edit(k, post["id"].(string), "只留第二张", 1, 1, 1)
+	we.pass(f)
 	we.waitNoFiles(we.postPrefix(post["id"].(string)))
+	edited := we.kolPostByFolder(k, f)
 	if edited["id"] == post["id"] {
 		t.Fatal("the edit kept the post's id, so nothing was copied")
 	}

@@ -26,9 +26,11 @@ type faultDB struct {
 	fault sqlFault
 }
 
-func newFaultDB(t *testing.T) *faultDB {
+func newFaultDB(t *testing.T) *faultDB { t.Helper(); return newFaultDBAs(t, testCfg) }
+
+func newFaultDBAs(t *testing.T, account *mysql.Config) *faultDB {
 	t.Helper()
-	cfg := testCfg.Clone() // as openDB: UTC throughout
+	cfg := account.Clone() // as openDB: UTC throughout
 	cfg.ParseTime, cfg.Loc = true, time.UTC
 	if cfg.Params == nil {
 		cfg.Params = map[string]string{}

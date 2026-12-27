@@ -16,12 +16,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media/mediatest"
@@ -44,7 +47,7 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 	// Rows earlier tests left queued would be started by this test's queue: fail them first.
 	e.exec("UPDATE videos SET status = 4 WHERE status = 2")
 	e.exec("UPDATE posts SET status = 3 WHERE status = 2")
-	db := newFaultDB(t)
+	db := newFaultDBAs(t, workerAccount(t))
 	w := &transcode.Worker{
 		DB: db.DB, Videos: e.videos, Static: e.static, ContentKey: testContentKey,
 		UploadKey: sign.Key(testSignMaster, "upload"), PostDirKey: sign.Key(testSignMaster, "post-dir"),
@@ -59,6 +62,33 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 		t.Fatal(err)
 	}
 	return &workerEnv{env: e, w: w, h: h, db: db}
+}
+
+const workerName = "niuniu_test_worker"
+
+// workerAccount is the transcoder's own account in the database, with the rights the README gives it.
+func workerAccount(t *testing.T) *mysql.Config {
+	t.Helper()
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := regexp.MustCompile(`(?m)^GRANT (.*) ON niuniu\.(\w+) TO worker;`).FindAllStringSubmatch(string(readme), -1)
+	queries := []string{`CREATE USER IF NOT EXISTS ` + workerName + ` IDENTIFIED BY 'x'`, `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ` + workerName}
+	for _, g := range grants {
+		queries = append(queries, `GRANT `+g[1]+` ON niuniu_test.`+g[2]+` TO `+workerName)
+	}
+	if len(grants) != 3 {
+		t.Fatalf("the README grants %v", grants)
+	}
+	for _, q := range queries {
+		if _, err := testDB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := testCfg.Clone()
+	cfg.User, cfg.Passwd = workerName, "x"
+	return cfg
 }
 
 // restart starts a second transcoder on the same data directory, as after a crash or a deploy.
@@ -237,7 +267,7 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 	we.now = we.now.Add(2 * time.Hour) // spent in the queue
 	we.w.Process(context.Background(), we.parseUint(vid))
 	videos := we.list(k.token, "/api/v1/kol/folders/"+f+"/videos")
-	if videos[0]["status"] != 3.0 || videos[0]["duration_sec"] != 14.0 || videos[0]["size_bytes"] != float64(len(mp4)) {
+	if videos[0]["status"] != 5.0 || videos[0]["duration_sec"] != 14.0 || videos[0]["size_bytes"] != float64(len(mp4)) {
 		t.Fatalf("after transcode = %v", videos)
 	}
 	segs := we.videos.Keys(media.VideoPrefix(we.parseUint(vid)))
@@ -245,7 +275,9 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 		t.Fatalf("stored %v, want 7 segments of 2s", segs)
 	}
 
-	we.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at) VALUES (?, ?, 't', 0, 0, 5, ?)`, k.id, f, we.now)
+	we.kolPost(k, f, "t", 0, 0)
+	we.now = we.now.Add(time.Hour) // spent waiting for a reviewer
+	we.pass(f)
 	u := we.createUser()
 	we.setExpiry(u.id, we.now.Add(48*time.Hour))
 	if st, out := we.save(u.token, f); st != http.StatusNoContent {
@@ -418,8 +450,8 @@ func TestRule_TranscodesOddSizes(t *testing.T) {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
 	we.w.Process(context.Background(), we.parseUint(vid))
-	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("status %d, want 3", st)
+	if st := we.videoStatus(vid); st != 5 {
+		t.Fatalf("status %d, want 5", st)
 	}
 }
 
@@ -523,7 +555,7 @@ func TestRule_TranscodeRestartLimits(t *testing.T) {
 	// Two crashes are retried; the third start after them gives up (first run + two re-runs).
 	os.WriteFile(starts, []byte("2"), 0o600)
 	we.w.Process(context.Background(), we.parseUint(vid))
-	if st := we.videoStatus(vid); st != 3 {
+	if st := we.videoStatus(vid); st != 5 {
 		t.Fatalf("third start: status %d, want 3", st)
 	}
 	vid = queued()
@@ -562,8 +594,8 @@ func TestRule_QueueResumesFromDatabase(t *testing.T) {
 	}
 	cancel()
 	<-done
-	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("status %d, want 3", st)
+	if st := we.videoStatus(vid); st != 5 {
+		t.Fatalf("status %d, want 5", st)
 	}
 }
 
@@ -691,7 +723,7 @@ func (we *workerEnv) expectRetried(vid string) {
 }
 
 // B1: the queue reads its list before it marks a job running, so it can start a job again just after the
-// job settled. That second start must leave the finished video and the published post as they were.
+// job settled. That second start must leave the finished video and the finished post as they were.
 func TestRule_SettledJobSurvivesRerun(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
@@ -700,7 +732,7 @@ func TestRule_SettledJobSurvivesRerun(t *testing.T) {
 	we.w.Process(context.Background(), id)
 	stored := objects(we.videos, media.VideoPrefix(id))
 	we.w.Process(context.Background(), id)
-	if st := we.videoStatus(vid); st != 3 || len(stored) != 7 || fmt.Sprint(objects(we.videos, media.VideoPrefix(id))) != fmt.Sprint(stored) {
+	if st := we.videoStatus(vid); st != 5 || len(stored) != 7 || fmt.Sprint(objects(we.videos, media.VideoPrefix(id))) != fmt.Sprint(stored) {
 		t.Fatalf("after a second start: status %d, %d segments before, %d now or changed", st, len(stored), len(we.videos.Keys(media.VideoPrefix(id))))
 	}
 
@@ -712,33 +744,33 @@ func TestRule_SettledJobSurvivesRerun(t *testing.T) {
 	we.w.ProcessPost(context.Background(), we.parseUint(pid))
 	stored = objects(we.static, we.postPrefix(pid))
 	we.w.ProcessPost(context.Background(), we.parseUint(pid))
-	if st := we.postStatus(pid); st != 5 || len(stored) != 2 || fmt.Sprint(objects(we.static, we.postPrefix(pid))) != fmt.Sprint(stored) {
+	if st := we.postStatus(pid); st != 4 || len(stored) != 2 || fmt.Sprint(objects(we.static, we.postPrefix(pid))) != fmt.Sprint(stored) {
 		t.Fatalf("after a second start: post status %d, %d objects before, %d now or changed", st, len(stored), len(we.static.Keys(we.postPrefix(pid))))
 	}
 	we.expectLocalEmpty("originals", "work", "starts")
 }
 
-// B1: the 2 -> 3 commits but its answer is lost on the way back. The video is playable: nothing of it may
+// B1: the 2 -> 5 commits but its answer is lost on the way back. The video is transcoded: nothing of it may
 // be deleted, and the next start only tidies up the local files.
 func TestRule_LostCommitAnswerKeepsVideo(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
 	vid, id := we.queuedVideo(k, we.kolFolder(k, "f"))
-	we.db.setFault(failOnce(statusUpdate("videos", 3), true))
+	we.db.setFault(failOnce(statusUpdate("videos", 5), true))
 	we.w.Process(context.Background(), id)
 	we.db.setFault(nil)
 	stored := objects(we.videos, media.VideoPrefix(id))
-	if st := we.videoStatus(vid); st != 3 || len(stored) != 7 {
-		t.Fatalf("status %d with %d segments, want 3 with 7", st, len(stored))
+	if st := we.videoStatus(vid); st != 5 || len(stored) != 7 {
+		t.Fatalf("status %d with %d segments, want 5 with 7", st, len(stored))
 	}
 	we.w.Process(context.Background(), id)
-	if st := we.videoStatus(vid); st != 3 || fmt.Sprint(objects(we.videos, media.VideoPrefix(id))) != fmt.Sprint(stored) {
+	if st := we.videoStatus(vid); st != 5 || fmt.Sprint(objects(we.videos, media.VideoPrefix(id))) != fmt.Sprint(stored) {
 		t.Fatalf("after the next start: status %d, segments changed", st)
 	}
 	we.expectLocalEmpty("originals", "work", "starts")
 }
 
-// Concurrency rule 1 at the 2 -> 3 and 2 -> 5: when the update finds the row changed, what this run stored
+// Concurrency rule 1 at the 2 -> 5 of a video and the 2 -> 4 of a post: when the update finds the row changed, what this run stored
 // goes only if the row is gone (or failed); a row settled meanwhile keeps its objects, and so does a row
 // whose status cannot be read. The row is changed with SQL, so the API's own after-commit delete plays no
 // part.
@@ -752,7 +784,7 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 		unreadable bool
 		left       int
 	}{
-		{"UPDATE videos SET status = 3 WHERE id = ?", false, 7},
+		{"UPDATE videos SET status = 5 WHERE id = ?", false, 7},
 		{"DELETE FROM videos WHERE id = ?", false, 0},
 		{"DELETE FROM videos WHERE id = ?", true, 7},
 	} {
@@ -763,7 +795,7 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 				if _, err := testDB.Exec(c.change, id); err != nil {
 					t.Error(err)
 				}
-				if c.unreadable { // the next status read is the one after the 2 -> 3
+				if c.unreadable { // the next status read is the one after the 2 -> 5
 					we.db.setFault(failOnce(statusRead("videos"), false))
 				}
 			})
@@ -779,7 +811,7 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 		change string
 		left   int
 	}{
-		{"UPDATE posts SET status = 6 WHERE id = ?", 2},
+		{"UPDATE posts SET status = 4 WHERE id = ?", 2},
 		{"DELETE FROM posts WHERE id = ?", 0},
 	} {
 		post, tokens := we.kolPost(k, we.kolFolder(k, "p"+c.change[:6]), "看视频", 2, 1)
@@ -890,18 +922,18 @@ func TestRule_TransientFailureRetriesJob(t *testing.T) {
 	we.w.Process(context.Background(), id)
 	we.expectRetried(vid)
 	we.w.Process(context.Background(), id)
-	if st := we.videoStatus(vid); st != 3 || len(we.videos.Keys(media.VideoPrefix(id))) != 7 {
+	if st := we.videoStatus(vid); st != 5 || len(we.videos.Keys(media.VideoPrefix(id))) != 7 {
 		t.Fatalf("retry: status %d, %d segments", st, len(we.videos.Keys(media.VideoPrefix(id))))
 	}
 
 	vid, id = we.queuedVideo(k, f)
-	we.db.setFault(failOnce(statusUpdate("videos", 3), false))
+	we.db.setFault(failOnce(statusUpdate("videos", 5), false))
 	we.w.Process(context.Background(), id)
 	we.db.setFault(nil)
 	we.expectRetried(vid)
 	we.w.Process(context.Background(), id)
-	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("retry: status %d, want 3", st)
+	if st := we.videoStatus(vid); st != 5 {
+		t.Fatalf("retry: status %d, want 5", st)
 	}
 }
 
@@ -937,11 +969,11 @@ func TestRule_QueueRetriesAtNextPoll(t *testing.T) {
 	}
 	down.Store(false)
 	we.w.Kick()
-	for deadline := time.Now().Add(time.Minute); we.videoStatus(vid) != 3 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(time.Minute); we.videoStatus(vid) != 5 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("after the database came back: status %d, want 3", st)
+	if st := we.videoStatus(vid); st != 5 {
+		t.Fatalf("after the database came back: status %d, want 5", st)
 	}
 }
 
@@ -982,8 +1014,8 @@ func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
 	}
 	we.db.setFault(nil)
 	we.w.Process(context.Background(), we.parseUint(vid))
-	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("status %d, want 3 (the original must be kept for the queue)", st)
+	if st := we.videoStatus(vid); st != 5 {
+		t.Fatalf("status %d, want 5 (the original must be kept for the queue)", st)
 	}
 
 	// The 1 -> 2 commits, but its answer and the re-read both fail: the queue must find the original.
@@ -995,8 +1027,8 @@ func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
 		t.Fatalf("status %d, want 2", st)
 	}
 	we.w.Process(context.Background(), we.parseUint(vid))
-	if st := we.videoStatus(vid); st != 3 {
-		t.Fatalf("after transcode: status %d, want 3", st)
+	if st := we.videoStatus(vid); st != 5 {
+		t.Fatalf("after transcode: status %d, want 5", st)
 	}
 	// The kept upload is cleared at the next poll, once the queue sees its video is past uploading.
 	we.runQueue(we.w, func() bool { left, _ := os.ReadDir(filepath.Join(we.w.Dir, "tus")); return len(left) == 0 })
@@ -1020,7 +1052,7 @@ func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
 	}
 	// The transcoder restarts before its next poll; the new one finishes the upload and transcodes it.
 	w2 := we.restart()
-	we.runQueue(w2, func() bool { return we.videoStatus(vid) == 3 })
+	we.runQueue(w2, func() bool { return we.videoStatus(vid) == 5 })
 	we.expectLocalEmpty("tus", "originals", "work", "starts")
 }
 
@@ -1043,7 +1075,7 @@ func TestRule_ImageFinishRetriedAfterStorageFailure(t *testing.T) {
 	if st := we.postStatus(pid); st != 1 {
 		t.Fatalf("status %d, want 1", st)
 	}
-	we.runQueue(we.w, func() bool { return we.postStatus(pid) == 5 })
+	we.runQueue(we.w, func() bool { return we.postStatus(pid) == 4 })
 	we.expectLocalEmpty("tus")
 }
 
@@ -1072,7 +1104,7 @@ func TestPendingUploadWithoutFileIsDropped(t *testing.T) {
 	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
 		t.Fatalf("upload again = %d %s", w.Code, w.Body)
 	}
-	if st := we.postStatus(pid); st != 5 {
-		t.Fatalf("after uploading again: status %d, want 5", st)
+	if st := we.postStatus(pid); st != 4 {
+		t.Fatalf("after uploading again: status %d, want 4", st)
 	}
 }
