@@ -10,9 +10,12 @@ class Api {
   queue: [id: string, version: string][] = [['1', 'a'], ['2', 'a'], ['3', 'a'], ['4', 'a']]
   puts: Put[] = []
   refuse?: string // the code of the answer to a verdict
+  offline = false
+  at = '' // what the page said last that the reviewer has in front of him
 
   async start(page: Page) {
     await page.route('**/api/v1/review/**', route => {
+      if (this.offline) return route.abort('internetdisconnected')
       const url = new URL(route.request().url()), id = url.pathname.split('/')[5]
       const answer = (status: number, json?: object) => route.fulfill({ status, json })
       if (route.request().method() === 'PUT') {
@@ -22,12 +25,13 @@ class Api {
         this.queue = this.queue.filter(q => q[0] !== id)
         return answer(204)
       }
+      if (!id && url.pathname.endsWith('/queue')) this.at = url.searchParams.get('at')!
       if (!id && url.pathname.endsWith('/queue')) return answer(200, { name: '小红', top: 0, find: 'https://find.test', items: this.queue.map(([id, version]) => ({ id, version, by: null })) })
       const waiting = this.queue.find(q => q[0] === id)
       if (!waiting) return url.pathname.endsWith('/verdicts') ? answer(200, { items: [], next_cursor: null }) : answer(404, { error: { code: 'NOT_FOUND', message: '' } })
       return answer(200, {
         id, version: waiting[1], kind: 'new', kol: { id: '7', name: 'KOL', avatar_url: null }, waiting_since: '2026-01-01T00:00:00Z', publish_at: '2026-01-01T00:00:00Z',
-        live: null, hidden: null, saves: 0, rejected: null, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: [], videos_gone: [],
+        status: 4, live: null, hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: [], videos_gone: [],
       })
     })
   }
@@ -37,6 +41,7 @@ const test = base.extend<{ api: Api }>({
   api: async ({ page }, use) => {
     const api = new Api(), problems: string[] = []
     page.on('pageerror', e => problems.push(e.message))
+    page.on('console', m => m.text().includes('Content Security Policy') && problems.push(m.text()))
     await api.start(page)
     await page.clock.install({ time: '2026-01-01T01:00:00Z' })
     await page.addInitScript(() => localStorage.setItem('review_token', 'mine'))
@@ -46,6 +51,11 @@ const test = base.extend<{ api: Api }>({
   },
 })
 const words = (page: Page) => page.locator('.words')
+
+const hide = (page: Page, hidden: boolean) => page.evaluate(hidden => {
+  Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+}, hidden)
 
 // Shown long enough for the key to count, which a second press of the last one must not.
 async function judge(page: Page, folder: string, key: string) {
@@ -88,12 +98,15 @@ test('Rule_HeldVerdict_给出下一条_切到后台_离开页面_退出登录时
   await judge(page, '1', '1')
   await judge(page, '2', '1')
   await expect.poll(sent).toBe('1')
-  await page.evaluate(() => {
-    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
-    document.dispatchEvent(new Event('visibilitychange'))
-    Object.defineProperty(document, 'hidden', { value: false })
-  })
+  await expect.poll(() => api.at).toBe('3,2')
+  await hide(page, true)
   await expect.poll(sent).toBe('1,2')
+  // Nobody looks at the third one now, so the other reviewers may have it.
+  await page.clock.runFor(5000)
+  await expect.poll(() => api.at).toBe('')
+  await hide(page, false)
+  await page.clock.runFor(5000)
+  await expect.poll(() => api.at).toBe('3')
   await judge(page, '3', '1')
   await page.getByRole('link', { name: '已审记录' }).click()
   await expect.poll(sent).toBe('1,2,3')
@@ -112,6 +125,8 @@ test('Rule_HeldVerdict_没有生效的回到面前并说明', async ({ page, api
   await expect(words(page)).toHaveText('第 2 条')
   await page.clock.runFor(10000)
   await expect(page.getByRole('status')).toContainText('「KOL：第 1 条」的结果没有生效')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('status')).toBeHidden()
   await judge(page, '1', '1')
   // This time somebody else was faster: nothing to come back.
   await expect(words(page)).toHaveText('第 2 条')
@@ -120,4 +135,55 @@ test('Rule_HeldVerdict_没有生效的回到面前并说明', async ({ page, api
   await expect(page.getByRole('status')).toContainText('它已经不在待审核里了')
   await expect(words(page)).toHaveText('第 2 条')
   expect(api.puts.map(p => p.body.version)).toEqual(['a', 'b'])
+})
+
+test('Rule_HeldVerdict_断网时没发出去的也回到面前', async ({ page, api }) => {
+  await judge(page, '1', '1')
+  await expect(words(page)).toHaveText('第 2 条')
+  api.offline = true
+  await page.clock.runFor(10000)
+  await expect(page.getByRole('status')).toContainText('的结果没有生效：网络错误，请重试。请重新审。')
+  await expect(words(page)).toHaveText('第 1 条')
+  api.offline = false
+  await page.keyboard.press('Enter')
+  await judge(page, '1', '3')
+  await page.clock.runFor(10000)
+  await expect.poll(() => api.puts.map(p => p.id + p.body.grade)).toEqual(['13'])
+})
+
+test('Rule_HeldVerdict_页面自己换上来的一条_确认看到了才收结论', async ({ page, api }) => {
+  await expect(words(page)).toHaveText('第 1 条')
+  await page.clock.runFor(500)
+  await page.keyboard.press('5')
+  await page.clock.runFor(500)
+  await page.keyboard.press('6')
+  await page.keyboard.type('画面')
+  api.queue.shift() // somebody else was faster, in the middle of a word
+  await page.clock.runFor(5000)
+  await expect(words(page)).toHaveText('第 2 条')
+  await expect(page.getByRole('status')).toContainText('刚才那条不用审了')
+  await page.clock.runFor(1000)
+  for (const key of ['1', '5', 's', 'z']) await page.keyboard.press(key)
+  await expect(page.getByRole('button', { name: '夯' })).toBeDisabled()
+  await expect(words(page)).toHaveText('第 2 条')
+  await expect(page.getByText('不通过，为什么？')).toBeHidden()
+  await page.keyboard.press('Enter')
+  await judge(page, '2', '1')
+  await expect(words(page)).toHaveText('第 3 条')
+  await page.clock.runFor(10000)
+  await expect.poll(() => api.puts.map(p => p.id)).toEqual(['2'])
+})
+
+test('Rule_HeldVerdict_双击只算一条', async ({ page, api }) => {
+  await expect(words(page)).toHaveText('第 1 条')
+  await page.clock.runFor(500)
+  await page.getByRole('button', { name: '顶级' }).dblclick()
+  await expect(words(page)).toHaveText('第 2 条')
+  await page.clock.runFor(500)
+  await page.getByRole('button', { name: '不通过' }).click()
+  await page.clock.runFor(500)
+  await page.getByRole('button', { name: '侵权' }).dblclick()
+  await expect(words(page)).toHaveText('第 3 条')
+  await page.clock.runFor(10000)
+  await expect.poll(() => api.puts.map(p => p.id + p.body.grade)).toEqual(['12', '20'])
 })

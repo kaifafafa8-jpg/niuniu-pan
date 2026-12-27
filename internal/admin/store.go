@@ -15,23 +15,6 @@ import (
 
 type Store struct{ DB *sql.DB }
 
-// write does something and puts it into the log, both or neither.
-func (s *Store) write(ctx context.Context, staffID uint64, now time.Time, do func(tx *sql.Tx) (what string, err error)) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	what, err := do(tx)
-	if err == nil {
-		err = staff.Log(ctx, tx, staffID, what, now)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 type accountRow struct {
 	ID            uint64
 	Account, Name string

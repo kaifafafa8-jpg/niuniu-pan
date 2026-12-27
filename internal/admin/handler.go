@@ -31,6 +31,10 @@ type Handler struct {
 
 func (h *Handler) now() time.Time { return h.Now().UTC().Truncate(time.Second) }
 
+func (h *Handler) write(r *http.Request, do func(tx *sql.Tx) (what string, err error)) error {
+	return staff.Write(r.Context(), h.Store.DB, staff.ID(r), h.now(), do)
+}
+
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, staff.ErrNotFound):
@@ -144,8 +148,8 @@ func (h *Handler) CreateKol(w http.ResponseWriter, r *http.Request) {
 	}
 	out := login{URL: h.KolURL, Account: b.Account}
 	if err == nil {
-		err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
-			_, password, err := staff.CreateKol(r.Context(), tx, b.Account, b.Name, b.FansBase, h.now())
+		err = h.write(r, func(tx *sql.Tx) (string, error) {
+			password, err := staff.CreateKol(r.Context(), tx, b.Account, b.Name, b.FansBase, h.now())
 			out.Password = password
 			return "创建 KOL " + b.Name + "（" + b.Account + "）", err
 		})
@@ -164,8 +168,8 @@ func (h *Handler) CreateReviewer(w http.ResponseWriter, r *http.Request) {
 	}
 	out := login{URL: h.ReviewURL, Account: b.Account}
 	if err == nil {
-		err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
-			_, password, err := staff.CreateStaff(r.Context(), tx, b.Account, b.Name, false, h.now())
+		err = h.write(r, func(tx *sql.Tx) (string, error) {
+			password, err := staff.CreateStaff(r.Context(), tx, b.Account, b.Name, false, h.now())
 			out.Password = password
 			return "创建审核员 " + b.Name + "（" + b.Account + "）", err
 		})
@@ -191,7 +195,7 @@ func (h *Handler) PatchKol(w http.ResponseWriter, r *http.Request) {
 		kolID, err = pathID(r)
 	}
 	if err == nil {
-		err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
+		err = h.write(r, func(tx *sql.Tx) (string, error) {
 			name, err := kolName(r.Context(), tx, kolID)
 			if err == nil {
 				err = updateKol(r.Context(), tx, kolID, b.Name, b.Bio, b.FansBase)
@@ -205,9 +209,9 @@ func (h *Handler) PatchKol(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) AvatarUpload(w http.ResponseWriter, r *http.Request) {
 	kolID, err := pathID(r)
 	if err == nil {
-		err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
+		err = h.write(r, func(tx *sql.Tx) (string, error) {
 			name, err := kolName(r.Context(), tx, kolID)
-			return "换 KOL " + name + " 的头像", err
+			return "上传 KOL " + name + " 的新头像", err
 		})
 	}
 	respond(w, r, http.StatusOK, map[string]any{"upload": h.Kols.Avatar(kolID)}, err)
@@ -234,7 +238,7 @@ func (h *Handler) reset(w http.ResponseWriter, r *http.Request, a staff.Accounts
 	accountID, err := pathID(r)
 	out := login{URL: url}
 	if err == nil {
-		err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
+		err = h.write(r, func(tx *sql.Tx) (string, error) {
 			account, name, password, err := staff.Reset(r.Context(), tx, a, accountID)
 			out.Account, out.Password = account, password
 			return "重置" + called + " " + name + " 的密码和二步验证", err
@@ -265,7 +269,7 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request, a staff.Accounts,
 		accountID, err = pathID(r)
 	}
 	if err == nil {
-		err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
+		err = h.write(r, func(tx *sql.Tx) (string, error) {
 			name, err := staff.SetStopped(r.Context(), tx, a, accountID, *b.Stopped)
 			what := "恢复" + called + " " + name
 			if *b.Stopped {
@@ -404,13 +408,18 @@ func (h *Handler) SetDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next = domains.Changes(*cur, next)
+	said := next.Said()
+	if said == "" { // it is so already
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if err := domains.Reach(r.Context(), cur.List, next); err != nil {
 		slog.Warn("domain not changed", "key", s.key, "err", err.Error())
 		httpx.WriteError(w, r, httpx.ErrNotReachable)
 		return
 	}
-	err = h.Store.write(r.Context(), staff.ID(r), h.now(), func(tx *sql.Tx) (string, error) {
-		return next.Said(), domains.Set(r.Context(), tx, next, false)
+	err = h.write(r, func(tx *sql.Tx) (string, error) {
+		return said, domains.Set(r.Context(), tx, next, false)
 	})
 	respond(w, r, http.StatusNoContent, nil, err)
 }

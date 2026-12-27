@@ -2,38 +2,36 @@
 import { computed, ref } from 'vue'
 import type { Figures } from './figures'
 
-// One line for each KOL or each period, and above them all of them together. grades: only from the admin. They must not
-// be imported here: that would put them into the script of the KOL back office.
+// One line for each KOL or each period, and above them all of them together. extra: columns that only the admin has. What
+// they are about must not be named here, because this file is also in the script of the KOL back office.
 type Row = Figures & { name: string; to?: string }
-const { rows, grades } = defineProps<{ rows: Row[]; first: string; grades?: { name: string }[] }>()
+const { rows, extra = [] } = defineProps<{ rows: Row[]; first: string; extra?: { name: string; of: (f: Figures) => number }[] }>()
 
-type Column = { name: string; of: (f: Figures) => number | null; percent?: boolean }
+// of: over the rows of one line, that is one of them or all.
+type Column = { name: string; of: (rows: Figures[]) => number | null; percent?: boolean }
+const sum = (of: (f: Figures) => number) => (rows: Figures[]) => rows.reduce((n, f) => n + of(f), 0)
+const passed = sum(f => f.passed)
+const judged = sum(f => f.passed + f.rejected)
 const columns = computed<Column[]>(() => [
-  { name: '发帖', of: f => f.posts },
-  { name: '通过率', of: f => (f.passed + f.rejected ? f.passed / (f.passed + f.rejected) : null), percent: true },
-  { name: '通过', of: f => f.passed },
-  ...(grades ?? []).map((g, i): Column => ({ name: g.name, of: f => f.grades![i] })),
-  { name: '不通过', of: f => f.rejected },
-  { name: '待审', of: f => f.posts - f.passed - f.rejected },
-  { name: '新增粉丝', of: f => f.fans },
-  { name: '被保存', of: f => f.saves },
+  { name: '发帖', of: sum(f => f.posts) },
+  { name: '通过率', of: rows => (judged(rows) ? passed(rows) / judged(rows) : null), percent: true },
+  { name: '通过', of: passed },
+  ...extra.map(e => ({ name: e.name, of: sum(e.of) })),
+  { name: '不通过', of: sum(f => f.rejected) },
+  { name: '待审', of: sum(f => f.posts - f.passed - f.rejected) },
+  { name: '新增粉丝', of: sum(f => f.fans) },
+  { name: '被保存', of: sum(f => f.saves) },
 ])
-const show = (c: Column, f: Figures) => {
-  const n = c.of(f)
+const show = (c: Column, rows: Figures[]) => {
+  const n = c.of(rows)
   return n === null ? '–' : c.percent ? `${Math.round(n * 100)}%` : n.toLocaleString()
 }
-
-const sum = (of: (f: Figures) => number) => rows.reduce((n, f) => n + of(f), 0)
-const total = computed<Row>(() => ({
-  name: '合计', posts: sum(f => f.posts), passed: sum(f => f.passed), rejected: sum(f => f.rejected), fans: sum(f => f.fans),
-  saves: sum(f => f.saves), grades: grades?.map((_, i) => sum(f => f.grades![i])),
-}))
 
 // A click on a column puts its highest number on top, a second click gives the first order back.
 const by = ref<string>()
 const sorted = computed(() => {
   const column = columns.value.find(c => c.name === by.value)
-  return column ? rows.toSorted((a, b) => (column.of(b) ?? -1) - (column.of(a) ?? -1)) : rows
+  return column ? rows.toSorted((a, b) => (column.of([b]) ?? -1) - (column.of([a]) ?? -1)) : rows
 })
 </script>
 
@@ -45,9 +43,11 @@ const sorted = computed(() => {
         <button class="quiet" @click="by = by === c.name ? undefined : c.name">{{ c.name }}{{ by === c.name ? ' ↓' : '' }}</button>
       </th>
     </tr>
-    <tr v-for="row in [total, ...sorted]" :key="row.name" :class="{ total: row === total }">
+    <tr class="total"><td>合计</td><td v-for="c in columns" :key="c.name">{{ show(c, rows) }}</td></tr>
+    <!-- Two KOLs may have the same name; two periods do not. -->
+    <tr v-for="row in sorted" :key="row.to ?? row.name">
       <td><RouterLink v-if="row.to" :to="row.to">{{ row.name }}</RouterLink><template v-else>{{ row.name }}</template></td>
-      <td v-for="c in columns" :key="c.name">{{ show(c, row) }}</td>
+      <td v-for="c in columns" :key="c.name">{{ show(c, [row]) }}</td>
     </tr>
   </table></div>
   <p class="muted">

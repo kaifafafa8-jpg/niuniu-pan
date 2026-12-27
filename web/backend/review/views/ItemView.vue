@@ -2,16 +2,16 @@
 import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { duration, when } from '../../shared/format'
 import { grades } from '../../shared/grades'
-import { keys } from '../../shared/keys'
 import { diff } from '../diff'
+import { keys } from '../keys'
 import { queue, TOP } from '../queue'
 import { kinds, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
 import Player from './Player.vue'
 
 // All of one item on one screen: the post on the left, one thing of it large in the middle, its folder on the right, the
 // verdict at the bottom. Give it a :key, each item starts from its beginning. At the desk the number keys give the
-// verdict; elsewhere, where a post is only looked up, that would change what is online by accident.
-const { item, before, desk } = defineProps<{ item: Item; before?: Verdict['videos']; desk?: boolean }>()
+// verdict; elsewhere, where a post is only looked up, that would change what is online by accident. locked: not yet.
+const { item, before, desk, locked } = defineProps<{ item: Item; before?: Verdict['videos']; desk?: boolean; locked?: boolean }>()
 const emit = defineEmits<{ verdict: [Verdict]; mark: [id: string, reason: string | null] }>()
 defineSlots<{ left(): unknown; right(): unknown }>()
 
@@ -64,17 +64,21 @@ function mark(v: Video, reason: string | null) {
   else marks.value[v.id] = reason
 }
 
-let shownAt = performance.now() // when what the number keys do now appeared
+// A key pressed twice, or a double click, must not judge what has only just appeared.
+let shownAt = performance.now()
+const early = () => locked || performance.now() - shownAt < 400
 // The reasons take the place of the grades while one is asked for, for the whole item or for one video.
 const asking = ref<{ video?: Video }>()
 const own = ref<string | null>(null)
 const ownInput = useTemplateRef('ownInput')
 function ask(video?: Video) {
+  if (early()) return
   asking.value = { video }
   shownAt = performance.now()
   own.value = null
 }
 function answer(reason: string) {
+  if (early()) return
   const { video } = asking.value!
   asking.value = undefined
   shownAt = performance.now()
@@ -85,12 +89,10 @@ async function write() {
   await nextTick()
   ownInput.value!.focus()
 }
-const judge = (grade: number) => emit('verdict', { grade, videos: marks.value })
-const toggle = (v: Video) => (why(v) ? mark(v, null) : ask(v))
+const judge = (grade: number) => early() || emit('verdict', { grade, videos: marks.value })
+const toggle = (v: Video) => early() || (why(v) ? mark(v, null) : ask(v))
 
 function digit(n: number) {
-  // The key of the last answer, pressed twice, must not judge what has only just appeared.
-  if (performance.now() - shownAt < 400) return
   if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
   if (desk && n < 6) n === 5 ? ask() : judge(n)
 }
@@ -129,13 +131,15 @@ const no = computed(() =>
 // Elsewhere than at the desk, a verdict is about the post itself and not about what waits: a post that is online gets
 // another grade or is taken down, one that was turned down is put online, and the folder of one that is neither is closed
 // to those who have saved it.
-const refused = computed(() => !item.live && !!item.rejected?.again)
+const refused = computed(() => item.status === 7)
 const state = computed(() => (item.live ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']
-  : refused.value ? '不通过，用户看不到' : item.text === null ? '帖子已删除' : '帖子还没通过'))
+  : refused.value ? '不通过，用户看不到' : item.status === null ? '帖子已删除' : '帖子还没通过'))
 const note = computed(() => {
   if (desk) return item.rejected && `上次不通过：${blame.value}`
-  if (item.kind) return `${item.live ? '下面是等审核的新版，要到【待审核】里审。这里改的是线上那版' : '正在等审核，要到【待审核】里审'}`
-  return item.rejected && (item.live ? `后来送审的没通过：${blame.value}。下面是线上的那版` : `不通过：${blame.value}`)
+  if (item.kind === 'edit' || (item.kind && refused.value)) return `下面是等审核的新版，要到【待审核】里审。这里改的是${item.live ? '线上' : '没通过'}的那版`
+  if (item.kind) return item.live ? '有新视频等审核，要到【待审核】里审' : '正在等审核，要到【待审核】里审'
+  if (item.rejected) return item.live ? `后来送审的没通过：${blame.value}。下面是线上的那版` : `不通过：${blame.value}`
+  return item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
 })
 const blame = computed(() => item.rejected && `${item.rejected.reason}（${when(item.rejected.at)} ${item.rejected.by}）`)
 // One that is new since the last verdict waits for the desk.
@@ -158,7 +162,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <p v-if="time" class="muted">{{ item.live ? '发布时间' : '通过后的发布时间' }} {{ when(time) }}</p>
       <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
         <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
-        <span v-if="!item.text" class="muted">{{ item.text === null ? '（KOL 删掉了帖子，文件夹还在）' : '（没有正文）' }}</span>
+        <span v-if="!item.text" class="muted">{{ item.status === null ? '（KOL 删掉了帖子，文件夹还在）' : '（没有正文）' }}</span>
       </div>
       <p v-if="below" class="more">正文还没完，按 ↓</p>
       <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos', tight }">
@@ -213,12 +217,12 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
         <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
       </div>
       <div v-else class="verdict">
-        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="!desk && (item.live ? item.live.grade === g.grade : !refused)" @click="judge(g.grade)">
+        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused)" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
           <small v-if="desk && g.grade === 1 && queue && queue.top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ queue.top }} 个</small>
           <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>
-        <button class="grade no" :disabled="!desk && refused" @click="ask()">
+        <button class="grade no" :disabled="locked || !desk && refused" @click="ask()">
           <b><kbd v-if="desk" class="lead">5</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
         </button>
       </div>

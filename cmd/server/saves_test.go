@@ -441,7 +441,7 @@ func TestRule_FolderPreview(t *testing.T) {
 		st, out := preview(other, f)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
-	for _, status := range []int{0, 1, 2, 3} {
+	for _, status := range []int{0, 1, 2, 3, 4, 7, 8} {
 		_, g := e.folderWithPost(status)
 		st, out := preview(saver, g)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
@@ -450,6 +450,16 @@ func TestRule_FolderPreview(t *testing.T) {
 		st, out := preview(saver, id)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
+	// Taken down, it is empty for those who saved it too.
+	k := e.newKol()
+	g := e.folderOfPost(e.published(k))
+	e.addVideo(g, "v", 3)
+	e.save(saver.token, g)
+	e.change(g, 0)
+	if st, out := preview(saver, g); st != http.StatusOK || out["video_count"] != 0.0 || len(out["videos"].([]any)) != 0 {
+		t.Fatalf("taken down = %d %v", st, out)
+	}
+	e.exec(`DELETE FROM user_saves WHERE folder_id = ?`, g)
 	// Looking is not opening.
 	if s := e.list(saver.token, "/api/v1/saves")[0]; s["has_update"] != true || s["seen_at"] != s["saved_at"] {
 		t.Fatalf("after the previews: %v", s)

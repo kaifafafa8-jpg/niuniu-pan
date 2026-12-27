@@ -2,6 +2,7 @@ package discover
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,8 +21,9 @@ type Handler struct {
 	Users *user.Store
 	Now   func() time.Time
 	URLs  media.StaticURLs
-	// PostDirKey derives posts' directory names; DiscoverKey verifies discover_token.
-	PostDirKey, DiscoverKey []byte
+	// PostDirKey derives posts' directory names; DiscoverKey verifies discover_token; CursorKey seals the cursors of the
+	// recommended feed.
+	PostDirKey, DiscoverKey, CursorKey []byte
 	// AuthFails is the per-IP 401 budget shared with every other 401 source.
 	AuthFails *httpx.Limiter
 }
@@ -90,6 +92,7 @@ func (p PostRow) JSON(urls media.StaticURLs, postDirKey []byte) Post {
 func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	oneKol, following := q.Has("kol_id"), q.Has("following")
+	ranked := !oneKol && !following
 	if following && (oneKol || q.Get("following") != "1") {
 		httpx.WriteError(w, r, httpx.InvalidArgument("following"))
 		return
@@ -101,7 +104,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	p, after, err := parseFeedPage(r, oneKol)
+	p, after, err := h.parseFeedPage(r, oneKol, ranked)
 	var kolID uint64
 	if err == nil && oneKol {
 		if kolID, err = strconv.ParseUint(q.Get("kol_id"), 10, 64); err != nil || kolID == 0 {
@@ -123,12 +126,15 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		rows = rows[:p.Limit]
 		last := rows[len(rows)-1]
 		at := last.PublishedAt
-		if !oneKol && !following {
+		if ranked {
 			at = last.RankAt
 		}
 		key := httpx.TimeCursor(*at, last.ID)
 		if oneKol {
 			key = append([]string{strconv.FormatUint(last.PinnedAt, 10)}, key...)
+		}
+		if ranked { // sealed: rank_at less published_at, which stands in the same answer, is the grade, and that is for the staff only
+			key = []string{base64.RawURLEncoding.EncodeToString(sign.Seal(h.CursorKey, []byte(strings.Join(key, "|")), nil))}
 		}
 		c := httpx.Cursor(key...)
 		out.NextCursor = &c
@@ -140,10 +146,12 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseFeedPage reads limit and cursor; the cursor is nil on the first page.
-func parseFeedPage(r *http.Request, oneKol bool) (httpx.Page, *feedCursor, error) {
+func (h *Handler) parseFeedPage(r *http.Request, oneKol, ranked bool) (httpx.Page, *feedCursor, error) {
 	fields := 2
 	if oneKol {
 		fields = 3
+	} else if ranked {
+		fields = 1
 	}
 	p, err := httpx.ParsePage(r, fields)
 	if err != nil || p.Cursor == nil {
@@ -151,6 +159,14 @@ func parseFeedPage(r *http.Request, oneKol bool) (httpx.Page, *feedCursor, error
 	}
 	var after feedCursor
 	c := p.Cursor
+	if ranked {
+		sealed, _ := base64.RawURLEncoding.DecodeString(c[0])
+		text, err := sign.Open(h.CursorKey, sealed, nil)
+		if err != nil {
+			return p, nil, httpx.InvalidArgument("cursor")
+		}
+		c = strings.Split(string(text), "|")
+	}
 	if oneKol {
 		if after.PinnedAt, err = strconv.ParseUint(c[0], 10, 64); err != nil {
 			return p, nil, httpx.InvalidArgument("cursor")

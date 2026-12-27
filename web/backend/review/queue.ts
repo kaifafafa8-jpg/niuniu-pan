@@ -15,10 +15,12 @@ export const shown = ref<string>() // the folder on the screen of the desk. The 
 let seq = 0
 let latest = Promise.resolve()
 async function read(n: number) {
-  const at = [shown.value, held.value?.item.id].filter(Boolean).join()
+  const token = getToken()
+  // Out of sight, nobody is looking at what is shown. Otherwise a page that was left open would keep it from the others.
+  const at = [!document.hidden && shown.value, held.value?.item.id].filter(Boolean).join()
   const answer = await api<Queue>('GET', `/queue?at=${at}`).catch(() => undefined) // the next tick asks again
   if (n !== seq) return latest // overtaken: who waits for this one gets the answer that counts
-  if (!answer) return
+  if (!answer || getToken() !== token) return // logged out meanwhile
   queue.value = answer
   away.value = away.value.filter(id => onWay.has(id))
 }
@@ -48,13 +50,16 @@ export function send() {
   const given = takeBack()
   if (!given) return
   const { id, version } = given.item
+  const token = getToken()
   onWay.add(id)
   away.value = [...away.value, id]
   const answered = async (error?: unknown) => {
     onWay.delete(id)
-    if (!getToken()) return // logged out
+    if (getToken() !== token) return // logged out
     await refresh()
-    if (error) refused.value = { ...given, error }
+    if (!error) return
+    away.value = away.value.filter(a => a !== id) // still to be judged, also when the queue could not be read
+    refused.value = { ...given, error }
   }
   sent = api('PUT', `/queue/${id}`, { version, ...given.verdict }, true).then(() => answered(), answered)
 }

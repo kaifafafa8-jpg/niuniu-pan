@@ -155,6 +155,7 @@ type item struct {
 	ID           string            `json:"id"`
 	Version      string            `json:"version"`
 	Kind         *string           `json:"kind"`
+	Status       *int              `json:"status"`
 	Kol          discover.KolBrief `json:"kol"`
 	WaitingSince *time.Time        `json:"waiting_since"`
 	PublishAt    *time.Time        `json:"publish_at"`
@@ -162,6 +163,7 @@ type item struct {
 	Hidden       *string           `json:"hidden"`
 	Saves        int               `json:"saves"`
 	Rejected     *rejected         `json:"rejected"`
+	Again        bool              `json:"again"`
 	Text         *string           `json:"text"`
 	TextBefore   *string           `json:"text_before"`
 	Pictures     []picture         `json:"pictures"`
@@ -181,7 +183,6 @@ type rejected struct {
 	Reason *string   `json:"reason"`
 	At     time.Time `json:"at"`
 	By     string    `json:"by"`
-	Again  bool      `json:"again"`
 }
 
 type picture struct {
@@ -246,7 +247,7 @@ func change(last *verdict, seen bool) *string {
 }
 
 func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.Time) item {
-	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Saves: saves, Folder: f.Name,
+	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Saves: saves, Folder: f.Name, Again: f.refused(latest) != nil,
 		Pictures: []picture{}, Videos: []itemVideo{}, VideosGone: []string{}}
 	since, waits := f.waiting()
 	if waits {
@@ -254,7 +255,7 @@ func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.
 		out.Kind, out.WaitingSince = &kind, &since
 	}
 	if latest != nil && latest.Grade == 0 {
-		out.Rejected = &rejected{Reason: latest.Reason, At: latest.CreatedAt, By: latest.By, Again: f.refused() != nil}
+		out.Rejected = &rejected{Reason: latest.Reason, At: latest.CreatedAt, By: latest.By}
 	}
 	if j := f.subject(); j != nil {
 		out.Text = &j.Text
@@ -277,6 +278,9 @@ func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.
 		if m.Video != nil {
 			out.Film = &film{*m.Video, m.Poster, same(0)}
 		}
+	}
+	if f.Post != nil {
+		out.Status = &f.Post.Status
 	}
 	switch {
 	case f.Post.online():

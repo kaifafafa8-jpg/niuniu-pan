@@ -72,6 +72,7 @@ window.__WORLD__ = (function () {
     if (t?.office !== office || (path === '/login/password') !== (t.step === 'password')) fail(401, 'UNAUTHENTICATED')
     const { person } = t
     if (path === '/login/password') {
+      if (body.password === person.temporary) fail(400, 'INVALID_ARGUMENT', 'password')
       Object.assign(t, { step: 'bind', password: body.password })
       const secret = letters(32, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
       return { step: 'bind', ticket: body.ticket, otpauth_url: `otpauth://totp/${encodeURIComponent('牛牛网盘')}:${person.account}?secret=${secret}&issuer=${encodeURIComponent('牛牛网盘')}` }
@@ -156,6 +157,8 @@ window.__WORLD__ = (function () {
   const HOURS = [0, 48, 24, 12, 0]
   const rank = f => published(f) + HOURS[f.post.grade] * HOUR
   const stopped = f => f.kol.state === 3 && f.kol.posts_hidden
+  // 5 published, 6 hidden by its KOL, 7 turned down.
+  const status = p => (p.live ? (p.hidden ? 6 : 5) : p.no ? 7 : p.next.state)
   const feed = () => folders.filter(f => f.post?.live && !f.post.hidden && !stopped(f)).sort((a, b) => rank(b) - rank(a))
 
   const brief = k => ({ id: k.id, name: k.name, avatar_url: k.avatar_url })
@@ -168,9 +171,10 @@ window.__WORLD__ = (function () {
     return {
       id: f.id, version: stamp(f), kind: waiting ? kind(f) : null, kol: brief(f.kol), waiting_since: waiting ? iso(at) : null, folder: f.name, saves: f.saves,
       publish_at: p && !p.live && (waiting || was) ? iso(newest(passed(f) ?? at ?? was.sent, done(f).filter(v => v.status !== 6))) : null,
+      status: p ? status(p) : null,
       live: p?.live ? { published_at: iso(published(f)), grade: p.grade } : null,
       hidden: !p?.live ? null : p.hidden ? 'kol' : stopped(f) ? 'stopped' : null,
-      rejected: latest && !latest.grade ? { reason: latest.reason, at: iso(latest.at), by: latest.by, again: !!p?.no && !(p.next && p.next.state !== 3) } : null,
+      rejected: latest && !latest.grade ? { reason: latest.reason, at: iso(latest.at), by: latest.by } : null, again: !!p?.no && !(p.next && p.next.state !== 3),
       text: j?.text ?? null, text_before: j && was && was.text !== j.text ? was.text : null,
       pictures: (j?.pictures ?? []).map(i => ({ small_url: i.small, url: i.url, change: change(was?.media.includes(i.url)) })),
       pictures_gone: j && was ? was.media.filter(url => !files.some(i => i.url === url)).length : 0,
@@ -445,6 +449,7 @@ window.__WORLD__ = (function () {
     if (path === '/domains') return { items: settings.map(({ key, now, spare, at }) => ({ key, now, spare, adopted: !(Date.now() - at < 6000) })) }
     if ((x = path.match(/^\/domains\/(\w+)$/))) {
       const s = need(settings.find(s => s.key === x[1]))
+      if (body.to === s.now) return
       if (s.spare && !s.spare.includes(body.to)) fail(400, 'INVALID_ARGUMENT')
       // The demo cannot look: an address with a 9 in it does not answer.
       if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$|@/.test(body.to) || body.to.includes('9')) fail(409, 'NOT_REACHABLE')
@@ -461,10 +466,10 @@ window.__WORLD__ = (function () {
 
   const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: v.status < 3 ? null : v.duration_sec, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   function kolPost(f) {
-    const { post: p } = f, v = p.live ?? p.no ?? p.next, state = p.live ? (p.hidden ? 6 : 5) : p.no ? 7 : p.next.state
+    const { post: p } = f, v = p.live ?? p.no ?? p.next
     return {
       id: p.id, text: v.text, media_type: v.type, image_small_urls: v.pictures.map(i => i?.small ?? ''), video_url: v.film?.url ?? null, folder: { id: f.id, name: f.name },
-      published_at: p.live ? iso(published(f)) : null, pinned: !!p.pinned, status: state, edit_status: v === p.next ? null : p.next?.state ?? (p.live && p.no ? 7 : null), reason: p.reason,
+      published_at: p.live ? iso(published(f)) : null, pinned: !!p.pinned, status: status(p), edit_status: v === p.next ? null : p.next?.state ?? (p.live && p.no ? 7 : null), reason: p.reason,
     }
   }
   // A new content, whose missing files (null) are on their way.
@@ -566,7 +571,7 @@ window.__WORLD__ = (function () {
     const url = URL.createObjectURL(blob)
     if (kind === 'avatar') {
       target.k.avatar_url = url
-      return void (target.by && note(target.by.name, `换 KOL ${target.k.name} 的头像`))
+      return void (target.by && note(target.by.name, `上传 KOL ${target.k.name} 的新头像`))
     }
     if (kind === 'cover') return void (target.cover_url = url)
     const { f, v, n } = target

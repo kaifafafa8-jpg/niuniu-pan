@@ -176,9 +176,9 @@ func TestAC21_UploadTokensCarryPerFileLimits(t *testing.T) {
 	expectTusErr(t, we.create(forged, 10), http.StatusNotFound, "NOT_FOUND")
 }
 
-// AC22/23: an image post stays invisible and unsavable until its last image is processed, then is
-// published once, with webp files where its URLs point.
-func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
+// AC22/23: an image post stays invisible and unsavable until its last image is processed and a reviewer has passed it, then
+// it is published once, with webp files where its URLs point.
+func TestAC22_ImagePostWaitsWhenAllImagesAreIn(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
@@ -235,7 +235,7 @@ func TestAC22_ImagePostPublishesWhenAllImagesAreIn(t *testing.T) {
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
 }
 
-func TestAC23_VideoPostPublishesAfterTranscode(t *testing.T) {
+func TestAC23_VideoPostWaitsAfterTranscode(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
 	k := we.newKol()

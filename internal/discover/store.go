@@ -32,7 +32,7 @@ type PostRow struct {
 	Text                  string
 	MediaType, MediaCount int
 	Status                int
-	PublishedAt, RankAt   *time.Time // nil when users do not see the post
+	PublishedAt, RankAt   *time.Time // nil unless the post is online (5, 6, 8)
 	PinnedAt              uint64     // Unix microseconds, 0 when not pinned
 	MediaSizes            json.RawMessage
 }

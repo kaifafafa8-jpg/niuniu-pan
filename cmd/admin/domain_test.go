@@ -104,6 +104,24 @@ func setRow(r domains.Row) error {
 	return tx.Commit()
 }
 
+// domainLines is what the log says of the domains, oldest first.
+func domainLines(t *testing.T) (out []string) {
+	t.Helper()
+	rows, err := testDB.Query(`SELECT what FROM logs WHERE staff_id IS NULL AND what LIKE '换域名%' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var what string
+		if err := rows.Scan(&what); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, what)
+	}
+	return out
+}
+
 func dropRow(t *testing.T) {
 	t.Helper()
 	if _, err := testDB.Exec("DELETE FROM domains"); err != nil {
@@ -143,7 +161,11 @@ func TestAC77_SwitchDrive(t *testing.T) {
 		}
 	}
 
+	lines := domainLines(t)
 	mustAdmin(t, "domain", "set", "--drive", "drive-b.example.com")
+	if got := domainLines(t); len(got) != len(lines)+1 || got[len(got)-1] != "换域名：网盘换成 drive-b.example.com" {
+		t.Fatalf("the log says %v", got)
+	}
 	if out, err := admin(t, "domain", "show"); err == nil {
 		t.Fatalf("show is content before the API service has taken the change over:\n%s", out)
 	}
@@ -249,7 +271,7 @@ func TestRule_SetRefusesDeadAddress(t *testing.T) {
 	if err := api.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	before := table(t)
+	before, lines := table(t), len(domainLines(t))
 	for _, args := range [][]string{
 		{"--drive", "drive.dead.invalid"}, {"--drive", "wrong-cert.test"}, {"--drive", "other.example.com"}, {"--drive", "find-b.example.com"}, {"--drive", "drive-c.example.com"},
 		{"--find", "find.dead.invalid"}, {"--find", "drive-a.example.com"}, {"--find", "moved.example.com"},
@@ -258,6 +280,7 @@ func TestRule_SetRefusesDeadAddress(t *testing.T) {
 		{"--drive", " drive-b.example.com"}, {"--drive", ""}, {"--mail", ""}, {"--mail", "help me@example.com"}, {}, {"drive-b.example.com"},
 		// One dead address stops the whole command.
 		{"--drive", "drive-b.example.com", "--static", "static.dead.invalid"}, {"--mail", "help@example.org", "--video", "video.dead.invalid"},
+		{"--drive", before.Drive}, // which it is already
 	} {
 		if err := set(args...); err == nil {
 			t.Errorf("domain set %q was accepted", args)
@@ -265,6 +288,9 @@ func TestRule_SetRefusesDeadAddress(t *testing.T) {
 		if got := table(t); got != before {
 			t.Fatalf("domain set %q changed the table to %+v", args, got)
 		}
+	}
+	if got := domainLines(t); len(got) != lines {
+		t.Fatalf("nothing was changed, and the log says %v", got[lines:])
 	}
 	if err := set("--no-check", "--drive", "https://drive-b.example.com"); err == nil {
 		t.Error("--no-check let an address through that is no bare domain")

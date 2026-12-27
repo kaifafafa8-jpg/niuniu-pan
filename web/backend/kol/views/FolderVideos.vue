@@ -17,7 +17,7 @@ const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
 const { load, more, next, all } = pager(() => `/folders/${props.id}/videos`, videos, error)
 
-poll(load, () => videos.value.some(v => v.status === 2 || v.status === 5))
+poll(load, () => videos.value.some(v => v.status === 2))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(async () => {
   // New videos go last, so uploads still running from an earlier visit are usually on the last page.
@@ -200,7 +200,7 @@ function stopSorting() {
               <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
               <div class="muted note">续传不了就删除后重新上传</div>
             </template>
-            <span v-else :class="{ err: v.reason }">{{ videoStatus[v.status] }}{{ v.reason && `：${v.reason}` }}</span>
+            <span v-else :class="{ err: v.reason }">{{ videoStatus[v.status] }}{{ v.status === 5 ? `，${folder?.post_id ? '' : '发帖并'}通过审核后可见` : v.reason && `：${v.reason}` }}</span>
           </td>
           <td>{{ duration(v.duration_sec) }}</td>
           <td>{{ bytes(v.size_bytes) }}</td>

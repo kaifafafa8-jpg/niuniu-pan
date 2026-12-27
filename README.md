@@ -46,6 +46,7 @@ GRANT SELECT ON niuniu.* TO backup;
 
 -- 下面的要等 API 第一次启动、把表建好之后再执行
 CREATE USER worker IDENTIFIED BY '…';  -- 转码机用
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;  -- 从旧版本升级时，先收回以前给的；GRANT 只会加，不会减
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
 GRANT SELECT, UPDATE ON niuniu.posts TO worker;
 GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
@@ -57,7 +58,7 @@ GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  --
 2. 建一个 RAM 用户给两台服务器用，只授权这一个桶的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`、`oss:ListObjects`。
 3. 桶上绑定 `oss.static` 并上传它的证书。
 4. 加 CDN 域名 `static`，源站选这个桶，打开“阿里云 OSS 私有 Bucket 回源”（STS 方式），打开 HTTPS 并上传 `static` 的证书。
-5. CDN 的“修改出站响应头”加 `Access-Control-Allow-Origin: *`，“是否允许重复”选不允许。先加这一条再放流量：对已经缓存的文件，要刷新缓存才生效。没有它，三个网页里所有图片都是空白。
+5. CDN 的“修改出站响应头”加 `Access-Control-Allow-Origin: *`，“是否允许重复”选不允许。先加这一条再放流量：对已经缓存的文件，要刷新缓存才生效。没有它，所有网页里的图片都是空白。
 6. 缓存时间不用设，桶里的文件自带 `Cache-Control`（一年）。“状态码过期时间”里 404 设为 0 秒，否则一个文件在存好之前被人访问过，之后一段时间都打不开。
 7. 打开“忽略参数”：不然在地址后面随便加个 `?1`，就能绕过缓存去刷 OSS 的回源流量。
 8. 设“用量封顶”（按天的流量）和费用预警。封顶会把域名下线，所有图片一起消失，所以要设得比正常用量高一个数量级，只用来挡盗刷；监控有约 10 分钟延迟，这段时间照样计费。
@@ -307,7 +308,7 @@ admin domain set --drive <备用的 drive>   # find、static、video、求助邮
 sleep 10; admin domain show                # 三处一致才算换好
 ```
 
-换了 drive 之后：重新出描述文件和安装包，换掉下载页和求助邮箱里的；旧的 drive 永远不放手（契约“部署”第 9 条）；再接一个新的备用域名。换了 static 之后，把两台机器的 `OSS_HOST` 换成 `oss.<当前的 static>` 并重启两个程序，转码机上 `ossutil config` 的 endpoint 也换成它；做完之前旧的 static 不能放手，否则图片存不进去，备份也停了。
+换了 drive 之后：重新出描述文件和安装包，换掉下载页和求助邮箱里的；旧的 drive 永远不放手（契约“部署”第 9 条）；再接一个新的备用域名。换下来的 find、static、video 要放手，先从契约“部署”第 9 条列的每一处删掉，三个后台的 CSP（`niuniu-backend.inc`）也在内。换了 static 之后，把两台机器的 `OSS_HOST` 换成 `oss.<当前的 static>` 并重启两个程序，转码机上 `ossutil config` 的 endpoint 也换成它；做完之前旧的 static 不能放手，否则图片存不进去，备份也停了。
 
 换 backup 不用这条命令，两个不能同时换，要隔 30 天（契约“部署”第 11 条）。backup 域名：新的先解析到自己的 IP、申请证书、在 Nginx 里加一段和 `backup` 一样的（默认站点里也加上这个 IP），再写在 `BACKUP_HOSTS` 的第一个，旧的留在后面，重启 API 服务。备份桶：改 `BACKUP_BUCKET`，重启。换完用 `admin domain show` 看，三处一致才算换好。
 
@@ -477,7 +478,7 @@ npm test
 
 部署在 `https://find/`，每一个 find 都是同一份产物。
 
-端到端测试（验收标准 48–50、56、57、67、68 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成。和外壳一样，`npm test` 自己构建一份：
+端到端测试（验收标准 48–50、56、57、67、68、108 的页面部分）在无头 Chromium 里跑正式构建的网页，外壳和接口是内存里的替身，视频由 ffmpeg 生成。和外壳一样，`npm test` 自己构建一份：
 
 ```sh
 npx playwright install --with-deps chromium

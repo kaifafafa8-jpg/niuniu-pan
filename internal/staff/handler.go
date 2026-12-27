@@ -2,8 +2,6 @@ package staff
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
 // Office is one of the three back offices. Its name is hashed along with its tokens, so that the token an admin gets in
@@ -165,7 +164,7 @@ func (h *Handler) Login(o Office) http.HandlerFunc {
 			t := ticket{office: o.name, step: "password", account: acc, name: name}
 			if acc.Secret != nil {
 				t.step = "code"
-				if t.secret, err = h.open(o.who, acc.ID, acc.Secret); err != nil {
+				if t.secret, err = sign.Open(h.SecretKey, acc.Secret, o.who.row(acc.ID)); err != nil {
 					return nil, err
 				}
 			}
@@ -185,6 +184,10 @@ func (h *Handler) Password(o Office) http.HandlerFunc {
 				return nil, httpx.ErrUnauthenticated
 			}
 			if utf8.RuneCountInString(req.Password) < 12 || len(req.Password) > 72 { // bcrypt takes no more
+				return nil, httpx.InvalidArgument("password")
+			}
+			// Whoever sent the temporary password knows it, and it stands in a chat.
+			if bcrypt.CompareHashAndPassword([]byte(t.account.Hash), []byte(req.Password)) == nil {
 				return nil, httpx.InvalidArgument("password")
 			}
 			hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptCost)
@@ -223,10 +226,8 @@ func (h *Handler) Code(o Office) http.HandlerFunc {
 			now := h.Now().UTC().Truncate(time.Second)
 			var err error
 			if t.step == "bind" {
-				var sealed []byte
-				if sealed, err = h.seal(o.who, t.account.ID, t.secret); err == nil {
-					ok, err = h.Store.bind(r.Context(), o.who, t.account.ID, t.account.Hash, t.newHash, sealed, step, o.hash(token), now)
-				}
+				sealed := sign.Seal(h.SecretKey, t.secret, o.who.row(t.account.ID))
+				ok, err = h.Store.bind(r.Context(), o.who, t.account.ID, t.account.Hash, t.newHash, sealed, step, o.hash(token), now)
 			} else {
 				ok, err = h.Store.login(r.Context(), o.who, t.account.ID, t.account.Hash, step, o.hash(token), now)
 			}
@@ -281,35 +282,5 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// seal and open tie a secret to its row: copied to another account it does not open.
-func (h *Handler) seal(a Accounts, id uint64, secret []byte) ([]byte, error) {
-	aead, err := h.aead()
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	rand.Read(nonce)
-	return aead.Seal(nonce, nonce, secret, a.row(id)), nil
-}
-
-func (h *Handler) open(a Accounts, id uint64, sealed []byte) ([]byte, error) {
-	aead, err := h.aead()
-	if err != nil {
-		return nil, err
-	}
-	n := aead.NonceSize()
-	if len(sealed) < n {
-		return nil, errors.New("totp_secret is too short")
-	}
-	return aead.Open(nil, sealed[:n], sealed[n:], a.row(id))
-}
-
-func (h *Handler) aead() (cipher.AEAD, error) {
-	block, err := aes.NewCipher(h.SecretKey)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
-}
-
+// row is what the secret of an account is sealed with: copied to another account it does not open.
 func (a Accounts) row(id uint64) []byte { return []byte(a.table + "|" + strconv.FormatUint(id, 10)) }

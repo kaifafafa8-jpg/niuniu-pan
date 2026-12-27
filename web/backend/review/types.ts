@@ -9,12 +9,13 @@ export type Item = {
   kol: { id: string; name: string; avatar_url: string | null }
   waiting_since: string | null
   publish_at: string | null // not online: the publish time it has once all of it passes
+  status: number | null // of the post that has this folder, as in the table posts; 7: turned down, null: there is none
   live: { published_at: string; grade: number } | null // what users see now
   hidden: 'kol' | 'stopped' | null // online and yet not shown: by the KOL, or because the KOL was stopped with all posts
   saves: number // users who have the folder in their drive
-  // The last verdict, if it was a no. again: what it turned down can be put back into the queue as it is.
-  rejected: { reason: string; at: string; by: string; again: boolean } | null
-  text: string | null // null: the folder has no post
+  rejected: { reason: string; at: string; by: string } | null // the last verdict, if it was a no
+  again: boolean // what was turned down last can be put back into the queue as it is
+  text: string | null // null as status is
   text_before: string | null // only if it is different
   pictures: Picture[]
   pictures_gone: number // of the last time, no longer there
@@ -25,7 +26,7 @@ export type Item = {
 }
 type Change = 'new' | 'same' | null
 export type Picture = { small_url: string; url: string; change: Change }
-export type Film = { url: string; poster_url: string | null; change: Change }
+type Film = { url: string; poster_url: string | null; change: Change }
 export type Video = {
   id: string; title: string; duration_sec: number; cover_url: string | null; change: Change
   reason: string | null // turned down, and why

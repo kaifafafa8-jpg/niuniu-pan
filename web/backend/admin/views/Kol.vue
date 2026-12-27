@@ -102,7 +102,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
 
   <dialog v-if="kol" ref="stopping">
     <h3>停用「{{ kol.name }}」</h3>
-    <p>他马上被退出，不能再登录和发帖，等审核的内容也先撤下。随时可以恢复。</p>
+    <p>他马上被退出，不能再登录和发帖，等审核的内容先不审。随时可以恢复，恢复后接着排队。</p>
     <p>
       <label class="choice"><input v-model="hide" type="radio" :value="false" />他已经发布的帖子照常显示</label><br />
       <label class="choice"><input v-model="hide" type="radio" :value="true" />他的帖子一起隐藏</label>

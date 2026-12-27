@@ -17,8 +17,7 @@ export const router = createRouter({
 // The name and the face go along, so the page has them at once. The page asks the server for the KOL, which counts as
 // having seen what is new.
 export function openKol({ id, name, avatar_url }: Author) {
-  const known = followed.value?.find(k => k.id === id)
-  if (known) known.has_new = false
+  if (followed.value?.some(k => k.id === id && k.has_new)) followed.value = followed.value.map(k => (k.id === id ? { ...k, has_new: false } : k))
   router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
 }
 

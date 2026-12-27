@@ -22,7 +22,7 @@ async function act(what: () => Promise<unknown>, said: string) {
     failed.value = false
     refresh()
   } catch (e) {
-    message.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有改成：这条刚有变化，或者已经是这样了。现在是最新的' : errorText(e)
+    message.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有改成：这条刚有变化，或者已经是这样了，现在是最新的；KOL 已停用的要先恢复账号' : errorText(e)
     failed.value = true
   }
   await load().catch(() => {}) // what went wrong is on the screen already
@@ -43,7 +43,7 @@ const again = () => act(() => api('POST', `/folders/${id}/again`, { version: ite
 
 <template>
   <ItemView v-if="item" :key="item.version" :item="item" @verdict="verdict" @mark="mark">
-    <template #left><button @click="$router.back()">返回</button>　<button v-if="item.rejected?.again" @click="again">放回待审核</button>　<span :class="{ err: failed }">{{ message }}</span></template>
+    <template #left><button @click="$router.back()">返回</button>　<button v-if="item.again" @click="again">放回待审核</button>　<span :class="{ err: failed }">{{ message }}</span></template>
   </ItemView>
   <p v-else-if="message" class="page"><button @click="$router.back()">返回</button>　<span class="err">{{ message }}</span></p>
 </template>

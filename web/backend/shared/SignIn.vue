@@ -42,7 +42,7 @@ async function submit() {
     password.value = again.value = code.value = ''
     step.value = answer.step
   } catch (e) {
-    error.value = errorText(e)
+    error.value = e instanceof ApiError && e.code === 'RATE_LIMITED' ? '试的次数太多了，请 10 分钟后再试' : errorText(e)
     code.value = ''
     if (e instanceof ApiError && e.code === 'UNAUTHENTICATED') {
       step.value = 'login' // too slow, or reset or stopped meanwhile
@@ -53,7 +53,7 @@ async function submit() {
   }
 }
 // The sixth digit is the last one: nobody should have to look for the button.
-watch(code, c => c.length === 6 && submit())
+watch(code, c => /^\d{6}$/.test(c) && !busy.value && submit())
 const focus = () => nextTick(() => form.value?.querySelector('input')?.focus())
 onMounted(focus)
 watch(step, focus)

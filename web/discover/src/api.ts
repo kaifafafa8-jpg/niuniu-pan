@@ -45,11 +45,11 @@ export const follows = (id: string) => !!followed.value?.some(k => k.id === id)
 // that orders them: a face must not jump away under the finger because its dot has gone.
 export async function loadFollowed() {
   if (!token.value) return
-  const before = followChanges.value
+  const before = followed.value
   await followsSent()
   const list = await request<{ items: (Kol & { has_new: boolean })[] }>('GET', '/follows').catch(() => null)
-  // Not over a change made meanwhile: the answer may be from before it.
-  if (list && before === followChanges.value) followed.value = list.items.sort((a, b) => Number(b.has_new) - Number(a.has_new))
+  // Not over a change made meanwhile, each of which makes a new array: the answer may be from before it.
+  if (list && before === followed.value) followed.value = list.items.sort((a, b) => Number(b.has_new) - Number(a.has_new))
 }
 watch(token, loadFollowed)
 

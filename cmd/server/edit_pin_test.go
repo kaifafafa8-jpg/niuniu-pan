@@ -863,17 +863,31 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 		users = append(users, e.createUser())
 		reviewers = append(reviewers, e.newStaff("review"))
 	}
-	crowd := func(d time.Duration, do func(w int, r *rand.Rand)) {
-		stop := time.Now().Add(d)
+	// crowd goes on for the time d, and on a slow machine until each of these has gone through once.
+	crowd := func(d time.Duration, names string, do func(w int, r *rand.Rand)) {
+		start := time.Now()
+		missing := func() (out []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, name := range strings.Split(names, ",") {
+				if count[name] == 0 {
+					out = append(out, name)
+				}
+			}
+			return out
+		}
 		var wg sync.WaitGroup
 		for w := range 16 {
 			wg.Go(func() {
-				for r := rand.New(rand.NewPCG(1, uint64(w))); time.Now().Before(stop) && !t.Failed(); {
+				for r := rand.New(rand.NewPCG(1, uint64(w))); !t.Failed() && time.Since(start) < time.Minute && (time.Since(start) < d || missing() != nil); {
 					do(w, r)
 				}
 			})
 		}
 		wg.Wait()
+		if m := missing(); m != nil {
+			t.Errorf("no %q went through: %v", m, count)
+		}
 	}
 	postOf := func(folder string) string {
 		return idOf(`SELECT COALESCE(MAX(id), 0) FROM posts WHERE folder_id = ?`, folder)
@@ -889,7 +903,7 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 
 	// Every new version throws the last one's row away and inserts one with the same edit_of: with a UNIQUE index on edit_of
 	// this often deadlocks.
-	crowd(3*time.Second, func(_ int, r *rand.Rand) {
+	crowd(3*time.Second, "edit,text", func(_ int, r *rand.Rand) {
 		id := postOf(f[r.IntN(folders)])
 		if r.IntN(2) == 0 {
 			edit("edit", id, "e", 1, 1, 0)
@@ -898,7 +912,7 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 		}
 	})
 
-	crowd(5*time.Second, func(w int, r *rand.Rand) {
+	crowd(5*time.Second, "save,unsave,stop,whole edit,pin,hide,delete,post,delete video,judge,change,again,video", func(w int, r *rand.Rand) {
 		folder := f[r.IntN(folders)]
 		id := postOf(folder)
 		switch {
@@ -963,11 +977,6 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 			testDB.Exec(`UPDATE posts SET status = 4 WHERE id = ? AND status = 1`, id)
 		}
 	})
-	for _, name := range []string{"save", "unsave", "stop", "whole edit", "edit", "text", "pin", "hide", "delete", "post", "delete video", "judge", "change", "again", "video"} {
-		if count[name] == 0 {
-			t.Errorf("no %q went through: %v", name, count)
-		}
-	}
 	for _, folder := range f {
 		if n := e.rows(`folder_id = ?`, folder); n > 1 {
 			t.Errorf("%d posts on one folder", n)
@@ -1029,11 +1038,26 @@ func TestRule_LostSwapAnswer(t *testing.T) {
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
 	id := e.livePost(k, f, 1, 3)
+	before := e.kolPostByFolder(k, f)
 	e.edit(k, id, "", 1, 2, 0, 1)
 	edit := e.editRow(id)
 	body := e.verdict(f, 4, nil)
-	db.setFault(failOnce(commit, true))
+
+	// It fails after the new version has taken the old one's place: neither that nor anything else has happened.
+	records := e.verdictRows(f) + e.text(`SELECT COUNT(*) FROM logs`)
+	db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool { return strings.HasPrefix(q, "INSERT INTO verdicts") }, false))
 	st, out := e.do(call{method: "PUT", path: "/api/v1/review/queue/" + f, token: e.reviewer.token, body: body})
+	expectErr(t, st, out, http.StatusInternalServerError, "INTERNAL")
+	db.setFault(nil)
+	time.Sleep(50 * time.Millisecond) // a wrong clean-up runs in the background
+	e.expectUntouched(k, f, before, 4.0)
+	e.media(before)
+	if after := e.verdictRows(f) + e.text(`SELECT COUNT(*) FROM logs`); after != records || len(e.static.Keys(e.postPrefix(edit))) != 4 {
+		t.Fatalf("records %s, before %s; %d files of the edit", after, records, len(e.static.Keys(e.postPrefix(edit))))
+	}
+
+	db.setFault(failOnce(commit, true))
+	st, out = e.do(call{method: "PUT", path: "/api/v1/review/queue/" + f, token: e.reviewer.token, body: body})
 	expectErr(t, st, out, http.StatusInternalServerError, "INTERNAL")
 	db.setFault(nil)
 	time.Sleep(50 * time.Millisecond) // a wrong clean-up runs in the background

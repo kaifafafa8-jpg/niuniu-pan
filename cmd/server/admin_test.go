@@ -105,7 +105,7 @@ func TestRule_AdminSetsAvatar(t *testing.T) {
 }
 
 // AC105, and what each figure counts: a folder once, at the time it was first sent in, with the verdict that stands now.
-func TestRule_StatsCountFolderOnce(t *testing.T) {
+func TestAC105_StatsCountFolderOnce(t *testing.T) {
 	e := newEnv(t)
 	boss, k, u := e.newStaff("admin"), e.newKol(), e.createUser()
 	e.exec(`UPDATE kols SET last_login_at = ? WHERE id = ?`, e.now, k.id)
@@ -336,7 +336,7 @@ func TestAC106_DomainPage(t *testing.T) {
 }
 
 // AC107: what is done in the two offices is in one book, one line each, and what fails is not.
-func TestRule_LogWithWrite(t *testing.T) {
+func TestAC107_LogWithWrite(t *testing.T) {
 	e := newEnv(t)
 	boss, k := e.newStaff("admin"), e.newKol()
 	reviewer := e.newStaff("review")
@@ -368,7 +368,7 @@ func TestRule_LogWithWrite(t *testing.T) {
 		{boss, "POST", "/kols", func() any { return map[string]any{"account": k.account + "b", "name": "小明"} }, 409, ""},
 		{boss, "PATCH", "/kols/" + k.id, func() any { return map[string]any{"name": kol, "fans_base": 5} }, 200, "修改 KOL " + kol + " 的资料，冷启动粉丝 5"},
 		{boss, "PATCH", "/kols/999999999", func() any { return map[string]any{"name": "x"} }, 404, ""},
-		{boss, "POST", "/kols/" + k.id + "/avatar-upload", nil, 200, "换 KOL " + kol + " 的头像"},
+		{boss, "POST", "/kols/" + k.id + "/avatar-upload", nil, 200, "上传 KOL " + kol + " 的新头像"},
 		{boss, "POST", "/kols/999999999/avatar-upload", nil, 404, ""},
 		{boss, "POST", "/kols/" + k.id + "/reset", nil, 200, "重置 KOL " + kol + " 的密码和二步验证"},
 		{boss, "POST", "/kols/999999999/reset", nil, 404, ""},

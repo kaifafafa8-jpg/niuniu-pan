@@ -192,6 +192,7 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		URLs:        urls,
 		PostDirKey:  sign.Key(cfg.signMaster, "post-dir"),
 		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
+		CursorKey:   sign.Key(cfg.signMaster, "cursor"),
 		AuthFails:   authFails,
 	}
 	mux := http.NewServeMux()

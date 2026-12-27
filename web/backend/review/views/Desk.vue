@@ -3,17 +3,17 @@
 // a look at the other pages.
 const skipped = ref<string[]>([])
 watch(queue, q => {
-  if (q) return
-  skipped.value = [] // logged out
-  refused.value = undefined
+  // One that is gone starts anew when it comes back.
+  skipped.value = skipped.value.filter(id => q?.items.some(i => i.id === id))
+  if (!q) refused.value = undefined // logged out
 })
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ApiError, api, errorText } from '../../shared/client'
 import { gradeName } from '../../shared/grades'
-import { keys } from '../../shared/keys'
+import { keys } from '../keys'
 import { held, hold, queue, refresh, refused, send, shown, takeBack, waiting, type Waiting } from '../queue'
 import type { Item, Verdict } from '../types'
 import ItemView from './ItemView.vue'
@@ -23,7 +23,19 @@ const name = (i: Item) => `${i.kol.name}：${i.text?.trim().slice(0, 14) || i.fo
 
 const item = shallowRef<Item>()
 const marks = shallowRef<Verdict['videos']>({}) // what this reviewer had said about its videos, when it comes back
-const notice = ref('')
+const notice = ref('') // what has happened since the last verdict
+const say = (words: string) => notice.value.includes(words) || (notice.value += words)
+const trouble = ref('') // the next one could not be read
+
+// Set when the page itself puts another item on the screen: a key or a click meant for the one before must not judge what
+// the reviewer has not seen. Until the reviewer says so, by the button that has the focus, nothing here takes a verdict.
+const locked = ref(false)
+const go = useTemplateRef('go')
+watch(go, button => button?.focus())
+function carryOn() {
+  locked.value = false
+  notice.value = ''
+}
 
 // What another reviewer has on the screen is left to them.
 const turn = computed(() => {
@@ -41,7 +53,7 @@ let ahead: { key: string; item: Promise<Item | void> } | undefined
 // Shows this item, or with none given the one that has waited longest.
 let version = '' // of what is shown, or on its way to the screen
 let asked = 0
-async function open(q: Waiting | undefined = turn.value[0], before: Verdict['videos'] = {}) {
+async function open(q: Waiting | undefined = turn.value[0]) {
   const n = ++asked
   item.value = undefined
   shown.value = q?.id
@@ -50,7 +62,7 @@ async function open(q: Waiting | undefined = turn.value[0], before: Verdict['vid
   try {
     const next = (ahead?.key === key(q) && (await ahead.item)) || (await fetchItem(q))
     if (n !== asked) return // meanwhile another one was asked for
-    show(next, before)
+    show(next)
     refresh() // the others are told
     const after = rest.value[0]
     ahead = after && { key: key(after), item: fetchItem(after).catch(() => {}) }
@@ -58,11 +70,12 @@ async function open(q: Waiting | undefined = turn.value[0], before: Verdict['vid
     if (n !== asked) return
     shown.value = undefined // tried again with the next answer of the queue
     // NOT_FOUND: gone from the queue since it was read.
-    if (!same(e, 'NOT_FOUND')) notice.value = errorText(e)
+    if (!same(e, 'NOT_FOUND')) trouble.value = errorText(e)
   }
 }
-function show(it: Item, before: Verdict['videos']) {
+function show(it: Item, before: Verdict['videos'] = {}) {
   item.value = it
+  trouble.value = ''
   marks.value = before
   shown.value = it.id
   version = it.version
@@ -73,7 +86,8 @@ function check() {
   if (!shown.value) return void open()
   const now = waiting.value.find(q => q.id === shown.value)
   if (now?.version === version) return
-  notice.value = now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，或者 KOL 正在改、已经删掉。已换下一条。'
+  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，或者 KOL 正在改、已经删掉。已换下一条。')
+  locked.value = true
   open(now)
 }
 watch(waiting, check)
@@ -90,9 +104,18 @@ watch(refused, r => {
   refused.value = undefined
   const q = waiting.value.find(w => w.id === r.item.id)
   const why = same(r.error, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(r.error)
-  notice.value = `「${name(r.item)}」的结果没有生效：${why}。${q ? '请重新审这一条。' : '它已经不在待审核里了。'}`
-  if (q) open(q, q.version === r.item.version ? r.verdict.videos : {})
+  say(`「${name(r.item)}」的结果没有生效：${why}。${q ? '请重新审。' : '它已经不在待审核里了。'}`)
+  locked.value ||= !!q
+  if (q?.version === r.item.version) bring(r)
+  else if (q) open(q)
 }, { immediate: true })
+
+// Back on the screen as it was, without asking the server.
+function bring({ item, verdict }: { item: Item; verdict: Verdict }) {
+  asked++
+  show(item, verdict.videos)
+  refresh()
+}
 
 function judge(verdict: Verdict) {
   notice.value = ''
@@ -101,16 +124,14 @@ function judge(verdict: Verdict) {
 }
 
 function undo() {
-  const given = takeBack()
+  const given = !locked.value && takeBack()
   if (!given) return
   notice.value = ''
-  asked++
-  show(given.item, given.verdict.videos)
-  refresh()
+  bring(given)
 }
 
 function skip() {
-  if (!item.value || !rest.value.length) return
+  if (locked.value || !item.value || !rest.value.length) return
   const { id } = item.value
   skipped.value = [...skipped.value.filter(s => s !== id), id]
   notice.value = ''
@@ -120,27 +141,28 @@ keys({ KeyS: skip, KeyZ: undo })
 </script>
 
 <template>
-  <p v-if="notice" class="strip" role="status">{{ notice }}</p>
-  <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" :before="marks" desk @verdict="judge">
+  <p v-if="notice || trouble" class="strip" role="status">{{ notice }}{{ trouble }}<button v-if="locked" ref="go" @click="carryOn">知道了<kbd>回车</kbd></button></p>
+  <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" :before="marks" desk :locked="locked" @verdict="judge">
     <template #left>
       <p v-if="held" class="last" :class="{ err: !held.verdict.grade }">
         <span>上一条{{ held.verdict.grade ? `定为 ${gradeName(held.verdict.grade)}` : `不通过：${held.verdict.reason}` }}，10 秒后生效</span><small>{{ name(held.item) }}</small>
       </p>
     </template>
     <template #right>
-      <button v-if="held" @click="undo">撤销上一条<kbd>Z</kbd></button>
-      <button :disabled="!rest.length" @click="skip">跳过<kbd>S</kbd></button>
+      <button v-if="held" :disabled="locked" @click="undo">撤销上一条<kbd>Z</kbd></button>
+      <button :disabled="locked || !rest.length" @click="skip">跳过<kbd>S</kbd></button>
     </template>
   </ItemView>
   <div v-else-if="queue && !turn.length" class="none">
     <h2>{{ waiting.length ? '剩下的都有人在看' : '都审完了' }}</h2>
     <p class="muted">有新的会自动出现在这里。</p>
-    <button v-if="held" @click="undo">撤销上一条<kbd>Z</kbd></button>
+    <button v-if="held" :disabled="locked" @click="undo">撤销上一条<kbd>Z</kbd></button>
   </div>
 </template>
 
 <style>
 .strip { flex: none; margin: 0; padding: 6px 16px; background: var(--clay); color: #fff; text-align: center; }
+.strip button { margin-left: 12px; }
 .last { display: grid; margin: 0; line-height: 1.4; }
 .last * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .last small { color: var(--muted); }

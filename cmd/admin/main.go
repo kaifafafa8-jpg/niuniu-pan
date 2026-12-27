@@ -145,23 +145,6 @@ func report(stdout io.Writer, err error, ok string) error {
 	return err
 }
 
-// write does something and puts it into the log, both or neither, as the admin office does.
-func write(ctx context.Context, db *sql.DB, now time.Time, do func(tx *sql.Tx) (what string, err error)) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	what, err := do(tx)
-	if err == nil {
-		err = staff.Log(ctx, tx, 0, what, now)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // staffCommand is the only way to the first admin and to the accounts of admins.
 func staffCommand(ctx context.Context, db *sql.DB, stdout io.Writer, command, account, name string, now time.Time) error {
 	if command == "create" && !staff.ValidAccount(account) {
@@ -171,9 +154,9 @@ func staffCommand(ctx context.Context, db *sql.DB, stdout io.Writer, command, ac
 		return errors.New("--name must be 1-32 characters")
 	}
 	said := "stopped, its login ended"
-	err := write(ctx, db, now, func(tx *sql.Tx) (string, error) {
+	err := staff.Write(ctx, db, 0, now, func(tx *sql.Tx) (string, error) {
 		if command == "create" {
-			_, password, err := staff.CreateStaff(ctx, tx, account, name, true, now)
+			password, err := staff.CreateStaff(ctx, tx, account, name, true, now)
 			said = "admin created, temporary password (shown once): " + password
 			return "创建管理员 " + name + "（" + account + "）", err
 		}

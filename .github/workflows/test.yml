@@ -43,7 +43,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       # A KOL must not learn that there are grades.
-      - run: "! grep -rqE '夯|顶级|人上人|NPC' kol/dist"
+      - run: "! grep -rqiE 'grade|夯|顶级|人上人|NPC' kol/dist"
       - run: npx playwright install --with-deps chromium
       - run: npm test
   shell-web:

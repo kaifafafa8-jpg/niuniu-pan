@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 )
 
 // domainShow prints the table and compares it with what phones are told. It fails while they differ: the API service
@@ -87,17 +89,19 @@ func domainSet(ctx context.Context, db *sql.DB, fs *flag.FlagSet, args []string,
 	}
 	if cur != nil {
 		next = domains.Changes(*cur, next)
-		if !*noCheck {
-			if err := domains.Reach(ctx, cur.List, next); err != nil {
-				return fmt.Errorf("nothing was changed: %w", err)
-			}
+	}
+	what := next.Said()
+	switch {
+	case *noCheck:
+		what = cmp.Or(what, "换域名") + "（没有检查，清单重新签）"
+	case what == "":
+		return errors.New("nothing was changed: the table has these values already")
+	case cur != nil:
+		if err := domains.Reach(ctx, cur.List, next); err != nil {
+			return fmt.Errorf("nothing was changed: %w", err)
 		}
 	}
-	return write(ctx, db, now, func(tx *sql.Tx) (string, error) {
-		what := next.Said()
-		if *noCheck {
-			what += "（没有检查，清单重新签）"
-		}
+	return staff.Write(ctx, db, 0, now, func(tx *sql.Tx) (string, error) {
 		return what, domains.Set(ctx, tx, next, *noCheck)
 	})
 }

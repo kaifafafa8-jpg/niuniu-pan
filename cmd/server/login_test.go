@@ -38,11 +38,12 @@ func (e *env) newMember(office string) *member {
 		e.t.Fatal(err)
 	}
 	defer tx.Rollback()
-	var id uint64
+	table := "staff"
 	if office == "kol" {
-		id, m.password, err = staff.CreateKol(context.Background(), tx, m.account, "somebody", 0, e.now)
+		table = "kols"
+		m.password, err = staff.CreateKol(context.Background(), tx, m.account, "somebody", 0, e.now)
 	} else {
-		id, m.password, err = staff.CreateStaff(context.Background(), tx, m.account, "somebody", office == "admin", e.now)
+		m.password, err = staff.CreateStaff(context.Background(), tx, m.account, "somebody", office == "admin", e.now)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -50,7 +51,7 @@ func (e *env) newMember(office string) *member {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	m.id = fmt.Sprint(id)
+	m.id = e.text(`SELECT id FROM `+table+` WHERE account = ?`, m.account)
 	return m
 }
 
@@ -183,7 +184,7 @@ func TestAC82_FirstLoginSetsPasswordAndPhone(t *testing.T) {
 			e := newEnv(t)
 			m := e.newMember(office)
 			ticket := m.enter("password")
-			for _, short := range []string{"", "eleven char", strings.Repeat("中", 25)} { // the last is 75 bytes
+			for _, short := range []string{"", "eleven char", strings.Repeat("中", 25), m.password} { // 75 bytes; what the admin has read
 				st, out := m.step("/password", map[string]string{"ticket": ticket, "password": short})
 				expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 				if out["error"].(map[string]any)["field"] != "password" {
@@ -325,7 +326,7 @@ func TestRule_TotpSecretSealed(t *testing.T) {
 
 // A reset, a stop, or the end of its ten minutes ends a login at whatever step it is; until the phone is bound the
 // account waits for its first login (AC84).
-func TestRule_ResetKillsTicket(t *testing.T) {
+func TestAC84_ResetKillsTicket(t *testing.T) {
 	e := newEnv(t)
 	boss := e.newStaff("admin")
 	m := e.newMember("review")
@@ -471,7 +472,7 @@ func TestRule_BackOfficeSharesTheIPBudget(t *testing.T) {
 }
 
 // AC86: a token is good in the office that gave it, and an account has one.
-func TestRule_TokenPerOffice(t *testing.T) {
+func TestAC86_TokenPerOffice(t *testing.T) {
 	e := newEnv(t)
 	boss, reviewer := e.newMember("admin"), e.newMember("review")
 	tokens := map[string]string{"admin": boss.begin(), "review": reviewer.begin(), "kol": e.newKol().token}

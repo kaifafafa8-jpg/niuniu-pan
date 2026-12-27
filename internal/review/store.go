@@ -182,23 +182,20 @@ func (s *Store) Folder(ctx context.Context, id uint64) (f *folder, last, latest 
 		err = ErrNotFound
 	}
 	if err == nil {
-		last, latest, err = verdicts(ctx, s.DB, id)
+		latest, err = lastVerdict(ctx, s.DB, id, kindChange)
+	}
+	if err == nil {
+		last, err = lastVerdict(ctx, s.DB, id, kindChange-1)
 	}
 	return folders[id], last, latest, err
 }
 
-func verdicts(ctx context.Context, q queryer, folderID uint64) (last, latest *verdict, err error) {
-	if latest, err = lastVerdict(ctx, q, folderID, kindChange+1); err == nil && latest != nil {
-		last, err = lastVerdict(ctx, q, folderID, kindChange)
-	}
-	return last, latest, err
-}
-
-func lastVerdict(ctx context.Context, q queryer, folderID uint64, below int) (*verdict, error) {
+// lastVerdict is the last one on a folder of a kind up to max, nil if there is none.
+func lastVerdict(ctx context.Context, q queryer, folderID uint64, max int) (*verdict, error) {
 	v := verdict{FolderID: folderID}
 	var media, videos []byte
 	err := q.QueryRowContext(ctx, `SELECT v.id, v.kind, v.grade, v.reason, v.text, v.media, v.videos, v.sent_at, v.created_at, s.name
-		FROM verdicts v JOIN staff s ON s.id = v.staff_id WHERE v.folder_id = ? AND v.kind < ? ORDER BY v.id DESC LIMIT 1`, folderID, below).
+		FROM verdicts v JOIN staff s ON s.id = v.staff_id WHERE v.folder_id = ? AND v.kind <= ? ORDER BY v.id DESC LIMIT 1`, folderID, max).
 		Scan(&v.ID, &v.Kind, &v.Grade, &v.Reason, &v.Text, &media, &videos, &v.SentAt, &v.CreatedAt, &v.By)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -265,7 +262,7 @@ func (s *Store) Judge(ctx context.Context, folderID uint64, version string, grad
 			return 0, httpx.InvalidArgument("videos")
 		}
 	}
-	_, latest, err := verdicts(ctx, tx, folderID)
+	latest, err := lastVerdict(ctx, tx, folderID, kindChange)
 	if err != nil {
 		return 0, err
 	}
@@ -378,7 +375,7 @@ func SetPublishedAt(ctx context.Context, tx *sql.Tx, folderID, postID uint64) er
 	return err
 }
 
-// Change is a verdict given later, on the post as it stands: another grade, a takedown, or its end. A folder that users
+// Change is a verdict given later, on the post as it stands: another grade, a takedown, or back online. A folder that users
 // have saved can be taken down whatever its KOL has done with the post since: deleted it, or begun another.
 func (s *Store) Change(ctx context.Context, folderID uint64, version string, grade int, reason *string, staffID uint64, now time.Time) error {
 	tx, f, err := s.lock(ctx, folderID)
@@ -389,7 +386,7 @@ func (s *Store) Change(ctx context.Context, folderID uint64, version string, gra
 	if f.version() != version {
 		return ErrInvalidState
 	}
-	last, _, err := verdicts(ctx, tx, folderID)
+	last, err := lastVerdict(ctx, tx, folderID, kindChange-1)
 	if err != nil {
 		return err
 	}
@@ -485,7 +482,11 @@ func (s *Store) Again(ctx context.Context, folderID uint64, version string, staf
 		return err
 	}
 	defer tx.Rollback()
-	p := f.refused()
+	latest, err := lastVerdict(ctx, tx, folderID, kindChange)
+	if err != nil {
+		return err
+	}
+	p := f.refused(latest)
 	if p == nil || f.version() != version {
 		return ErrInvalidState
 	}
@@ -499,12 +500,15 @@ func (s *Store) Again(ctx context.Context, folderID uint64, version string, staf
 	return tx.Commit()
 }
 
-// refused is what Again can put back. Nothing while a newer version is on its way or waits already.
-func (f *folder) refused() *post {
+// refused is what Again can put back. Nothing while a newer version is on its way or waits already. With the post and its
+// edit both turned down it is the one that was last: the edit if the last verdict was on what the KOL sent in then.
+func (f *folder) refused(latest *verdict) *post {
+	post := f.Post != nil && f.Post.Status == discover.StatusRefused
+	edit := f.Edit != nil && f.Edit.Status == discover.StatusRefused
 	switch {
-	case f.Edit != nil && f.Edit.Status == discover.StatusRefused:
+	case edit && (!post || latest.Kind != kindChange && latest.SentAt.Equal(f.Edit.CreatedAt)):
 		return f.Edit
-	case f.Post != nil && f.Post.Status == discover.StatusRefused && (f.Edit == nil || f.Edit.Status == discover.StatusFailed):
+	case post && (edit || f.Edit == nil || f.Edit.Status == discover.StatusFailed):
 		return f.Post
 	}
 	return nil
@@ -582,7 +586,7 @@ func (s *Store) Live(ctx context.Context, after *liveRow, limit int) ([]liveRow,
 	return out, err
 }
 
-// Film is what playing a video of a folder takes; nil unless it is transcoded.
+// Film is what playing a video of a folder takes. ErrNotFound unless it is transcoded.
 func (s *Store) Film(ctx context.Context, videoID uint64) (playlist string, key []byte, err error) {
 	err = s.DB.QueryRowContext(ctx, `SELECT playlist, enc_key FROM videos WHERE id = ? AND status IN (3, 5, 6)`, videoID).Scan(&playlist, &key)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -4,8 +4,8 @@ import { api, errorText } from './client'
 import { bys, periodName, type By, type Figures } from './figures'
 import FiguresTable from './Figures.vue'
 
-// The figures of one KOL, period by period: for the KOL, and with the grades for the admin.
-const { path } = defineProps<{ path: string; grades?: { name: string }[] }>()
+// The figures of one KOL, period by period: for the KOL, and with extra columns for the admin.
+const { path } = defineProps<{ path: string; extra?: { name: string; of: (f: Figures) => number }[] }>()
 const by = ref<By>('day')
 const answer = ref<{ name: string; items: (Figures & { from: string })[] }>()
 const shown = ref<By>('day') // what answer is about
@@ -29,6 +29,6 @@ watch(by, async wanted => {
     <h2><slot>{{ answer?.name }}</slot></h2>
     <div class="choices"><button v-for="[key, name] in bys" :key="key" :class="{ on: by === key }" @click="by = key">按{{ name }}</button></div>
     <p v-if="error" class="err">{{ error }}</p>
-    <FiguresTable v-if="answer" :rows="answer.items.map(f => ({ ...f, name: periodName(shown, f.from) }))" first="时间" :grades="grades" />
+    <FiguresTable v-if="answer" :rows="answer.items.map(f => ({ ...f, name: periodName(shown, f.from) }))" first="时间" :extra="extra" />
   </section>
 </template>

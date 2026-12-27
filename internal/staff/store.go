@@ -88,26 +88,22 @@ func (s *Store) one(ctx context.Context, q string, args ...any) (bool, error) {
 var ValidAccount = regexp.MustCompile(`^[a-z0-9_]{3,32}$`).MatchString
 
 // CreateKol and CreateStaff return the temporary password, which nobody can ask for again.
-func CreateKol(ctx context.Context, tx *sql.Tx, account, name string, fansBase uint32, now time.Time) (uint64, string, error) {
+func CreateKol(ctx context.Context, tx *sql.Tx, account, name string, fansBase uint32, now time.Time) (string, error) {
 	return create(ctx, tx, `INSERT INTO kols (account, password_hash, name, fans_base, created_at) VALUES (?, ?, ?, ?, ?)`, account, name, fansBase, now)
 }
 
-func CreateStaff(ctx context.Context, tx *sql.Tx, account, name string, admin bool, now time.Time) (uint64, string, error) {
+func CreateStaff(ctx context.Context, tx *sql.Tx, account, name string, admin bool, now time.Time) (string, error) {
 	return create(ctx, tx, `INSERT INTO staff (account, password_hash, name, admin, created_at) VALUES (?, ?, ?, ?, ?)`, account, name, admin, now)
 }
 
-func create(ctx context.Context, tx *sql.Tx, q, account, name string, more any, now time.Time) (uint64, string, error) {
+func create(ctx context.Context, tx *sql.Tx, q, account, name string, more any, now time.Time) (string, error) {
 	password, hash := temporary()
-	res, err := tx.ExecContext(ctx, q, account, hash, name, more, now)
+	_, err := tx.ExecContext(ctx, q, account, hash, name, more, now)
 	var me *mysql.MySQLError
 	if errors.As(err, &me) && me.Number == 1062 {
-		return 0, "", ErrAccountTaken
+		err = ErrAccountTaken
 	}
-	if err != nil {
-		return 0, "", err
-	}
-	id, err := res.LastInsertId()
-	return uint64(id), password, err
+	return password, err
 }
 
 // Reset makes the account new again, with a temporary password, and ends its login.
@@ -152,6 +148,23 @@ func temporary() (password, hash string) {
 	}
 	h, _ := bcrypt.GenerateFromPassword(b, bcryptCost) // fails only over 72 bytes
 	return string(b), string(h)
+}
+
+// Write does something and puts it into the log, both or neither.
+func Write(ctx context.Context, db *sql.DB, staffID uint64, now time.Time, do func(tx *sql.Tx) (what string, err error)) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	what, err := do(tx)
+	if err == nil {
+		err = Log(ctx, tx, staffID, what, now)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Log adds a line to the book of who did what, in the transaction that does it. staffID 0 is a command on the server.

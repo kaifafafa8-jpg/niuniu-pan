@@ -7,7 +7,7 @@ import (
 )
 
 // The vectors of RFC 6238, appendix B, for SHA-1; it gives 8 digits, the last 6 of which are the 6-digit code.
-func TestTOTPVectors(t *testing.T) {
+func TestRule_TotpVector(t *testing.T) {
 	for at, want := range map[int64]string{
 		59: "287082", 1111111109: "081804", 1111111111: "050471", 1234567890: "005924", 2000000000: "279037", 20000000000: "353130",
 	} {
