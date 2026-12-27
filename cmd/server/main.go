@@ -48,55 +48,23 @@ type config struct {
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	env := func(name string) string {
-		v := os.Getenv(name)
-		if v == "" {
-			log.Fatal(name + " is required")
-		}
-		return v
-	}
-	host := func(name string) string { return strings.ToLower(env(name)) }
-	// An empty name between two commas must not become a route: a pattern without a host serves every domain.
-	split := func(v string) []string {
-		return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
-	}
-	cfg := config{backupHosts: split(host("BACKUP_HOSTS")), backendHost: host("BACKEND_HOST"), videoAuthKey: env("VIDEO_AUTH_KEY")}
-	if len(cfg.backupHosts) == 0 {
-		log.Fatal("BACKUP_HOSTS names no domain")
-	}
+	cfg := config{backupHosts: split(hostEnv("BACKUP_HOSTS")), backendHost: hostEnv("BACKEND_HOST"), videoAuthKey: mustEnv("VIDEO_AUTH_KEY")}
 	var err error
-	if cfg.signMaster, err = hex.DecodeString(env("SIGN_MASTER_KEY")); err != nil || len(cfg.signMaster) < 32 {
+	if cfg.signMaster, err = hex.DecodeString(mustEnv("SIGN_MASTER_KEY")); err != nil || len(cfg.signMaster) < 32 {
 		log.Fatal("SIGN_MASTER_KEY must be at least 32 bytes, hex encoded")
 	}
-	if cfg.contentKey, err = hex.DecodeString(env("CONTENT_MASTER_KEY")); err != nil || len(cfg.contentKey) != 32 {
+	if cfg.contentKey, err = hex.DecodeString(mustEnv("CONTENT_MASTER_KEY")); err != nil || len(cfg.contentKey) != 32 {
 		log.Fatal("CONTENT_MASTER_KEY must be exactly 32 bytes, hex encoded")
 	}
-	if cfg.videos, err = media.NewCOS(env("COS_VIDEO_BUCKET"), env("COS_SECRET_ID"), env("COS_SECRET_KEY")); err != nil {
+	if cfg.videos, err = media.NewCOS(mustEnv("COS_VIDEO_BUCKET"), mustEnv("COS_SECRET_ID"), mustEnv("COS_SECRET_KEY")); err != nil {
 		log.Fatal("COS_VIDEO_BUCKET: ", err)
 	}
-	cfg.static = media.NewOSS(host("OSS_HOST"), env("OSS_REGION"), env("OSS_BUCKET"), env("OSS_ACCESS_KEY_ID"), env("OSS_ACCESS_KEY_SECRET"))
+	cfg.static = media.NewOSS(hostEnv("OSS_HOST"), mustEnv("OSS_REGION"), mustEnv("OSS_BUCKET"), mustEnv("OSS_ACCESS_KEY_ID"), mustEnv("OSS_ACCESS_KEY_SECRET"))
 	db, err := openDB(os.Getenv("MYSQL_DSN"))
 	if err != nil {
 		log.Fatal(err)
 	}
-	// These addresses go onto every phone.
-	bucketURL := strings.TrimSuffix(env("BACKUP_BUCKET"), "/")
-	if !strings.HasPrefix(bucketURL, "https://") {
-		log.Fatal("BACKUP_BUCKET must start with https://")
-	}
-	bucket, err := media.NewCOS(bucketURL, env("COS_SECRET_ID"), env("COS_SECRET_KEY"))
-	if err != nil {
-		log.Fatal("BACKUP_BUCKET: ", err)
-	}
-	listKey, err := sign.ListKey(sign.Key(cfg.signMaster, "domains"))
-	if err != nil {
-		log.Fatal("SIGN_MASTER_KEY gives no key to sign the domain list with, make another one: ", err)
-	}
-	cfg.domains = &domains.Handler{
-		Store: &domains.Store{DB: db}, Now: time.Now, Key: listKey, Bucket: bucket,
-		DriveHosts: split(host("DRIVE_HOSTS")), FindHosts: split(host("FIND_HOSTS")), Mails: split(env("HELP_MAILS")),
-		Backups: [2]string{"https://" + cfg.backupHosts[0] + "/list", bucketURL + "/list"},
-	}
+	cfg.domains = newDomains(db, cfg)
 	if err := cfg.domains.Refresh(context.Background()); err != nil {
 		log.Fatal("domains: ", err)
 	}
@@ -108,6 +76,46 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())
+}
+
+func mustEnv(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		log.Fatal(name + " is required")
+	}
+	return v
+}
+
+func hostEnv(name string) string { return strings.ToLower(mustEnv(name)) }
+
+// split takes a list of names apart. An empty name between two commas must not become a route: a pattern without a
+// host serves every domain.
+func split(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+func newDomains(db *sql.DB, cfg config) *domains.Handler {
+	if len(cfg.backupHosts) == 0 {
+		log.Fatal("BACKUP_HOSTS names no domain")
+	}
+	// These addresses go onto every phone.
+	bucketURL := strings.TrimSuffix(mustEnv("BACKUP_BUCKET"), "/")
+	if !strings.HasPrefix(bucketURL, "https://") {
+		log.Fatal("BACKUP_BUCKET must start with https://")
+	}
+	bucket, err := media.NewCOS(bucketURL, mustEnv("COS_SECRET_ID"), mustEnv("COS_SECRET_KEY"))
+	if err != nil {
+		log.Fatal("BACKUP_BUCKET: ", err)
+	}
+	listKey, err := sign.ListKey(sign.Key(cfg.signMaster, "domains"))
+	if err != nil {
+		log.Fatal("SIGN_MASTER_KEY gives no key to sign the domain list with, make another one: ", err)
+	}
+	return &domains.Handler{
+		Store: &domains.Store{DB: db}, Now: time.Now, Key: listKey, Bucket: bucket,
+		DriveHosts: split(hostEnv("DRIVE_HOSTS")), FindHosts: split(hostEnv("FIND_HOSTS")), Mails: split(mustEnv("HELP_MAILS")),
+		Backups: [2]string{"https://" + cfg.backupHosts[0] + "/list", bucketURL + "/list"},
+	}
 }
 
 // newServer wires every route. A route not registered here for its Host answers 404 (rule 26 whitelist).

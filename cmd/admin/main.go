@@ -126,28 +126,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 		}
 		return domainShow(ctx, &domains.Store{DB: db}, stdout)
 	case "domain set":
-		store := &domains.Store{DB: db}
-		cur, err := store.Get(ctx)
-		if err != nil {
-			return err
-		}
-		next := domains.Row{}
-		if cur != nil {
-			next = *cur
-		}
-		fs.StringVar(&next.Drive, "drive", next.Drive, "")
-		fs.StringVar(&next.Find, "find", next.Find, "")
-		fs.StringVar(&next.Static, "static", next.Static, "")
-		fs.StringVar(&next.Video, "video", next.Video, "")
-		fs.StringVar(&next.Mail, "mail", next.Mail, "")
-		noCheck := fs.Bool("no-check", false, "")
-		if err := parse(fs, args[2:], nil); err != nil {
-			return err
-		}
-		if fs.NFlag() == 0 {
-			return errors.New("nothing to set: give at least one of --drive, --find, --static, --video, --mail, --no-check")
-		}
-		return report(stdout, domainSet(ctx, store, cur, next, *noCheck), "written; the API service takes it over within 10 seconds, admin domain show tells")
+		return report(stdout, domainSet(ctx, &domains.Store{DB: db}, fs, args[2:]), "written; the API service takes it over within 10 seconds, admin domain show tells")
 	}
 	return errUsage
 }

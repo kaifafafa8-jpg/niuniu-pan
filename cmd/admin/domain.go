@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,29 +94,57 @@ func domainShow(ctx context.Context, s *domains.Store, stdout io.Writer) error {
 	return nil
 }
 
-// domainSet writes next over cur (nil on the first run, which has nothing to check against yet). Every domain that
-// changes must answer first, or nothing is written.
-func domainSet(ctx context.Context, s *domains.Store, cur *domains.Row, next domains.Row, noCheck bool) error {
+// domainSet writes what the flags name over the row in the table; the first run, which has none, needs them all and has
+// nothing to check against yet. Every domain that changes must answer first, or nothing is written.
+func domainSet(ctx context.Context, s *domains.Store, fs *flag.FlagSet, args []string) error {
+	cur, err := s.Get(ctx)
+	if err != nil {
+		return err
+	}
+	var next domains.Row
+	if cur != nil {
+		next = *cur
+	}
+	fs.StringVar(&next.Drive, "drive", next.Drive, "")
+	fs.StringVar(&next.Find, "find", next.Find, "")
+	fs.StringVar(&next.Static, "static", next.Static, "")
+	fs.StringVar(&next.Video, "video", next.Video, "")
+	fs.StringVar(&next.Mail, "mail", next.Mail, "")
+	noCheck := fs.Bool("no-check", false, "")
+	if err := parse(fs, args, nil); err != nil {
+		return err
+	}
+	if fs.NFlag() == 0 {
+		return errors.New("nothing to set: give at least one of --drive, --find, --static, --video, --mail, --no-check")
+	}
+	if err := checkRow(&next); err != nil {
+		return err
+	}
+	if cur != nil {
+		next = changes(*cur, next)
+		if !*noCheck {
+			if err := checkDomains(ctx, cur.List, next); err != nil {
+				return fmt.Errorf("nothing was changed: %w", err)
+			}
+		}
+	}
+	return s.Set(ctx, next, *noCheck)
+}
+
+// checkRow puts the domains in lower case, as browsers send them, and refuses what is no domain or no address.
+func checkRow(r *domains.Row) error {
 	for _, d := range []struct {
 		flag string
 		host *string
-	}{{"--drive", &next.Drive}, {"--find", &next.Find}, {"--static", &next.Static}, {"--video", &next.Video}} {
+	}{{"--drive", &r.Drive}, {"--find", &r.Find}, {"--static", &r.Static}, {"--video", &r.Video}} {
 		if *d.host = strings.ToLower(*d.host); !bareHost.MatchString(*d.host) {
 			return fmt.Errorf("%s must be a bare domain, without https://, port, path or a dot at the end", d.flag)
 		}
 	}
-	if next.Mail == "" || strings.ContainsAny(next.Mail, " \t\r\n") {
+	if r.Mail == "" || strings.ContainsAny(r.Mail, " \t\r\n") {
 		return errors.New("--mail must be an address without spaces")
 	}
-	if cur != nil {
-		next = changes(*cur, next)
-	}
-	if cur != nil && !noCheck {
-		if err := checkDomains(ctx, cur.List, next); err != nil {
-			return fmt.Errorf("nothing was changed: %w", err)
-		}
-	}
-	return s.Set(ctx, next, noCheck)
+	return nil
 }
 
 // changes empties in next what is the same in cur. It is not this command's to write: while it asks the new domains,
