@@ -29,7 +29,7 @@ func (e *env) coverToken(k kolAccount, videoID string) string {
 func (e *env) savedFolderOf(k kolAccount) (string, account) {
 	e.t.Helper()
 	f := e.kolFolder(k, "series")
-	e.livePost(k, f, 0, 0)
+	e.pass(k, f)
 	u := e.createUser()
 	if st, out := e.save(u.token, f); st != http.StatusNoContent {
 		e.t.Fatalf("save = %d %v", st, out)
@@ -122,7 +122,7 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 
 // TestRule_CoverObjectsFollowVideo: replacing a cover removes the old file; a video deleted while its
 // cover is being stored ends with no cover file (the store finds no row and removes what it stored); and
-// deleting a video or its folder removes its covers.
+// deleting a video or its post removes its covers.
 func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
@@ -161,7 +161,7 @@ func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 	if w := we.upload(we.coverToken(k, v2), img); w.Code != http.StatusNoContent {
 		t.Fatalf("cover = %d %s", w.Code, w.Body)
 	}
-	we.kolDo(k, "DELETE", "/folders/"+f, nil, http.StatusNoContent)
+	we.kolDo(k, "DELETE", "/posts/"+f, nil, http.StatusNoContent)
 	we.waitNoFiles(media.CoverPrefix(we.parseUint(v2)))
 }
 
@@ -491,7 +491,7 @@ func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 	}
 }
 
-// TestRule_DeleteFolderNoDeadlockWithTranscoder: deleting a folder locks its videos through the folder
+// TestRule_DeleteFolderNoDeadlockWithTranscoder: deleting a post locks the videos of its folder through the folder
 // index while the transcoder updates their statuses by id. That is why status stays out of the folder
 // index (videos table): with it there, every status update also changed that index and the two
 // deadlocked.
@@ -530,7 +530,7 @@ func TestRule_DeleteFolderNoDeadlockWithTranscoder(t *testing.T) {
 			}()
 		}
 		time.Sleep(5 * time.Millisecond)
-		w := e.raw(call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token})
+		w := e.raw(call{method: "DELETE", path: "/api/v1/kol/posts/" + f, token: k.token})
 		close(stop)
 		wg.Wait()
 		if w.Code != http.StatusNoContent {

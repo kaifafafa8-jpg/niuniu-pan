@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -19,18 +20,19 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 )
 
-// Contract v1.8: editing and pinning posts.
+// New versions of posts, and pins.
 
-// livePost makes a published post whose media are seeded, each file's content being "<post id>:<n>", that of a
-// small image the same and "s", and its size (100+n)x10.
-func (e *env) livePost(k kolAccount, folderID string, mediaType, count int) string {
+// draft makes a folder with a post, not sent in, whose media are seeded, each file's content being "<id of the post's
+// row>:<n>", that of a small image the same and "s", and its size (100+n)x10.
+func (e *env) draft(k kolAccount, mediaType, count int) string {
 	e.t.Helper()
 	text := ""
 	if mediaType == 0 {
 		text = "text"
 	}
-	p, _ := e.kolPost(k, folderID, text, mediaType, count)
-	id := p["id"].(string)
+	p, _ := e.kolPost(k, "f", text, mediaType, count)
+	folderID := p["id"].(string)
+	id := e.postOf(folderID)
 	prefix := e.postPrefix(id)
 	picture := func(object, content string) {
 		sealed, err := media.SealPicture(media.KolPictureKey(testContentKey, e.parseUint(k.id)), []byte(content))
@@ -54,23 +56,38 @@ func (e *env) livePost(k kolAccount, folderID string, mediaType, count int) stri
 		picture(media.PostPosterObject(prefix), "poster")
 	}
 	e.exec(`UPDATE posts SET status = 4 WHERE id = ?`, id)
-	e.pass(folderID)
-	return id
+	return folderID
 }
 
-func (e *env) tryEdit(k kolAccount, id, text string, mediaType, count int, keep any) (int, map[string]any) {
+// livePost is a draft that has passed.
+func (e *env) livePost(k kolAccount, mediaType, count int) string {
 	e.t.Helper()
-	return e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + id, token: k.token,
-		body: map[string]any{"text": text, "media_type": mediaType, "media_count": count, "keep": keep}})
+	folderID := e.draft(k, mediaType, count)
+	e.pass(k, folderID)
+	return folderID
 }
 
-// edit must succeed; it returns the post and the upload tokens of the files still missing.
-func (e *env) edit(k kolAccount, id, text string, mediaType, count int, keep ...int) (map[string]any, []string) {
-	e.t.Helper()
-	if keep == nil {
-		keep = []int{}
+// keep is the files of a new version: first those that stay, by their places in the last one, then those still to come.
+func keep(count int, places ...int) []any {
+	out := make([]any, count)
+	for i, n := range places {
+		out[i] = n
 	}
-	st, out := e.tryEdit(k, id, text, mediaType, count, keep)
+	return out
+}
+
+// tryEdit saves a new version on top of the version from.
+func (e *env) tryEdit(k kolAccount, folderID, from, text string, mediaType int, keep any) (int, map[string]any) {
+	e.t.Helper()
+	return e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + folderID, token: k.token,
+		body: map[string]any{"from": from, "text": text, "media_type": mediaType, "keep": keep}})
+}
+
+// edit saves a new version of count files and must succeed; it returns the post and the upload tokens of those it does not
+// keep.
+func (e *env) edit(k kolAccount, folderID, text string, mediaType, count int, places ...int) (map[string]any, []string) {
+	e.t.Helper()
+	st, out := e.tryEdit(k, folderID, e.post(k, folderID)["version"].(string), text, mediaType, keep(count, places...))
 	if st != http.StatusOK {
 		e.t.Fatalf("edit = %d %v", st, out)
 	}
@@ -98,17 +115,6 @@ func (e *env) pin(k kolAccount, id string, pinned bool) map[string]any {
 	e.t.Helper()
 	e.now = e.now.Add(time.Millisecond)
 	return e.kolDo(k, "PUT", "/posts/"+id+"/pinned", map[string]bool{"pinned": pinned}, http.StatusOK)
-}
-
-// kolPostByFolder is the back office's view of a folder's post.
-func (e *env) kolPostByFolder(k kolAccount, folderID string) map[string]any {
-	e.t.Helper()
-	for _, it := range e.kolDo(k, "GET", "/posts?limit=100", nil, http.StatusOK)["items"].([]any) {
-		if p := it.(map[string]any); p["folder"].(map[string]any)["id"] == folderID {
-			return p
-		}
-	}
-	return nil
 }
 
 // media returns the stored contents behind a post's URLs, in order; of an image, that of the large one, after
@@ -139,14 +145,10 @@ func (e *env) media(p map[string]any) string {
 	return strings.Join(out, " ")
 }
 
-// editRow is the id of a post's edit row, "" when there is none.
-func (e *env) editRow(postID string) string {
+// draftOf is the id of the draft row of a folder's post, "" when there is none.
+func (e *env) draftOf(folderID string) string {
 	e.t.Helper()
-	var id string
-	if err := testDB.QueryRow(`SELECT COALESCE(MAX(id), '') FROM posts WHERE edit_of = ?`, postID).Scan(&id); err != nil {
-		e.t.Fatal(err)
-	}
-	return id
+	return e.text(`SELECT COALESCE(MAX(d.id), '') FROM posts p JOIN posts d ON d.edit_of = p.id WHERE p.folder_id = ?`, folderID)
 }
 
 func (e *env) text(query string, args ...any) string {
@@ -158,11 +160,7 @@ func (e *env) text(query string, args ...any) string {
 	return s
 }
 
-func (e *env) folderOfPost(id string) string {
-	e.t.Helper()
-	return e.text(`SELECT folder_id FROM posts WHERE id = ?`, id)
-}
-
+// postOf is the id of the row of a folder's post: that of what was judged last, or never.
 func (e *env) postOf(folderID string) string {
 	e.t.Helper()
 	return e.text(`SELECT id FROM posts WHERE folder_id = ?`, folderID)
@@ -179,145 +177,158 @@ func (e *env) rows(query string, args ...any) int {
 
 func rfc(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
 
-// expectUntouched checks that the folder still shows this version of its post, whole.
-func (e *env) expectUntouched(k kolAccount, folderID string, before map[string]any, editStatus any) {
+// expectUntouched checks that the folder still shows this version of its post, whole, with a draft in this status (nil:
+// none).
+func (e *env) expectUntouched(k kolAccount, folderID string, before map[string]any, draft any) {
 	e.t.Helper()
-	p := e.kolPostByFolder(k, folderID)
-	if fmt.Sprint(p["edit_status"]) != fmt.Sprint(editStatus) {
-		e.t.Fatalf("edit_status = %v, want %v", p["edit_status"], editStatus)
+	p := e.post(k, folderID)
+	var status any
+	if d, ok := p["draft"].(map[string]any); ok {
+		status = d["status"]
 	}
-	want := map[string]any{}
-	for key, v := range before {
-		want[key] = v
+	if fmt.Sprint(status) != fmt.Sprint(draft) {
+		e.t.Fatalf("the draft is %v, want %v", status, draft)
 	}
-	want["edit_status"] = p["edit_status"]
-	if fmt.Sprint(p) != fmt.Sprint(want) {
-		e.t.Fatalf("post = %v, want %v", p, want)
+	for _, key := range []string{"id", "list", "status", "reason", "text", "media_type", "image_urls", "image_small_urls", "video_url", "video_poster_url",
+		"media_sizes", "published_at", "pinned"} {
+		if fmt.Sprint(p[key]) != fmt.Sprint(before[key]) {
+			e.t.Fatalf("%s = %v, was %v", key, p[key], before[key])
+		}
 	}
 	e.media(p)
 }
 
-// AC42: an edit that changes nothing but the text waits for its review like every other, and keeps the publish time.
+// AC42: a new version that changes nothing but the text waits for its review like every other, and keeps the publish time.
 func TestAC42_TextEditWaitsForReview(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	id := e.livePost(k, f, 1, 2)
+	f := e.livePost(k, 1, 2)
+	id := e.postOf(f)
 	published := rfc(e.now)
-	before := e.kolPostByFolder(k, f)
+	before := e.post(k, f)
 	files := e.media(before)
 
 	e.now = e.now.Add(time.Hour)
-	p, tokens := e.edit(k, id, " new text ", 1, 2, 0, 1)
-	if p["id"] != id || len(tokens) != 0 {
+	p, tokens := e.edit(k, f, " new text ", 1, 2, 0, 1)
+	if len(tokens) != 0 || p["draft"].(map[string]any)["text"] != "new text" || p["version"] != e.draftOf(f) || p["saved_at"] != rfc(e.now) {
 		t.Fatalf("edited = %v, %d uploads", p, len(tokens))
 	}
 	e.expectUntouched(k, f, before, 4)
-	e.pass(f)
-	p = e.kolPostByFolder(k, f)
-	if p["id"] == id || p["status"] != 5.0 || p["text"] != "new text" || p["published_at"] != published || p["edit_status"] != nil || e.media(p) != files {
+	e.send(k, f)
+	e.expectUntouched(k, f, before, 4)
+	if feed := e.feedIDs("?kol_id=" + k.id); feed != f || e.postOf(f) != id {
+		t.Fatalf("feed %s while it waits", feed)
+	}
+	e.pass(k, f)
+	p = e.post(k, f)
+	if e.postOf(f) == id || p["status"] != 5.0 || p["text"] != "new text" || p["published_at"] != published || p["draft"] != nil || e.media(p) != files {
 		t.Fatalf("passed = %v", p)
 	}
 	e.waitNoFiles(e.postPrefix(id))
-	id = p["id"].(string)
-	// A hidden post is shown again by an edit that passes; a video and a text go the same way.
-	e.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	e.edit(k, id, "", 1, 2, 0, 1)
+	// A hidden post is shown again by a new version that passes; a video and a text go the same way.
+	e.hide(k, f, true)
+	e.edit(k, f, "", 1, 2, 0, 1)
+	e.send(k, f)
 	if got := e.feedIDs("?kol_id=" + k.id); got != "" {
 		t.Fatalf("shown before the review: %s", got)
 	}
-	e.pass(f)
-	if p = e.kolPostByFolder(k, f); p["status"] != 5.0 || p["text"] != "" || p["published_at"] != published || e.feedIDs("?kol_id="+k.id) != p["id"] {
+	e.pass(k, f)
+	if p = e.post(k, f); p["status"] != 5.0 || p["text"] != "" || p["published_at"] != published || e.feedIDs("?kol_id="+k.id) != f {
 		t.Fatalf("edited while hidden = %v", p)
 	}
-	f = e.kolFolder(k, "v")
-	video := e.livePost(k, f, 2, 1)
-	e.edit(k, video, "v2", 2, 1, 0)
-	e.pass(f)
-	if p = e.kolPostByFolder(k, f); p["text"] != "v2" || e.media(p) != video+":0 poster" || sizesOf(p) != "100x10" {
+	f = e.livePost(k, 2, 1)
+	video := e.postOf(f)
+	e.edit(k, f, "v2", 2, 1, 0)
+	e.pass(k, f)
+	if p = e.post(k, f); p["text"] != "v2" || e.media(p) != video+":0 poster" || sizesOf(p) != "100x10" {
 		t.Fatalf("video post = %v", p)
 	}
-	f = e.kolFolder(k, "t")
-	e.edit(k, e.livePost(k, f, 0, 0), "t2", 0, 0)
-	e.pass(f)
-	if p = e.kolPostByFolder(k, f); p["text"] != "t2" || p["status"] != 5.0 {
+	f = e.published(k)
+	e.edit(k, f, "t2", 0, 0)
+	e.pass(k, f)
+	if p = e.post(k, f); p["text"] != "t2" || p["status"] != 5.0 {
 		t.Fatalf("text post = %v", p)
 	}
 }
 
 func TestRule_EditValidation(t *testing.T) {
 	e := newEnv(t)
-	k, other := e.newKol(), e.newKol()
-	images := e.livePost(k, e.kolFolder(k, "i"), 1, 3)
-	video := e.livePost(k, e.kolFolder(k, "v"), 2, 1)
-	text := e.livePost(k, e.kolFolder(k, "t"), 0, 0)
+	k := e.newKol()
+	images, video, text := e.livePost(k, 1, 3), e.livePost(k, 2, 1), e.published(k)
+	broken := e.draft(k, 1, 2)
+	e.exec(`UPDATE posts SET status = 3, media_sizes = JSON_SET(media_sizes, '$[1]', NULL) WHERE folder_id = ?`, broken)
 	for _, c := range []struct {
-		id         string
-		text       string
-		typ, count int
-		keep       any
-		field      string
+		folder string
+		text   string
+		typ    int
+		keep   any
+		field  string
 	}{
-		{images, "", 1, 3, nil, "keep"},
-		{images, "", 1, 3, []int{1, 0}, "keep"},
-		{images, "", 1, 3, []int{1, 1}, "keep"},
-		{images, "", 1, 3, []int{-1}, "keep"},
-		{images, "", 1, 9, []int{0, 3}, "keep"},
-		{images, "", 1, 2, []int{0, 1, 2}, "keep"},
-		{images, "", 2, 1, []int{0}, "keep"},
-		{video, "", 1, 2, []int{0}, "keep"},
-		{video, "", 2, 1, []int{1}, "keep"},
-		{text, "", 1, 1, []int{0}, "keep"},
-		{images, "", 1, 0, []int{}, "media_count"},
-		{images, "", 1, 10, []int{0, 1, 2}, "media_count"},
-		{images, "", 3, 1, []int{}, "media_type"},
-		{images, " ", 0, 0, []int{}, "text"},
-		{images, strings.Repeat("字", 2001), 1, 3, []int{0, 1, 2}, "text"},
-		{images, "", 1, 3, "0", "body"},
+		{images, "", 1, nil, "keep"},
+		{images, "", 1, []any{}, "keep"},
+		{images, "", 1, keep(10), "keep"},
+		{images, "", 1, []int{1, 0, 2}, "keep"},
+		{images, "", 1, []any{1, nil, 1}, "keep"},
+		{images, "", 1, []int{-1}, "keep"},
+		{images, "", 1, []int{0, 3}, "keep"},
+		{images, "", 2, []int{0}, "keep"},
+		{images, "", 2, keep(2), "keep"},
+		{images, "x", 0, keep(1), "keep"},
+		{video, "", 1, []int{0}, "keep"},
+		{video, "", 2, []int{1}, "keep"},
+		{text, "", 1, []int{0}, "keep"},
+		{broken, "", 1, []int{0, 1}, "keep"}, // the second has not come
+		{images, "", 3, keep(1), "media_type"},
+		{images, " ", 0, []any{}, "text"},
+		{images, strings.Repeat("字", 2001), 1, []int{0, 1, 2}, "text"},
+		{images, "", 1, "0", "body"},
 	} {
-		st, out := e.tryEdit(k, c.id, c.text, c.typ, c.count, c.keep)
+		st, out := e.tryEdit(k, c.folder, e.post(k, c.folder)["version"].(string), c.text, c.typ, c.keep)
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 		if f := out["error"].(map[string]any)["field"]; f != c.field {
 			t.Fatalf("%+v: field %v", c, f)
 		}
 	}
 	// 2000 characters escaped to 24KB still fit.
-	if st, out := e.tryEdit(k, text, strings.Repeat("\U0001F600", 2000), 0, 0, []int{}); st != http.StatusOK {
-		t.Fatalf("2000 characters = %d %v", st, out)
+	e.edit(k, text, strings.Repeat("\U0001F600", 2000), 0, 0)
+	// Nobody saves on top of what he has not seen, nor while it waits.
+	version := e.post(k, images)["version"].(string)
+	e.edit(k, images, "newer", 1, 3, 0, 1, 2)
+	for _, from := range []string{version, "", "x"} {
+		st, out := e.tryEdit(k, images, from, "", 1, []int{0, 1, 2})
+		expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
 	}
-	// A post still on its way, or failed, cannot be edited.
-	uploading, _ := e.kolPost(k, e.kolFolder(k, "u"), "", 1, 1)
-	for _, st := range []int{1, 2, 3} {
-		e.exec(`UPDATE posts SET status = ? WHERE id = ?`, st, uploading["id"])
-		for _, keep := range [][]int{{0}, {}} {
-			st, out := e.tryEdit(k, uploading["id"].(string), "", 1, 1, keep)
-			expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
-		}
+	newer := e.send(k, images)["version"].(string)
+	st, out := e.tryEdit(k, images, newer, "", 1, []int{0, 1, 2})
+	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+	if p := e.post(k, images); p["version"] != newer || p["draft"].(map[string]any)["text"] != "newer" {
+		t.Fatalf("after refused saves: %v", p)
 	}
-	st, out := e.tryEdit(other, images, "", 1, 3, []int{0, 1, 2})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	st, out = e.tryEdit(k, "x", "", 1, 3, []int{0, 1, 2})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	if n := e.rows(`edit_of IN (?, ?, ?)`, images, video, uploading["id"]); n != 0 {
-		t.Fatalf("%d edit rows left by refused edits", n)
+	// A version still on its way, in the works or failed gives way to the next one.
+	for _, status := range []int{1, 2, 3} {
+		e.exec(`UPDATE posts SET status = ? WHERE folder_id = ?`, status, broken)
+		e.edit(k, broken, "", 1, 2, 0)
+	}
+	if n := e.rows(`kol_id = ?`, k.id); n != 6 { // four posts, two drafts
+		t.Fatalf("%d rows", n)
 	}
 }
 
-// AC43: readers see and save the whole old version while the new one is uploaded, transcoded and waits, until it takes
-// the old one's place in one step.
+// AC43: readers see and save the whole old version while the new one is uploaded, transcoded, waits for its KOL and then
+// for a reviewer, until it takes the old one's place in one step.
 func TestAC43_ReadersSeeOldVersionUntilItPasses(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 1, 2)
+	f := we.livePost(k, 1, 2)
+	id := we.postOf(f)
 	published := rfc(we.now)
-	before := we.kolPostByFolder(k, f)
-	same := func(editStatus int) {
+	before := we.post(k, f)
+	same := func(draft int) {
 		t.Helper()
-		we.expectUntouched(k, f, before, editStatus)
-		if got := we.feedIDs("?kol_id=" + k.id); got != id {
-			t.Fatalf("feed = %s, want %s", got, id)
+		we.expectUntouched(k, f, before, draft)
+		if got := we.feedIDs("?kol_id=" + k.id); got != f {
+			t.Fatalf("feed = %s, want %s", got, f)
 		}
 		if st, out := we.save(we.createUser().token, f); st != http.StatusNoContent {
 			t.Fatalf("save during the edit = %d %v", st, out)
@@ -325,11 +336,11 @@ func TestAC43_ReadersSeeOldVersionUntilItPasses(t *testing.T) {
 	}
 	swapped := func(text string) map[string]any {
 		t.Helper()
-		p := we.kolPostByFolder(k, f)
-		if p["id"] == id || p["status"] != 5.0 || p["edit_status"] != nil || p["text"] != text || p["published_at"] != published {
+		p := we.post(k, f)
+		if we.postOf(f) == id || p["status"] != 5.0 || p["draft"] != nil || p["text"] != text || p["published_at"] != published {
 			t.Fatalf("after the edit: %v", p)
 		}
-		if we.rows(`folder_id = ?`, f) != 1 || we.rows(`id = ? OR edit_of = ?`, id, id) != 0 {
+		if we.rows(`id = ? OR edit_of = ?`, id, id) != 0 {
 			t.Fatal("the old version is still there")
 		}
 		we.waitNoFiles(we.postPrefix(id))
@@ -337,30 +348,34 @@ func TestAC43_ReadersSeeOldVersionUntilItPasses(t *testing.T) {
 	}
 
 	we.now = we.now.Add(time.Hour)
-	p, tokens := we.edit(k, id, "images", 1, 3, 1)
-	if len(tokens) != 2 || p["id"] != id {
-		t.Fatalf("edit = %v, %d uploads", p, len(tokens))
+	_, tokens := we.edit(k, f, "images", 1, 3, 1)
+	if len(tokens) != 2 {
+		t.Fatalf("%d uploads", len(tokens))
 	}
 	same(1)
 	we.uploadAll(tokens[:1], png, "")
 	same(1)
 	we.uploadAll(tokens[1:], png, "")
 	same(4)
-	we.pass(f)
-	p = swapped("images")
+	we.send(k, f)
+	same(4)
+	we.judge(f, 3)
+	p := swapped("images")
 	if m := strings.Fields(we.media(p)); len(p["image_urls"].([]any)) != 3 || m[0] != id+":1" {
 		t.Fatalf("the kept image is not first: %v", p)
 	}
 
-	id = p["id"].(string)
-	before = we.kolPostByFolder(k, f)
+	id = we.postOf(f)
+	before = we.post(k, f)
 	we.now = we.now.Add(time.Hour)
-	_, tokens = we.edit(k, id, "video", 2, 1)
+	_, tokens = we.edit(k, f, "video", 2, 1)
 	we.uploadAll(tokens, mp4, "")
 	same(2)
-	we.w.ProcessPost(context.Background(), we.parseUint(we.editRow(id)))
+	we.send(k, f)
+	same(2)
+	we.w.ProcessPost(context.Background(), we.parseUint(we.draftOf(f)))
 	same(4)
-	we.pass(f)
+	we.judge(f, 3)
 	we.media(swapped("video"))
 	we.expectLocalEmpty("tus", "originals", "work", "starts")
 }
@@ -372,174 +387,290 @@ func TestAC44_EveryMediaChange(t *testing.T) {
 	for _, c := range []struct {
 		name       string
 		typ, count int // before
-		newTyp, n  int // after
-		keep       []int
+		newTyp     int // after
+		keep       []any
 		want       string // contents after, "%" for the post's old id, "new" for an uploaded file
 		sizes      string
 	}{
-		{"drop one image", 1, 3, 1, 2, []int{0, 2}, "%:0 %:2", "100x10 102x10"},
-		{"drop and add", 1, 3, 1, 3, []int{1}, "%:1 new new", "101x10 64x48 64x48"},
-		{"add", 1, 1, 1, 2, []int{0}, "%:0 new", "100x10 64x48"},
-		{"replace all", 1, 2, 1, 1, nil, "new", "64x48"},
-		{"another video", 2, 1, 2, 1, nil, "new", "320x240"},
-		{"images to text", 1, 2, 0, 0, nil, "", ""},
-		{"video to images", 2, 1, 1, 2, nil, "new new", "64x48 64x48"},
-		{"text to video", 0, 0, 2, 1, nil, "new", "320x240"},
+		{"drop one image", 1, 3, 1, []any{0, 2}, "%:0 %:2", "100x10 102x10"},
+		{"drop and add", 1, 3, 1, []any{1, nil, nil}, "%:1 new new", "101x10 64x48 64x48"},
+		{"another one in the middle", 1, 3, 1, []any{0, nil, 2}, "%:0 new %:2", "100x10 64x48 102x10"},
+		{"another first one", 1, 2, 1, []any{nil, 1}, "new %:1", "64x48 101x10"},
+		{"add", 1, 1, 1, []any{0, nil}, "%:0 new", "100x10 64x48"},
+		{"replace all", 1, 2, 1, []any{nil}, "new", "64x48"},
+		{"another video", 2, 1, 2, []any{nil}, "new", "320x240"},
+		{"images to text", 1, 2, 0, []any{}, "", ""},
+		{"video to images", 2, 1, 1, []any{nil, nil}, "new new", "64x48 64x48"},
+		{"text to video", 0, 0, 2, []any{nil}, "new", "320x240"},
 	} {
-		f := we.kolFolder(k, c.name)
-		id := we.livePost(k, f, c.typ, c.count)
-		_, tokens := we.edit(k, id, c.name, c.newTyp, c.n, c.keep...)
-		if c.newTyp == 2 {
-			we.uploadAll(tokens, mp4, we.editRow(id))
-		} else {
-			we.uploadAll(tokens, png, "")
-		}
-		we.pass(f)
-		p := we.kolPostByFolder(k, f)
-		if p["id"] == id || p["status"] != 5.0 || p["media_type"] != float64(c.newTyp) || p["text"] != c.name {
-			t.Fatalf("%s: %v", c.name, p)
-		}
-		got := strings.Split(we.media(p), " ")
-		want := strings.Split(c.want, " ")
-		if c.want == "" {
-			got, want = nil, nil
-			if len(we.static.Keys(we.postPrefix(p["id"].(string)))) != 0 {
-				t.Fatalf("%s: a text post has files", c.name)
+		// A post that nobody has judged has one version only; one that is online keeps the old one until this has passed.
+		for _, online := range []bool{false, true} {
+			f := we.draft(k, c.typ, c.count)
+			if online {
+				we.pass(k, f)
 			}
-		}
-		// Uploaded files are binary and may hold spaces, so only the seeded ones are compared by content.
-		for i, w := range want {
-			if w != "new" && got[i] != strings.ReplaceAll(w, "%", id) {
-				t.Fatalf("%s: media %d = %q, want %q", c.name, i, got[i], w)
+			id := we.postOf(f)
+			st, out := we.tryEdit(k, f, id, c.name, c.newTyp, c.keep)
+			if st != http.StatusOK {
+				t.Fatalf("%s: %d %v", c.name, st, out)
 			}
+			file, videoOf := png, ""
+			if c.newTyp == 2 {
+				file, videoOf = mp4, out["post"].(map[string]any)["version"].(string)
+			}
+			for _, u := range out["uploads"].([]any) {
+				we.uploadAll([]string{u.(map[string]any)["token"].(string)}, file, videoOf)
+			}
+			if online {
+				if we.postOf(f) != id {
+					t.Fatalf("%s: the post has changed without a verdict", c.name)
+				}
+				we.pass(k, f)
+			}
+			p := we.post(k, f)
+			if we.postOf(f) == id || p["draft"] != nil || p["status"] != map[bool]float64{true: 5, false: 4}[online] || p["media_type"] != float64(c.newTyp) || p["text"] != c.name {
+				t.Fatalf("%s: %v", c.name, p)
+			}
+			got := strings.Split(we.media(p), " ")
+			want := strings.Split(c.want, " ")
+			if c.want == "" {
+				got, want = nil, nil
+				if len(we.static.Keys(we.postPrefix(we.postOf(f)))) != 0 {
+					t.Fatalf("%s: a text post has files", c.name)
+				}
+			}
+			// Uploaded files are binary and may hold spaces, so only the seeded ones are compared by content.
+			for i, w := range want {
+				if w == "new" {
+					break
+				}
+				if got[i] != strings.ReplaceAll(w, "%", id) {
+					t.Fatalf("%s: media %d = %q, want %q", c.name, i, got[i], w)
+				}
+			}
+			if got := sizesOf(p); got != c.sizes {
+				t.Fatalf("%s: sizes %q, want %q", c.name, got, c.sizes)
+			}
+			we.waitNoFiles(we.postPrefix(id))
 		}
-		if got := sizesOf(p); got != c.sizes {
-			t.Fatalf("%s: sizes %q, want %q", c.name, got, c.sizes)
-		}
-		if n := len(p["image_urls"].([]any)); c.newTyp == 1 && n != c.n || c.newTyp != 1 && n != 0 {
-			t.Fatalf("%s: %d images", c.name, n)
-		}
-		we.waitNoFiles(we.postPrefix(id))
 	}
 }
 
-// AC45: an edit that fails, or is never finished, leaves the post as it was and says so.
+// AC45: a version whose files fail, or never come, leaves the post as it was and says so.
 func TestAC45_FailedEditLeavesPost(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 1, 2)
-	before := we.kolPostByFolder(k, f)
+	f := we.livePost(k, 1, 2)
+	id := we.postOf(f)
+	before := we.post(k, f)
+	alert := func(want bool) {
+		t.Helper()
+		if got := we.kolDo(k, "GET", "/posts/counts", nil, http.StatusOK)["published_alert"]; got != want {
+			t.Fatalf("alert %v, want %v", got, want)
+		}
+	}
 
-	_, tokens := we.edit(k, id, "bad image", 1, 3, 0, 1)
-	failed := we.editRow(id)
+	_, tokens := we.edit(k, f, "bad image", 1, 3, 0, 1)
+	failed := we.draftOf(f)
 	expectTusErr(t, we.upload(tokens[0], []byte("not an image at all")), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
 	we.expectUntouched(k, f, before, 3)
-	we.waitNoFiles(we.postPrefix(failed)) // the copies too
+	alert(true)
 
-	_, tokens = we.edit(k, id, "bad video", 2, 1)
+	_, tokens = we.edit(k, f, "bad video", 2, 1)
 	if we.rows(`id = ?`, failed) != 0 {
-		t.Fatal("the failed edit outlived the next one")
+		t.Fatal("the failed version outlived the next one")
 	}
+	we.waitNoFiles(we.postPrefix(failed))
 	we.expectUntouched(k, f, before, 1)
+	alert(false)
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("video = %d %s", w.Code, w.Body)
 	}
-	failed = we.editRow(id)
+	failed = we.draftOf(f)
 	os.Remove(filepath.Join(we.w.Dir, "originals", "p"+failed))
 	we.w.ProcessPost(context.Background(), we.parseUint(failed))
 	we.expectUntouched(k, f, before, 3)
 
-	we.edit(k, id, "never uploaded", 1, 3, 0, 1)
+	we.edit(k, f, "never uploaded", 2, 1)
 	we.now = we.now.Add(24*time.Hour + time.Second)
 	we.w.Cleanup(context.Background())
 	we.expectUntouched(k, f, before, 3)
-	we.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
-	if n := we.rows(`kol_id = ?`, k.id); n != 0 {
-		t.Fatalf("%d rows left after the delete", n)
+	if p := we.post(k, f); p["todo"] != "media" {
+		t.Fatalf("it can be sent in: %v", p)
+	}
+	// He gives it up: the post is as if he had never begun.
+	failed = we.draftOf(f)
+	if p := we.kolDo(k, "DELETE", "/posts/"+f+"/draft", nil, http.StatusOK); p["version"] != id || p["todo"] != "nothing" {
+		t.Fatalf("given up: %v", p)
+	}
+	we.expectUntouched(k, f, before, nil)
+	we.waitNoFiles(we.postPrefix(failed))
+	st, out := we.do(call{method: "DELETE", path: "/api/v1/kol/posts/" + f + "/draft", token: k.token})
+	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+}
+
+// AC119: a post whose files failed stays with its KOL, who chooses only the bad one again; the others keep their places.
+func TestAC119_OnlyTheBadFileAgain(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, png := samples(t)
+	k := we.newKol()
+	for _, judged := range []bool{false, true} {
+		post, tokens := we.kolPost(k, "f", "", 1, 3)
+		f := post["id"].(string)
+		v := we.addVideo(f, "v", 5)
+		list := "draft"
+		if judged { // turned down, and rewritten with three new images
+			we.uploadAll(tokens, png, "")
+			we.send(k, f)
+			we.judge(f, 0)
+			_, tokens = we.edit(k, f, "", 1, 3)
+			list = "rejected"
+		}
+		we.uploadAll(tokens[:1], png, "")
+		we.uploadAll(tokens[2:], makeImage(t, "third.png", 30, 20), "")
+		expectTusErr(t, we.upload(tokens[1], mp4), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
+		p := we.post(k, f)
+		newest := p
+		if judged {
+			newest = p["draft"].(map[string]any)
+		}
+		if p["list"] != list || p["todo"] != "media" || newest["status"] != 3.0 || sizesOf(newest) != "64x48 - 30x20" {
+			t.Fatalf("the KOL sees %v", p)
+		}
+		st, out := we.do(call{method: "PUT", path: "/api/v1/kol/posts/" + f + "/sent", token: k.token, body: map[string]any{"sent": true, "from": p["version"]}})
+		expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+		version := p["version"].(string)
+		st, out = we.tryEdit(k, f, version, "", 1, []any{0, nil, 2})
+		if st != http.StatusOK || len(out["uploads"].([]any)) != 1 {
+			t.Fatalf("save = %d %v", st, out)
+		}
+		we.waitNoFiles(we.postPrefix(version))
+		we.uploadAll([]string{out["uploads"].([]any)[0].(map[string]any)["token"].(string)}, makeImage(t, "second.png", 40, 20), "")
+		if p = we.post(k, f); p["list"] != list || p["todo"] != nil || we.videoRow(v) != "5" {
+			t.Fatalf("the KOL sees %v", p)
+		}
+		we.pass(k, f)
+		if p = we.post(k, f); p["status"] != 5.0 || sizesOf(p) != "64x48 40x20 30x20" {
+			t.Fatalf("passed: %v", p)
+		}
+		we.media(p)
 	}
 }
 
-// A copy or a replacement that fails inside the request undoes the edit.
-func TestRule_EditFailsInRequest(t *testing.T) {
+// Whatever goes wrong on the way of a new version, what the KOL had before is there, whole.
+func TestRule_SaveDraftKeepsOldOnFailure(t *testing.T) {
 	e := newEnv(t)
 	db := newFaultDB(t)
 	e.serve(db.DB)
 	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	id := e.livePost(k, f, 1, 3)
-	before := e.kolPostByFolder(k, f)
-	fails := func(count int, keep []int) {
-		t.Helper()
-		st, out := e.tryEdit(k, id, "x", 1, count, keep)
+	draft := e.draft(k, 1, 3)
+	live := e.livePost(k, 1, 3)
+	e.edit(k, live, "draft", 1, 3, 0, 1, 2)
+	view := func(f string) (string, []string) {
+		p := e.post(k, f)
+		files := append(e.static.Keys(e.postPrefix(e.postOf(f))), e.static.Keys(e.postPrefix(p["version"].(string)))...)
+		return fmt.Sprint(p), files
+	}
+	for _, f := range []string{draft, live} {
+		version := e.post(k, f)["version"].(string)
+		before, files := view(f)
+		rows := e.rows(`kol_id = ?`, k.id)
+		same := func(when string) {
+			t.Helper()
+			db.setFault(nil)
+			e.static.PutErr = nil
+			after, _ := view(f)
+			if after != before {
+				t.Fatalf("%s: %s, before %s", when, after, before)
+			}
+			if n := e.rows(`kol_id = ?`, k.id); n != rows {
+				t.Fatalf("%s: %d rows, before %d", when, n, rows)
+			}
+			for try := 0; ; try++ {
+				if _, now := view(f); slices.Equal(now, files) && len(e.static.Keys("posts/")) == 6*3 {
+					break
+				}
+				if time.Sleep(10 * time.Millisecond); try == 200 {
+					t.Fatalf("%s: objects %v", when, e.static.Keys("posts/"))
+				}
+			}
+		}
+		fails := func(when string, keep []any) {
+			t.Helper()
+			st, out := e.tryEdit(k, f, version, "x", 1, keep)
+			expectErr(t, st, out, http.StatusInternalServerError, "INTERNAL")
+			same(when)
+		}
+		for _, keep := range [][]any{{0, 2, nil}, {0, 2}} { // with an upload to come, and without
+			e.static.PutErr = func(key string) error {
+				if strings.HasSuffix(key, "/1-small.bin") {
+					return errors.New("cos: request timed out")
+				}
+				return nil
+			}
+			fails("a copy fails", keep)
+			db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool { return strings.HasPrefix(q, "UPDATE posts SET status = ?") }, false))
+			fails("the last write fails", keep)
+			db.setFault(failOnce(commit, false))
+			fails("the commit fails", keep)
+		}
+
+		// Between the copy and the end somebody has been quicker: it is not a failure, it has come too late.
+		late := func(when string, other func()) {
+			t.Helper()
+			e.static.PutErr = func(string) error { e.static.PutErr = nil; other(); return nil }
+			st, out := e.tryEdit(k, f, version, "late", 1, []any{0, 1, 2})
+			expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+			before, _ = view(f)
+			same(when)
+		}
+		v := e.addVideo(f, "v", 5)
+		late("sent in", func() { e.send(k, f) })
+		e.cancel(k, f)
+		late("a file sent once more", func() {
+			e.exec(`UPDATE posts SET media_sizes = JSON_SET(media_sizes, '$[1].hash', 'other') WHERE id = ?`, version)
+		})
+		e.exec(`DELETE FROM videos WHERE id = ?`, v)
+		late("saved in another tab, and the files to copy are gone", func() {
+			p, _ := e.edit(k, f, "sooner", 1, 3, 0, 1, 2)
+			e.waitNoFiles(e.postPrefix(version))
+			version = p["version"].(string)
+			_, files = view(f)
+		})
+
+		// The save has gone through, only its answer is lost.
+		db.setFault(failOnce(commit, true))
+		st, out := e.tryEdit(k, f, version, "saved", 1, []any{0, 1, 2})
 		expectErr(t, st, out, http.StatusInternalServerError, "INTERNAL")
 		db.setFault(nil)
-		e.expectUntouched(k, f, before, nil)
-		if n := e.rows(`kol_id = ?`, k.id); n != 1 {
-			t.Fatalf("%d rows, want the post only", n)
+		time.Sleep(50 * time.Millisecond) // a wrong clean-up runs in the background
+		p := e.post(k, f)
+		newest, _ := p["draft"].(map[string]any)
+		if newest == nil {
+			newest = p
 		}
-		for range 200 {
-			if len(e.static.Keys("posts/")) == 6 {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if p["version"] == version || newest["text"] != "saved" || newest["status"] != 4.0 {
+			t.Fatalf("saved after all: %v", p)
 		}
-		t.Fatalf("objects left: %v", e.static.Keys("posts/"))
+		e.media(newest)
+		media.DeletePrefix(context.Background(), e.static, e.postPrefix(version)) // as the daily sweep does
 	}
-	e.static.PutErr = func(key string) error {
-		if strings.HasSuffix(key, "/1-small.bin") {
-			return errors.New("cos: request timed out")
-		}
-		return nil
-	}
-	fails(3, []int{0, 2}) // with an upload to come
-	fails(2, []int{0, 2}) // without
-	e.static.PutErr = nil
-	db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool {
-		return strings.HasPrefix(q, "UPDATE posts SET status = ?")
-	}, false))
-	fails(2, []int{0, 2})
-	// The read of the post for the answer, whose upload tokens the KOL then never gets.
-	inserted := false
-	db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool {
-		inserted = inserted || strings.HasPrefix(q, "INSERT INTO posts")
-		return inserted && strings.HasPrefix(q, "SELECT p.id")
-	}, false))
-	fails(3, []int{0, 2})
-
-	// Another request deletes or replaces the post, and so its files, before they are copied: the edit is not
-	// a failure, it has come too late.
-	for name, other := range map[string]func(id string){
-		"delete": func(id string) { e.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent) },
-		"replace": func(id string) {
-			folder := e.folderOfPost(id)
-			e.edit(k, id, "text only", 0, 0)
-			e.pass(folder)
-		},
-	} {
-		id := e.livePost(k, e.kolFolder(k, name), 1, 2)
-		e.static.PutErr = func(string) error {
-			e.static.PutErr = nil
-			other(id)
-			e.waitNoFiles(e.postPrefix(id))
-			return nil
-		}
-		st, out := e.tryEdit(k, id, "late", 1, 1, []int{0})
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-		if n := e.rows(`kol_id = ? AND edit_of IS NOT NULL`, k.id); n != 0 {
-			t.Fatalf("%s: %d edit rows left", name, n)
-		}
+	// The API was killed before the end: a row that belongs to nothing, which nobody sees.
+	before, _ := view(live)
+	e.exec(`INSERT INTO posts (kol_id, text, media_type, media_count, media_sizes, status, created_at) VALUES (?, 'lost', 1, 1, '[null]', 1, ?)`, k.id, e.now)
+	if after, _ := view(live); after != before || e.kolDo(k, "GET", "/posts/counts", nil, http.StatusOK)["draft"] != 1.0 {
+		t.Fatalf("after a crash: %s", after)
 	}
 }
 
 func TestAC46_SeveralPins(t *testing.T) {
 	e := newEnv(t)
-	k, other := e.newKol(), e.newKol()
+	k := e.newKol()
 	var id []string
 	for range 5 {
 		e.now = e.now.Add(time.Minute)
-		id = append(id, e.livePost(k, e.kolFolder(k, "f"), 0, 0))
+		id = append(id, e.published(k))
 	}
 	feed := func(want ...int) {
 		t.Helper()
@@ -551,7 +682,8 @@ func TestAC46_SeveralPins(t *testing.T) {
 			t.Fatalf("feed %s, want %s", got, strings.Join(s, ","))
 		}
 	}
-	everyone, backOffice := e.feedIDs("?limit=5"), ids(e.list(k.token, "/api/v1/kol/posts"), "id")
+	const list = "/api/v1/kol/posts?list=published"
+	everyone, backOffice := e.feedIDs("?limit=5"), ids(e.list(k.token, list), "id")
 	feed(4, 3, 2, 1, 0)
 	if p := e.pin(k, id[1], true); p["pinned"] != true || p["id"] != id[1] || p["status"] != 5.0 {
 		t.Fatalf("pinned = %v", p)
@@ -565,7 +697,7 @@ func TestAC46_SeveralPins(t *testing.T) {
 	if got := e.feedIDs("?limit=5"); got != everyone {
 		t.Fatalf("feed of everyone %s, want %s", got, everyone)
 	}
-	if got := ids(e.list(k.token, "/api/v1/kol/posts"), "id"); got != backOffice {
+	if got := ids(e.list(k.token, list), "id"); got != backOffice {
 		t.Fatalf("back office %s, want %s", got, backOffice)
 	}
 	// Unpinned it goes back to its place by time; pinned again it goes on top.
@@ -590,17 +722,6 @@ func TestAC46_SeveralPins(t *testing.T) {
 		st, out := e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + id[0] + "/pinned", token: k.token, body: body})
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 	}
-	for _, c := range []call{
-		{path: "/api/v1/kol/posts/" + id[2] + "/pinned", token: other.token},
-		{path: "/api/v1/kol/posts/" + id[0] + "/pinned", token: other.token},
-		{path: "/api/v1/kol/posts/x/pinned", token: k.token},
-	} {
-		for _, pinned := range []bool{true, false} {
-			c.method, c.body = "PUT", map[string]bool{"pinned": pinned}
-			st, out := e.do(c)
-			expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-		}
-	}
 	feed(3, 0, 1, 4, 2)
 }
 
@@ -608,78 +729,83 @@ func TestAC47_PinSurvivesHideAndEdit(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	folders := []string{we.kolFolder(k, "a"), we.kolFolder(k, "b"), we.kolFolder(k, "c"), we.kolFolder(k, "d")}
-	for _, f := range folders {
+	var f []string
+	for range 4 {
 		we.now = we.now.Add(time.Minute)
-		we.livePost(k, f, 1, 2)
+		f = append(f, we.livePost(k, 1, 2))
 	}
-	id := func(n int) string { return we.kolPostByFolder(k, folders[n])["id"].(string) }
 	feed := func(want ...int) {
 		t.Helper()
 		var s []string
 		for _, n := range want {
-			s = append(s, id(n))
+			s = append(s, f[n])
 		}
 		if got := we.feedIDs("?kol_id=" + k.id); got != strings.Join(s, ",") {
 			t.Fatalf("feed %s, want %s", got, strings.Join(s, ","))
 		}
 	}
 	for n := range 3 {
-		we.pin(k, id(n), true)
+		we.pin(k, f[n], true)
 	}
 	feed(2, 1, 0, 3)
-	we.kolDo(k, "PUT", "/posts/"+id(1)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	we.hide(k, f[1], true)
 	feed(2, 0, 3)
-	we.kolDo(k, "PUT", "/posts/"+id(1)+"/hidden", map[string]bool{"hidden": false}, http.StatusOK)
+	we.hide(k, f[1], false)
 	feed(2, 1, 0, 3)
 
 	we.now = we.now.Add(time.Hour)
-	old := id(1)
-	we.edit(k, old, "one image less", 1, 1, 0)
-	we.pass(folders[1])
-	if id(1) == old {
+	old := we.postOf(f[1])
+	we.edit(k, f[1], "one image less", 1, 1, 0)
+	we.pass(k, f[1])
+	if we.postOf(f[1]) == old {
 		t.Fatal("same id after an edit")
 	}
 	feed(2, 1, 0, 3)
-	// What counts is the pin at the moment of the replacement, not at the start of the edit.
-	_, up1 := we.edit(k, id(3), "pinned meanwhile", 1, 3, 0, 1)
-	_, up2 := we.edit(k, id(2), "unpinned meanwhile", 1, 3, 0, 1)
-	we.pin(k, id(3), true)
-	we.pin(k, id(2), false)
+	// What counts is the pin at the moment of the replacement, not when the new version was begun or sent in.
+	_, up1 := we.edit(k, f[3], "pinned meanwhile", 1, 3, 0, 1)
+	_, up2 := we.edit(k, f[2], "unpinned meanwhile", 1, 3, 0, 1)
 	we.uploadAll([]string{up1[0], up2[0]}, png, "")
-	we.pass(folders[3])
-	we.pass(folders[2])
-	if p := we.kolPostByFolder(k, folders[2]); p["pinned"] != false || p["text"] != "unpinned meanwhile" {
+	we.send(k, f[2])
+	we.pin(k, f[3], true)
+	we.pin(k, f[2], false)
+	we.pass(k, f[3])
+	we.pass(k, f[2])
+	if p := we.post(k, f[2]); p["pinned"] != false || p["text"] != "unpinned meanwhile" {
 		t.Fatalf("unpinned meanwhile: %v", p)
 	}
 	feed(3, 1, 0, 2)
+	// Taken down and back it is where it was.
+	we.change(f[3], 0)
+	feed(1, 0, 2)
+	we.change(f[3], 3)
+	feed(3, 1, 0, 2)
 
-	we.kolDo(k, "DELETE", "/posts/"+id(3), nil, http.StatusNoContent)
-	p, tokens := we.kolPost(k, folders[3], "again", 1, 1)
-	if p["pinned"] != false {
-		t.Fatalf("a new post of the folder is pinned: %v", p)
+	// A post can be pinned in any status, keeps that with every save, and is on top once it is online.
+	post, tokens := we.kolPost(k, "new", "", 1, 1)
+	if post["pinned"] != false {
+		t.Fatalf("a new post is pinned: %v", post)
 	}
-	// A post can be pinned in any status, and is on top once it is published.
-	if p = we.pin(k, p["id"].(string), true); p["pinned"] != true || p["status"] != 1.0 {
+	f = append(f, post["id"].(string))
+	if p := we.pin(k, f[4], true); p["pinned"] != true || p["status"] != 1.0 {
 		t.Fatalf("pinned while uploading: %v", p)
 	}
-	feed(1, 0, 2)
-	we.uploadAll(tokens, png, "")
-	we.pass(folders[3])
 	feed(3, 1, 0, 2)
+	we.uploadAll(tokens, png, "")
+	we.edit(k, f[4], "saved again", 1, 1, 0)
+	we.pass(k, f[4])
+	feed(4, 3, 1, 0, 2)
 }
 
-// Several images of an edit finishing together send it to its review once; two reviewers who pass it together replace the
-// post once; and the folder has exactly one published post all the while.
+// Several images of a draft finishing together complete it once; two reviewers who pass it together replace the post once;
+// and the folder has exactly one post, a published one, all the while.
 func TestRule_EditSwapOnce(t *testing.T) {
 	we := newWorkerEnv(t)
 	we.statusLog()
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 1, 2)
-	_, tokens := we.edit(k, id, "", 1, 6, 0)
-	edit := we.editRow(id)
+	f := we.livePost(k, 1, 2)
+	_, tokens := we.edit(k, f, "", 1, 6, 0)
+	draft := we.draftOf(f)
 	var stored sync.WaitGroup
 	stored.Add(len(tokens))
 	we.static.OnPut = func(key string) {
@@ -715,10 +841,11 @@ func TestRule_EditSwapOnce(t *testing.T) {
 			t.Fatalf("image %d = %d", i, c)
 		}
 	}
-	if got := we.entered(edit, 4); got != 1 {
-		t.Fatalf("the edit was sent in %d times, want once", got)
+	if got := we.entered(draft, 4); got != 1 {
+		t.Fatalf("the draft was completed %d times, want once", got)
 	}
-	body := we.verdict(f, 4, nil)
+	we.send(k, f)
+	body := we.verdict(f, 3, nil)
 	for i := range 2 {
 		s := we.newStaff("review")
 		wg.Go(func() {
@@ -733,8 +860,8 @@ func TestRule_EditSwapOnce(t *testing.T) {
 	if codes[0]+codes[1] != http.StatusNoContent+http.StatusConflict {
 		t.Fatalf("two verdicts = %v", codes[:2])
 	}
-	p := we.kolPostByFolder(k, f)
-	if p["id"] != edit || p["status"] != 5.0 || len(p["image_urls"].([]any)) != 6 {
+	p := we.post(k, f)
+	if we.postOf(f) != draft || p["status"] != 5.0 || len(p["image_urls"].([]any)) != 6 {
 		t.Fatalf("after the edit: %v", p)
 	}
 	we.media(p)
@@ -747,93 +874,65 @@ func TestRule_NewerEditWins(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 1, 1)
-	before := we.kolPostByFolder(k, f)
-	_, first := we.edit(k, id, "first", 1, 3, 0)
-	old := we.editRow(id)
-	if w := we.upload(first[0], png); w.Code != http.StatusNoContent {
-		t.Fatalf("upload = %d %s", w.Code, w.Body)
+	for _, f := range []string{we.livePost(k, 1, 1), we.draft(k, 1, 1)} {
+		online := we.post(k, f)["list"] == "published"
+		_, first := we.edit(k, f, "first", 1, 3, 0)
+		old := we.post(k, f)["version"].(string)
+		if w := we.upload(first[0], png); w.Code != http.StatusNoContent {
+			t.Fatalf("upload = %d %s", w.Code, w.Body)
+		}
+		// The first version's last image has just been stored when the second is saved.
+		var second []string
+		we.static.OnPut = func(string) {
+			we.static.OnPut = nil
+			_, second = we.edit(k, f, "second", 1, 2, 0)
+		}
+		expectTusErr(t, we.upload(first[1], png), http.StatusNotFound, "NOT_FOUND")
+		if p := we.post(k, f); we.rows(`id = ?`, old) != 0 || p["todo"] != "media" || (p["draft"] != nil) != online {
+			t.Fatalf("the first version's row is still there: %v", p)
+		}
+		we.waitNoFiles(we.postPrefix(old))
+		expectTusErr(t, we.create(first[1], len(png)), http.StatusNotFound, "NOT_FOUND")
+		if w := we.upload(second[0], png); w.Code != http.StatusNoContent {
+			t.Fatalf("second version = %d %s", w.Code, w.Body)
+		}
+		we.edit(k, f, "third", 1, 1, 0) // nor does a complete one outlive the next
+		if n := we.rows(`folder_id = ? OR edit_of = ?`, f, we.postOf(f)); n != map[bool]int{true: 2, false: 1}[online] {
+			t.Fatalf("%d rows", n)
+		}
 	}
-	// The first edit's last image has just been stored when the second edit begins.
-	var second []string
-	we.static.OnPut = func(string) {
-		we.static.OnPut = nil
-		_, second = we.edit(k, id, "second", 1, 2, 0)
-	}
-	expectTusErr(t, we.upload(first[1], png), http.StatusNotFound, "NOT_FOUND")
-	we.expectUntouched(k, f, before, 1)
-	if we.rows(`id = ?`, old) != 0 || we.rows(`edit_of = ?`, id) != 1 {
-		t.Fatal("the first edit's row is still there")
-	}
-	we.waitNoFiles(we.postPrefix(old))
-	expectTusErr(t, we.create(first[1], len(png)), http.StatusNotFound, "NOT_FOUND")
-	if w := we.upload(second[0], png); w.Code != http.StatusNoContent {
-		t.Fatalf("second edit = %d %s", w.Code, w.Body)
-	}
-	// Nor does one that waits, or was turned down, outlive the next.
-	we.expectUntouched(k, f, before, 4)
-	we.edit(k, id, "third", 1, 1, 0)
-	we.expectUntouched(k, f, before, 4)
+	// One that was turned down gives the next its reason, which stands until the next verdict.
+	f := we.published(k)
+	we.edit(k, f, "refused", 0, 0)
+	we.send(k, f)
 	we.judge(f, 0)
-	we.edit(k, id, "fourth", 1, 1, 0)
-	if we.rows(`edit_of = ?`, id) != 1 {
-		t.Fatal("two edit rows")
+	for _, text := range []string{"fourth", "fifth"} {
+		p, _ := we.edit(k, f, text, 0, 0)
+		if d := p["draft"].(map[string]any); d["reason"] != "画质差" || d["status"] != 4.0 || we.rows(`edit_of = ?`, we.postOf(f)) != 1 {
+			t.Fatalf("the KOL sees %v", p)
+		}
 	}
-	we.pass(f)
-	if p := we.kolPostByFolder(k, f); p["text"] != "fourth" || p["edit_status"] != nil || p["reason"] != nil {
-		t.Fatalf("after the last edit: %v", p)
+	we.pass(k, f)
+	if p := we.post(k, f); p["text"] != "fifth" || p["draft"] != nil || p["reason"] != nil {
+		t.Fatalf("after the last one: %v", p)
 	}
 }
 
-func TestRule_DeleteDuringEdit(t *testing.T) {
-	we := newWorkerEnv(t)
-	mp4, png := samples(t)
-	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 2, 1)
-	_, tokens := we.edit(k, id, "", 2, 1)
-	edit := we.editRow(id)
-	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
-		t.Fatalf("upload = %d %s", w.Code, w.Body)
-	}
-	del := func(string) {
-		we.static.OnPut = nil
-		we.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
-	}
-	we.static.OnPut = del
-	we.w.ProcessPost(context.Background(), we.parseUint(edit))
-	if n := we.rows(`kol_id = ?`, k.id); n != 0 {
-		t.Fatalf("%d rows left", n)
-	}
-	we.waitNoFiles("posts/")
-	we.expectLocalEmpty("originals", "work", "starts")
-
-	// The same with the last image of a picture edit.
-	id = we.livePost(k, f, 1, 1)
-	_, tokens = we.edit(k, id, "", 1, 2, 0)
-	we.static.OnPut = del
-	expectTusErr(t, we.upload(tokens[0], png), http.StatusNotFound, "NOT_FOUND")
-	we.waitNoFiles("posts/")
-}
-
-// Concurrency rules 4 and 6: saves, edits, the four transactions of a review, pins, hides, deletes of posts and videos and
-// a KOL being stopped run into each other on a few folders, and none is a deadlock's victim. Posts that nobody touches lie
-// before, between and after these folders, for the two accepted exceptions (known concessions): the folder with the lowest
-// id of all, and a folder posted to again right after a delete while its neighbour changes.
+// Concurrency rules 2, 4 and 6: saves by users, new versions, submissions, the four transactions of a review, pins, hides,
+// deletes of posts and videos and a KOL being stopped run into each other on a few folders, and none is a deadlock's
+// victim. Posts that nobody touches lie before, between and after these folders, for the two accepted exceptions (known
+// concessions): the folder with the lowest id of all, and new posts made right beside a folder that is changing.
 func TestRule_SaveDuringSwap(t *testing.T) {
 	e := newEnv(t)
 	k, boss := e.newKol(), e.newStaff("admin")
 	token := e.text(`SELECT token_hash FROM kols WHERE id = ?`, k.id)
-	untouched := func() { e.livePost(k, e.kolFolder(k, "untouched"), 0, 0) }
-	untouched()
+	e.published(k)
 	const folders = 4
 	var f [folders]string
 	for i := range f {
-		f[i] = e.kolFolder(k, "f")
+		f[i] = e.livePost(k, 1, 3)
 		e.addVideo(f[i], "v", 5)
-		e.livePost(k, f[i], 1, 3)
-		untouched()
+		e.published(k)
 	}
 	idOf := func(query string, args ...any) (id string) {
 		testDB.QueryRow(query, args...).Scan(&id)
@@ -889,32 +988,32 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 			t.Errorf("no %q went through: %v", m, count)
 		}
 	}
-	postOf := func(folder string) string {
-		return idOf(`SELECT COALESCE(MAX(id), 0) FROM posts WHERE folder_id = ?`, folder)
+	version := func(folder string) string {
+		return idOf(`SELECT COALESCE(MAX(d.id), MAX(p.id)) FROM posts p LEFT JOIN posts d ON d.edit_of = p.id WHERE p.folder_id = ?`, folder)
 	}
-	edit := func(name, id, text string, mediaType, count, keep int) {
-		kept := make([]int, keep)
-		for i := range kept {
-			kept[i] = i
-		}
-		byKol(name, call{method: "PUT", path: "/posts/" + id, body: map[string]any{"text": text, "media_type": mediaType, "media_count": count, "keep": kept}},
-			200, 400, 404, 409)
+	edit := func(name, folder, text string, mediaType int, keep []any) {
+		byKol(name, call{method: "PUT", path: "/posts/" + folder, body: map[string]any{"from": version(folder), "text": text, "media_type": mediaType, "keep": keep}},
+			200, 409)
+	}
+	send := func(folder string) {
+		byKol("send", call{method: "PUT", path: "/posts/" + folder + "/sent", body: map[string]any{"sent": true, "from": version(folder)}}, 200, 409)
 	}
 
 	// Every new version throws the last one's row away and inserts one with the same edit_of: with a UNIQUE index on edit_of
-	// this often deadlocks.
-	crowd(3*time.Second, "edit,text", func(_ int, r *rand.Rand) {
-		id := postOf(f[r.IntN(folders)])
+	// this often deadlocks. All of them keep the first two images, so there always are files to copy.
+	whole, unfinished := keep(2, 0, 1), keep(3, 0, 1)
+	crowd(3*time.Second, "edit,whole edit", func(_ int, r *rand.Rand) {
+		folder := f[r.IntN(folders)]
 		if r.IntN(2) == 0 {
-			edit("edit", id, "e", 1, 1, 0)
+			edit("edit", folder, "e", 1, unfinished)
 		} else {
-			edit("text", id, "t", 0, 0, 0)
+			edit("whole edit", folder, "s", 1, whole)
 		}
 	})
+	clear(count)
 
-	crowd(5*time.Second, "save,unsave,stop,whole edit,pin,hide,delete,post,delete video,judge,change,again,video", func(w int, r *rand.Rand) {
+	crowd(6*time.Second, "save,unsave,stop,edit,whole edit,send,cancel,drop,pin,hide,new,delete,add video,delete video,judge,change,again,video", func(w int, r *rand.Rand) {
 		folder := f[r.IntN(folders)]
-		id := postOf(folder)
 		switch {
 		case w == 0:
 			for _, stopped := range []bool{true, false} {
@@ -924,12 +1023,28 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 			testDB.Exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, token, k.id)
 			time.Sleep(100 * time.Millisecond) // each stop changes what the reviewers see
 			return
-		case w < 5: // a save finds the post published, hidden, or the folder between two posts
+		case w == 1: // a post that never comes online, in a folder of its own
+			out := e.raw(call{method: "POST", path: "/api/v1/kol/posts", token: k.token, body: map[string]any{"folder_name": "new", "text": "t", "media_type": 0, "media_count": 0}})
+			var made struct{ Post struct{ ID string } }
+			if json.Unmarshal(out.Body.Bytes(), &made); out.Code == http.StatusCreated {
+				mu.Lock()
+				count["new"]++
+				mu.Unlock()
+				id := made.Post.ID
+				testDB.Exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, created_at) VALUES (?, 'v', 5, 1, 60, ?)`, id, e.now)
+				edit("save the new one", id, "e", 0, []any{})
+				send(id)
+				byKol("take the new one back", call{method: "PUT", path: "/posts/" + id + "/sent", body: map[string]any{"sent": false}}, 200, 409)
+				byKol("delete", call{method: "DELETE", path: "/posts/" + id}, 204, 409)
+			}
+			time.Sleep(20 * time.Millisecond)
+			return
+		case w < 5: // a save finds the post published or hidden, or taken down
 			u := users[r.IntN(len(users))]
 			run("save", call{method: "POST", path: "/api/v1/saves", token: u.token, body: map[string]string{"folder_id": folder}}, 204, 409)
 			run("unsave", call{method: "DELETE", path: "/api/v1/saves/" + folder, token: u.token}, 204)
 			return
-		case w < 11:
+		case w < 10:
 			s := reviewers[r.IntN(len(reviewers))]
 			desk := func(name, method, path string, body any) {
 				run(name, call{method: method, path: "/api/v1/review" + path, token: s.token, body: body}, 204, 404, 409)
@@ -938,7 +1053,7 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 				_, item := e.do(call{method: "GET", path: "/api/v1/review/folders/" + folder, token: s.token})
 				return item["version"]
 			}
-			body := map[string]any{"version": version(), "grade": []int{0, 4}[r.IntN(2)], "reason": "x"}
+			body := map[string]any{"version": version(), "grade": []int{0, 3}[r.IntN(2)], "reason": "x"}
 			switch r.IntN(6) {
 			case 0, 1, 2, 3:
 				desk("judge", "PUT", "/queue/"+folder, body)
@@ -953,44 +1068,47 @@ func TestRule_SaveDuringSwap(t *testing.T) {
 			}
 			return
 		}
-		switch r.IntN(8) {
-		case 0, 1, 2: // sent in within the request, unless the post has fewer images by now
-			edit("whole edit", id, "s", 1, 2, 2)
-		case 3: // an edit row that the next edit, or the delete, throws away
-			edit("edit", id, "e", 1, 1, 0)
+		switch r.IntN(10) {
+		case 0, 1, 2: // complete within the request
+			edit("whole edit", folder, "s", 1, whole)
+			send(folder)
+		case 3:
+			send(folder)
 		case 4:
-			byKol("pin", call{method: "PUT", path: "/posts/" + id + "/pinned", body: map[string]any{"pinned": r.IntN(2) == 0}}, 200, 404)
+			byKol("cancel", call{method: "PUT", path: "/posts/" + folder + "/sent", body: map[string]any{"sent": false}}, 200, 409)
 		case 5:
-			byKol("hide", call{method: "PUT", path: "/posts/" + id + "/hidden", body: map[string]any{"hidden": r.IntN(2) == 0}}, 200, 404, 409)
+			edit("edit", folder, "e", 1, unfinished)
+			byKol("drop", call{method: "DELETE", path: "/posts/" + folder + "/draft"}, 200, 409)
 		case 6:
-			video := idOf(`SELECT COALESCE(MIN(id), 0) FROM videos WHERE folder_id = ?`, folder)
-			byKol("delete video", call{method: "DELETE", path: "/videos/" + video}, 204, 404)
-			testDB.Exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, created_at) VALUES (?, 'v', 5, 1, 60, ?)`, folder, e.now)
+			byKol("pin", call{method: "PUT", path: "/posts/" + folder + "/pinned", body: map[string]any{"pinned": r.IntN(2) == 0}}, 200)
 		case 7:
-			byKol("delete", call{method: "DELETE", path: "/posts/" + id}, 204, 404)
-			byKol("post", call{method: "POST", path: "/posts", body: map[string]any{"folder_id": folder, "text": "", "media_type": 1, "media_count": 3}}, 201, 409)
-			id := idOf(`SELECT COALESCE(MAX(id), 0) FROM posts WHERE folder_id = ? AND status = 1`, folder)
-			for n := range 3 {
-				e.static.Seed(media.PostImageObject(e.postPrefix(id), n), []byte("x"), e.now)
-				e.static.Seed(media.PostSmallImageObject(e.postPrefix(id), n), []byte("x"), e.now)
-			}
-			testDB.Exec(`UPDATE posts SET status = 4 WHERE id = ? AND status = 1`, id)
+			byKol("hide", call{method: "PUT", path: "/posts/" + folder + "/hidden", body: map[string]any{"hidden": r.IntN(2) == 0}}, 200, 409)
+		case 8:
+			video := idOf(`SELECT COALESCE(MIN(id), 0) FROM videos WHERE folder_id = ?`, folder)
+			byKol("delete video", call{method: "DELETE", path: "/videos/" + video}, 204, 404, 409)
+		case 9:
+			byKol("add video", call{method: "POST", path: "/folders/" + folder + "/videos", body: map[string]any{"title": "v", "size_bytes": 1}}, 201, 409)
+			testDB.Exec(`UPDATE videos SET status = 5, duration_sec = 60 WHERE folder_id = ? AND status = 1`, folder)
 		}
 	})
 	for _, folder := range f {
-		if n := e.rows(`folder_id = ?`, folder); n > 1 {
+		if n := e.rows(`folder_id = ?`, folder); n != 1 {
 			t.Errorf("%d posts on one folder", n)
 		}
 	}
-	if n := e.rows(`kol_id = ? AND edit_of IS NOT NULL AND edit_of NOT IN (SELECT id FROM (SELECT id FROM posts) p)`, k.id); n != 0 {
-		t.Errorf("%d edit rows without a post", n)
+	if n := e.rows(`kol_id = ? AND folder_id IS NULL AND (edit_of IS NULL OR edit_of NOT IN (SELECT id FROM (SELECT id FROM posts WHERE folder_id IS NOT NULL) p))`, k.id); n != 0 {
+		t.Errorf("%d rows that belong to no post", n)
 	}
 	if n := e.rows(`kol_id = ? AND (published_at IS NOT NULL) != (status IN (5, 6, 8))`, k.id); n != 0 {
 		t.Errorf("%d posts whose publish time and status disagree", n)
 	}
-	var twice int
-	if testDB.QueryRow(`SELECT COUNT(*) FROM (SELECT edit_of FROM posts WHERE kol_id = ? AND edit_of IS NOT NULL GROUP BY edit_of HAVING COUNT(*) > 1) d`, k.id).Scan(&twice); twice != 0 {
-		t.Errorf("%d posts with two edit rows", twice)
+	var wrong int
+	if testDB.QueryRow(`SELECT COUNT(*) FROM (SELECT edit_of FROM posts WHERE kol_id = ? AND edit_of IS NOT NULL GROUP BY edit_of HAVING COUNT(*) > 1) d`, k.id).Scan(&wrong); wrong != 0 {
+		t.Errorf("%d posts with two drafts", wrong)
+	}
+	// Nobody who has saved a folder loses it while its post is online.
+	if testDB.QueryRow(`SELECT COUNT(*) FROM videos v JOIN posts p ON p.folder_id = v.folder_id WHERE p.kol_id = ? AND p.status IN (5, 6, 8) AND v.status = 5 AND v.ready_at IS NOT NULL`, k.id).Scan(&wrong); wrong != 0 {
+		t.Errorf("%d videos that read as taken down in a folder that is online", wrong)
 	}
 }
 
@@ -998,12 +1116,11 @@ func TestRule_EditNeverOverwrites(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	first := we.livePost(k, f, 1, 3)
+	f := we.livePost(k, 1, 3)
+	first := we.postOf(f)
 	seen := map[string]bool{}
-	look := func() map[string]any {
+	look := func(p map[string]any) {
 		t.Helper()
-		p := we.kolPostByFolder(k, f)
 		for _, u := range p["image_urls"].([]any) {
 			if seen[u.(string)] {
 				t.Fatalf("%s was used by an earlier version", u)
@@ -1011,20 +1128,19 @@ func TestRule_EditNeverOverwrites(t *testing.T) {
 			seen[u.(string)] = true
 		}
 		we.media(p)
-		return p
 	}
-	id := look()["id"].(string)
+	look(we.post(k, f))
 	for _, c := range []struct {
 		count int
 		keep  []int
 	}{{2, []int{1, 2}}, {3, []int{0, 1}}, {3, []int{0, 1, 2}}, {2, []int{0, 2}}, {1, []int{0}}} {
-		_, tokens := we.edit(k, id, "", 1, c.count, c.keep...)
+		_, tokens := we.edit(k, f, "", 1, c.count, c.keep...)
 		we.uploadAll(tokens, png, "")
-		we.pass(f)
-		id = look()["id"].(string)
+		look(we.post(k, f)["draft"].(map[string]any))
+		we.pass(k, f)
 	}
 	// Image 1 of the first version came through five copies.
-	if got := we.media(we.kolPostByFolder(k, f)); got != first+":1" {
+	if got := we.media(we.post(k, f)); got != first+":1" {
 		t.Fatalf("kept image = %q, want %q", got, first+":1")
 	}
 	we.waitNoFiles(we.postPrefix(first))
@@ -1036,12 +1152,12 @@ func TestRule_LostSwapAnswer(t *testing.T) {
 	db := newFaultDB(t)
 	e.serve(db.DB)
 	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	id := e.livePost(k, f, 1, 3)
-	before := e.kolPostByFolder(k, f)
-	e.edit(k, id, "", 1, 2, 0, 1)
-	edit := e.editRow(id)
-	body := e.verdict(f, 4, nil)
+	f := e.livePost(k, 1, 3)
+	before := e.post(k, f)
+	e.edit(k, f, "", 1, 2, 0, 1)
+	draft := e.draftOf(f)
+	e.send(k, f)
+	body := e.verdict(f, 3, nil)
 
 	// It fails after the new version has taken the old one's place: neither that nor anything else has happened.
 	records := e.verdictRows(f) + e.text(`SELECT COUNT(*) FROM logs`)
@@ -1051,9 +1167,11 @@ func TestRule_LostSwapAnswer(t *testing.T) {
 	db.setFault(nil)
 	time.Sleep(50 * time.Millisecond) // a wrong clean-up runs in the background
 	e.expectUntouched(k, f, before, 4.0)
-	e.media(before)
-	if after := e.verdictRows(f) + e.text(`SELECT COUNT(*) FROM logs`); after != records || len(e.static.Keys(e.postPrefix(edit))) != 4 {
-		t.Fatalf("records %s, before %s; %d files of the edit", after, records, len(e.static.Keys(e.postPrefix(edit))))
+	if e.queue(k) != f+":edit" {
+		t.Fatalf("queue %q", e.queue(k))
+	}
+	if after := e.verdictRows(f) + e.text(`SELECT COUNT(*) FROM logs`); after != records || len(e.static.Keys(e.postPrefix(draft))) != 4 {
+		t.Fatalf("records %s, before %s; %d files of the draft", after, records, len(e.static.Keys(e.postPrefix(draft))))
 	}
 
 	db.setFault(failOnce(commit, true))
@@ -1061,9 +1179,9 @@ func TestRule_LostSwapAnswer(t *testing.T) {
 	expectErr(t, st, out, http.StatusInternalServerError, "INTERNAL")
 	db.setFault(nil)
 	time.Sleep(50 * time.Millisecond) // a wrong clean-up runs in the background
-	p := e.kolPostByFolder(k, f)
-	if p["id"] != edit || p["status"] != 5.0 || p["edit_status"] != nil || len(e.static.Keys(e.postPrefix(edit))) != 4 {
-		t.Fatalf("post %v with %d files, want %s with 4", p, len(e.static.Keys(e.postPrefix(edit))), edit)
+	p := e.post(k, f)
+	if e.postOf(f) != draft || p["status"] != 5.0 || p["draft"] != nil || len(e.static.Keys(e.postPrefix(draft))) != 4 {
+		t.Fatalf("post %v with %d files, want %s with 4", p, len(e.static.Keys(e.postPrefix(draft))), draft)
 	}
 	e.media(p)
 	// Sent again, as the desk does, it finds nothing left to judge.
@@ -1075,73 +1193,71 @@ func TestRule_SweepKeepsEditMedia(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
 	old := we.now.Add(-48 * time.Hour)
-	var keep, gone []string
-	seed := func(id, name string, kept bool) {
+	var kept, gone []string
+	seed := func(id, name string, keep bool) {
 		key := we.postPrefix(id) + name
 		we.static.Seed(key, []byte("x"), old)
-		if kept {
-			keep = append(keep, key)
+		if keep {
+			kept = append(kept, key)
 		} else {
 			gone = append(gone, key)
 		}
 	}
-	for st := 1; st <= 8; st++ {
-		_, f := we.folderWithPost(st) // waiting (4), online (5, 6, 8), refused or taken down (7)
-		seed(we.postOf(f), "img/0-large.bin", st != 3)
+	for st := 1; st <= 8; st++ { // a failed one too: its KOL may keep the files that did arrive
+		_, f := we.folderWithPost(st)
+		seed(we.postOf(f), "img/0-large.bin", true)
 	}
 	for _, st := range []int{1, 2, 3, 4, 7} {
-		id := we.published(k)
-		we.edit(k, id, "", 1, 2)
-		we.exec(`UPDATE posts SET status = ? WHERE edit_of = ?`, st, id)
-		seed(we.editRow(id), "img/0-large.bin", st != 3)
+		f := we.published(k)
+		we.edit(k, f, "", 1, 2)
+		we.exec(`UPDATE posts SET status = ? WHERE id = ?`, st, we.draftOf(f))
+		seed(we.draftOf(f), "img/0-large.bin", true)
 	}
-	f := we.kolFolder(k, "replaced")
-	replaced := we.livePost(k, f, 1, 2)
-	we.edit(k, replaced, "", 1, 1, 0)
-	we.pass(f)
+	f := we.livePost(k, 1, 2)
+	replaced := we.postOf(f)
+	we.edit(k, f, "", 1, 1, 0)
+	we.pass(k, f)
 	we.waitNoFiles(we.postPrefix(replaced))
 	seed(replaced, "img/0-large.bin", false) // as if that delete had failed
 	seed(we.postOf(f), "img/0-large.bin", true)
 	seed(we.postOf(f), "img/0-small.bin", true)
+	// A row left when the API was killed while it was saving; young files may belong to a save that is still running.
+	lost := fmt.Sprint(we.exec(`INSERT INTO posts (kol_id, text, media_type, media_count, media_sizes, status, created_at) VALUES (?, '', 1, 1, '[null]', 1, ?)`, k.id, old))
+	seed(lost, "img/0-large.bin", false)
+	running := fmt.Sprint(we.exec(`INSERT INTO posts (kol_id, text, media_type, media_count, media_sizes, status, created_at) VALUES (?, '', 1, 1, '[null]', 1, ?)`, k.id, we.now))
+	young := we.postPrefix(running) + "img/0-large.bin"
+	we.static.Seed(young, []byte("x"), we.now)
+	kept = append(kept, young)
 
 	we.w.Cleanup(context.Background())
-	slices.Sort(keep)
-	if got := we.static.Keys("posts/"); strings.Join(got, " ") != strings.Join(keep, " ") {
-		t.Fatalf("after the sweep: %v\nwant %v\nwithout %v", got, keep, gone)
+	slices.Sort(kept)
+	if got := we.static.Keys("posts/"); strings.Join(got, " ") != strings.Join(kept, " ") {
+		t.Fatalf("after the sweep: %v\nwant %v\nwithout %v", got, kept, gone)
 	}
 }
 
-// An edit row is not a post: it is in no list, and its id names nothing.
+// Neither a draft nor a version still being saved is a post: they are in no list.
 func TestRule_EditRowInvisible(t *testing.T) {
 	e := newEnv(t)
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	id := e.livePost(k, f, 1, 1)
-	e.edit(k, id, "", 1, 2, 0)
-	edit := e.editRow(id)
-	for _, st0 := range []int{1, 2, 3, 4, 7} {
-		e.exec(`UPDATE posts SET status = ? WHERE id = ?`, st0, edit)
-		for _, got := range []string{ids(e.list(k.token, "/api/v1/kol/posts"), "id"), e.feedIDs("?kol_id=" + k.id),
-			ids(e.list(k.token, "/api/v1/kol/folders"), "post_id")} {
-			if got != id {
-				t.Fatalf("status %d: listed %s, want %s", st0, got, id)
+	k, boss := e.newKol(), e.newStaff("admin")
+	f := e.livePost(k, 1, 1)
+	e.edit(k, f, "draft", 1, 2, 0)
+	draft := e.draftOf(f)
+	e.exec(`INSERT INTO posts (kol_id, text, media_type, media_count, media_sizes, status, created_at) VALUES (?, 'lost', 0, 0, '[]', 4, ?)`, k.id, e.now)
+	for _, st := range []int{1, 2, 3, 4, 7} {
+		e.exec(`UPDATE posts SET status = ? WHERE id = ?`, st, draft)
+		counts := e.kolDo(k, "GET", "/posts/counts", nil, http.StatusOK)
+		for _, list := range []string{"draft", "waiting", "rejected", "published", "hidden"} {
+			want := map[bool]string{true: f}[list == "published"]
+			if got := ids(e.list(k.token, "/api/v1/kol/posts?list="+list), "id"); got != want || counts[list] != float64(len(want)/max(len(f), 1)) {
+				t.Fatalf("status %d: %s lists %q, counts %v", st, list, got, counts)
 			}
 		}
-		for _, c := range []call{
-			{method: "PUT", path: "/hidden", body: map[string]bool{"hidden": true}},
-			{method: "PUT", path: "/hidden", body: map[string]bool{"hidden": false}},
-			{method: "PUT", path: "/pinned", body: map[string]bool{"pinned": true}},
-			{method: "PUT", path: "/pinned", body: map[string]bool{"pinned": false}},
-			{method: "PUT", body: map[string]any{"text": "", "media_type": 1, "media_count": 2, "keep": []int{0, 1}}},
-			{method: "PUT", body: map[string]any{"text": "", "media_type": 1, "media_count": 1, "keep": []int{}}},
-			{method: "DELETE"},
-		} {
-			c.path, c.token = "/api/v1/kol/posts/"+edit+c.path, k.token
-			st, out := e.do(c)
-			expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-			if e.rows(`id = ? AND pinned_at = 0 AND status = ?`, edit, st0) != 1 {
-				t.Fatalf("%s %s changed the edit row", c.method, c.path)
-			}
+		if got := e.feedIDs("?kol_id=" + k.id); got != f {
+			t.Fatalf("status %d: feed %s", st, got)
+		}
+		if out := e.staffDo("admin", boss, "GET", "/kols/"+k.id, nil, http.StatusOK); out["posts"] != 1.0 {
+			t.Fatalf("status %d: the admins see %v", st, out)
 		}
 	}
 }
@@ -1155,7 +1271,7 @@ func TestRule_PinnedFeedPaging(t *testing.T) {
 		if i%2 == 0 {
 			e.now = e.now.Add(time.Minute) // some posts share their publish time
 		}
-		posts = append(posts, e.livePost(k, e.kolFolder(k, "f"), 0, 0))
+		posts = append(posts, e.published(k))
 	}
 	pinned := 0
 	check := func() {
@@ -1171,7 +1287,7 @@ func TestRule_PinnedFeedPaging(t *testing.T) {
 					t.Fatalf("%d posts on a page of %d", len(items), limit)
 				}
 				for _, it := range items {
-					got = append(got, it.(map[string]any)["id"].(string))
+					got = append(got, it.(map[string]any)["folder"].(map[string]any)["id"].(string))
 				}
 				if out["next_cursor"] == nil {
 					break
@@ -1189,7 +1305,7 @@ func TestRule_PinnedFeedPaging(t *testing.T) {
 		pinned++
 		check()
 	}
-	e.kolDo(k, "PUT", "/posts/"+posts[3]+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	e.hide(k, posts[3], true)
 	check()
 	if got, want := e.feedIDs("?kol_id="+k.id), strings.Join([]string{posts[2], posts[6], posts[0], posts[5], posts[4], posts[1]}, ","); got != want {
 		t.Fatalf("feed %s, want %s", got, want)

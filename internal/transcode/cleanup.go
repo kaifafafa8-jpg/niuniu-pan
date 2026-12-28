@@ -125,7 +125,7 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
 // video that is gone, failed or never uploaded, avatar files that are not the KOL's current one, cover
-// files that are not the video's current one, and media of posts that are gone or failed.
+// files that are not the video's current one, and media of posts that are gone or were never saved.
 // Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
 // alert is logged; with DeleteOrphans off it only logs what it would delete.
 func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
@@ -203,8 +203,8 @@ func orphansByPage(ctx context.Context, b media.Bucket, prefix string, cutoff ti
 // errTooMany stops a listing once the sweep is over its cap anyway.
 var errTooMany = errors.New("over the orphan cap")
 
-// orphanPosts lists old post media whose post is gone or failed; every other post keeps its own, a refused one too, since
-// its KOL edits it. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
+// orphanPosts lists old post media whose post is gone, or is a version that was never saved, because saving it broke off.
+// Every other post keeps its own, a failed or a refused one too, since its KOL goes on from there. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
 // not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
 // media. A key with no post id in it is an orphan.
 func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
@@ -215,17 +215,15 @@ func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, e
 				ids = append(ids, id)
 			}
 		}
-		statuses, err := w.st.statuses(ctx, "posts", ids)
+		owners, err := w.st.postOwners(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
 		var out []string
 		for _, o := range page {
 			id, ok := postIDOf(o.Key)
-			st, live := statuses[id]
-			live = ok && live && st != postFailed
 			switch {
-			case !live:
+			case !ok || owners[id] == "":
 				out = append(out, o.Key)
 			case !strings.HasPrefix(o.Key, w.postPrefix(id)):
 				slog.Error("ALERT post object outside its post's directory, not deleted: check POST_DIR_SIGN_KEY", "key", o.Key)

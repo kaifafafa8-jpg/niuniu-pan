@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// M4 (KOL back office) does not exist yet, so KOL-side state is written straight into the tables.
+// What only a verdict or the transcoder makes is written straight into the tables where a test is not about that.
 
 func (e *env) exec(query string, args ...any) uint64 {
 	e.t.Helper()
@@ -38,12 +38,14 @@ func (e *env) folderWithPost(postStatus int) (kolID, folderID string) {
 	return fmt.Sprint(k), fmt.Sprint(f)
 }
 
-// addPost inserts a text post in any status, those that only a verdict gives included.
+// addPost inserts a text post in any status. One that is online has its verdict, as every such post does.
 func (e *env) addPost(kolID, folderID string, status int) string {
 	e.t.Helper()
 	var publishedAt, grade any
 	if status == 5 || status == 6 || status == 8 {
-		publishedAt, grade = e.now, 4
+		publishedAt, grade = e.now, 3
+		e.exec(`INSERT INTO verdicts (folder_id, kol_id, staff_id, kind, grade, text, media, videos, sent_at, created_at) VALUES (?, ?, ?, 1, 3, 't', '[]', '[]', ?, ?)`,
+			folderID, kolID, e.anyReviewer().id, e.now, e.now)
 	}
 	return fmt.Sprint(e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, published_at, grade, created_at)
 		VALUES (?, ?, 't', 0, 0, ?, ?, ?, ?)`, kolID, folderID, status, publishedAt, grade, e.now))
@@ -55,8 +57,8 @@ func (e *env) addVideo(folderID, title string, status int) string {
 	if status == 3 {
 		readyAt = e.now
 	}
-	return fmt.Sprint(e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, created_at, ready_at)
-		VALUES (?, ?, ?, 1, 60, ?, ?)`, folderID, title, status, e.now, readyAt))
+	return fmt.Sprint(e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, created_at, ready_at, published_at)
+		VALUES (?, ?, ?, 1, 60, ?, ?, ?)`, folderID, title, status, e.now, readyAt, readyAt))
 }
 
 func (e *env) save(token, folderID string) (int, map[string]any) {
@@ -97,7 +99,7 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "folder")
-	e.livePost(k, f, 0, 0)
+	e.pass(k, f)
 	st, out := e.save(u.token, f)
 	expectSaved(t, st, out)
 
@@ -120,8 +122,8 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 		objectOf(kb["avatar_url"]) != "kols/"+k.id+"/a1.bin" {
 		t.Fatalf("rename must show at once, got %v", items[0])
 	}
-	if folders := e.list(k.token, "/api/v1/kol/folders"); folders[0]["name"] != "新名字" {
-		t.Fatalf("back office folders = %v", folders)
+	if p := e.post(k, f); p["folder_name"] != "新名字" {
+		t.Fatalf("the back office shows %v", p)
 	}
 }
 
@@ -210,14 +212,11 @@ func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 	st, out = e.save(b.token, f)
 	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 
-	for _, status := range []int{1, 2, 3} {
+	for _, status := range []int{1, 2, 3, 4, 7} {
 		_, g := e.folderWithPost(status)
 		st, out := e.save(b.token, g)
 		expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 	}
-	_, noPost := e.folderWithPost(0)
-	st, out = e.save(b.token, noPost)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 	st, out = e.save(b.token, "999999999")
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	for _, bad := range []string{"", "abc", "-1", "1.5"} {
@@ -229,14 +228,7 @@ func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 	}
 	st, out = e.do(call{method: "POST", path: "/api/v1/saves", token: b.token, body: map[string]int{"folder_id": 1}})
 	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-
-	// A deleted post is the same as a hidden one for savers (D8); the folder cannot be saved anew.
-	e.exec(`DELETE FROM posts WHERE folder_id = ?`, f)
 	saverKeeps()
-	st, out = e.save(a.token, f)
-	expectSaved(t, st, out)
-	st, out = e.save(b.token, f)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 }
 
 func TestAC10_NewVideosShowForSavers(t *testing.T) {
@@ -258,19 +250,6 @@ func TestAC10_NewVideosShowForSavers(t *testing.T) {
 	// Not saved: indistinguishable from a folder that does not exist, so ids cannot be probed.
 	st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos", token: other.token})
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-}
-
-// Only the video half of AC11: deleting a folder is M4's cascade transaction, and its test lives there.
-func TestAC11_DeletedVideoDisappearsForSavers(t *testing.T) {
-	e := newEnv(t)
-	u := e.createUser()
-	_, f := e.folderWithPost(5)
-	v1, v2 := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
-	e.save(u.token, f)
-	e.exec(`DELETE FROM videos WHERE id = ?`, v1)
-	if got := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v2 {
-		t.Fatalf("videos = %s, want %s", got, v2)
-	}
 }
 
 // Concurrency rule 2: a save takes the folder row FOR SHARE, so it waits for a folder delete holding
@@ -301,8 +280,7 @@ func TestRule_SaveWaitsForFolderDelete(t *testing.T) {
 		t.Fatalf("save finished with %d while the folder was locked for delete", code)
 	case <-time.After(300 * time.Millisecond):
 	}
-	for _, q := range []string{`DELETE FROM posts WHERE folder_id = ?`, `DELETE FROM videos WHERE folder_id = ?`,
-		`DELETE FROM user_saves WHERE folder_id = ?`, `DELETE FROM folders WHERE id = ?`} {
+	for _, q := range []string{`DELETE FROM posts WHERE folder_id = ?`, `DELETE FROM folders WHERE id = ?`} {
 		if _, err := tx.Exec(q, f); err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +367,7 @@ func TestAC51_FolderShownBeforeSaving(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
-	e.livePost(k, f, 0, 0)
+	e.pass(k, f)
 	var vids []string
 	for i := range 21 {
 		vids = append(vids, e.addVideo(f, fmt.Sprint(i), 3))
@@ -432,16 +410,14 @@ func TestRule_FolderPreview(t *testing.T) {
 	e.now = e.now.Add(time.Minute)
 	e.addVideo(f, "new", 3)
 
-	// Hidden or deleted, only those who saved it can still look, as only they can still save.
-	for _, change := range []string{`UPDATE posts SET status = 6 WHERE folder_id = ?`, `DELETE FROM posts WHERE folder_id = ?`} {
-		e.exec(change, f)
-		if st, out := preview(saver, f); st != http.StatusOK || out["video_count"] != 1.0 {
-			t.Fatalf("saver after %q = %d %v", change, st, out)
-		}
-		st, out := preview(other, f)
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	// Hidden, only those who saved it can still look, as only they can still save.
+	e.exec(`UPDATE posts SET status = 6 WHERE folder_id = ?`, f)
+	if st, out := preview(saver, f); st != http.StatusOK || out["video_count"] != 1.0 {
+		t.Fatalf("saver of a hidden post = %d %v", st, out)
 	}
-	for _, status := range []int{0, 1, 2, 3, 4, 7, 8} {
+	st, out = preview(other, f)
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	for _, status := range []int{1, 2, 3, 4, 7, 8} {
 		_, g := e.folderWithPost(status)
 		st, out := preview(saver, g)
 		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
@@ -452,7 +428,7 @@ func TestRule_FolderPreview(t *testing.T) {
 	}
 	// Taken down, it is empty for those who saved it too.
 	k := e.newKol()
-	g := e.folderOfPost(e.published(k))
+	g := e.published(k)
 	e.addVideo(g, "v", 3)
 	e.save(saver.token, g)
 	e.change(g, 0)
@@ -575,7 +551,7 @@ func TestRule_UpdateMark(t *testing.T) {
 	u := e.createUser()
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
-	e.livePost(k, f, 0, 0)
+	e.pass(k, f)
 	a, b := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
 	c := e.addVideo(f, "transcoding", 2) // its upload began before the save, and will not be ready until after it
 	e.save(u.token, f)

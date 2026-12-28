@@ -43,13 +43,20 @@ func Brief(urls media.StaticURLs, id uint64, name string, avatarKey *string) Kol
 	return KolBrief{ID: strconv.FormatUint(id, 10), Name: name, AvatarURL: urls.Avatar(id, avatarKey)}
 }
 
-// size is what the API sends of an entry of posts.media_sizes, null while the file is not there yet.
-type size struct {
+// Size is what the API sends of an entry of posts.media_sizes, null while the file is not there yet.
+type Size struct {
 	Width  int `json:"width"`
 	Height int `json:"height"`
 }
 
-// Post is the contract's Post object; KolPost embeds it.
+// Sizes reads posts.media_sizes, which only the transcoder and this API write.
+func Sizes(mediaSizes json.RawMessage) []*Size {
+	out := []*Size{}
+	json.Unmarshal(mediaSizes, &out)
+	return out
+}
+
+// Post is the contract's Post object.
 type Post struct {
 	ID             string      `json:"id"`
 	Kol            KolBrief    `json:"kol"`
@@ -59,17 +66,25 @@ type Post struct {
 	ImageSmallURLs []string    `json:"image_small_urls"`
 	VideoURL       *string     `json:"video_url"`
 	VideoPosterURL *string     `json:"video_poster_url"`
-	MediaSizes     []*size     `json:"media_sizes"`
+	MediaSizes     []*Size     `json:"media_sizes"`
 	Folder         FolderBrief `json:"folder"`
-	PublishedAt    *time.Time  `json:"published_at"`
+	PublishedAt    time.Time   `json:"published_at"`
 	Pinned         bool        `json:"pinned"`
+	Badge          *string     `json:"badge"`
 }
 
-// JSON renders the row. Media URLs are derived from ids (the database stores no paths).
-func (p PostRow) JSON(urls media.StaticURLs, postDirKey []byte) Post {
+// top is the badge of the highest grade, the only one that users may tell from the others.
+var top = "top"
+
+const gradeTop = 1
+
+// json renders the row. Media URLs are derived from ids (the database stores no paths).
+func (p postRow) json(urls media.StaticURLs, postDirKey []byte) Post {
 	m := urls.Post(p.KolID, media.PostPrefix(p.ID, sign.PostDir(postDirKey, p.ID)), p.MediaType, p.MediaCount)
-	sizes := []*size{}
-	json.Unmarshal(p.MediaSizes, &sizes) // written by the transcoder and by this API only
+	var badge *string
+	if p.Grade == gradeTop {
+		badge = &top
+	}
 	return Post{
 		ID:             strconv.FormatUint(p.ID, 10),
 		Kol:            Brief(urls, p.KolID, p.KolName, p.AvatarKey),
@@ -79,10 +94,11 @@ func (p PostRow) JSON(urls media.StaticURLs, postDirKey []byte) Post {
 		ImageSmallURLs: m.SmallImages,
 		VideoURL:       m.Video,
 		VideoPosterURL: m.Poster,
-		MediaSizes:     sizes,
+		MediaSizes:     Sizes(p.MediaSizes),
 		Folder:         FolderBrief{ID: strconv.FormatUint(p.FolderID, 10), Name: p.FolderName},
 		PublishedAt:    p.PublishedAt,
 		Pinned:         p.PinnedAt > 0,
+		Badge:          badge,
 	}
 }
 
@@ -111,7 +127,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 			err = httpx.InvalidArgument("kol_id")
 		}
 	}
-	var rows []PostRow
+	var rows []postRow
 	if err == nil && following {
 		rows, err = h.Store.FollowingFeed(r.Context(), u.ID, after, p.Limit+1)
 	} else if err == nil {
@@ -129,7 +145,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		if ranked {
 			at = last.RankAt
 		}
-		key := httpx.TimeCursor(*at, last.ID)
+		key := httpx.TimeCursor(at, last.ID)
 		if oneKol {
 			key = append([]string{strconv.FormatUint(last.PinnedAt, 10)}, key...)
 		}
@@ -140,7 +156,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		out.NextCursor = &c
 	}
 	for _, row := range rows {
-		out.Items = append(out.Items, row.JSON(h.URLs, h.PostDirKey))
+		out.Items = append(out.Items, row.json(h.URLs, h.PostDirKey))
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

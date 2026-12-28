@@ -339,7 +339,7 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	if err := w.putSegments(ctx, id, root, segs); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoWaiting, `, duration_sec = ?, enc_key = ?, playlist = ?`, duration, sealed, string(pl))
+	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoFresh, `, duration_sec = ?, enc_key = ?, playlist = ?`, duration, sealed, string(pl))
 	if err != nil {
 		return err
 	}
@@ -387,7 +387,7 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, j.table(), j.id, postProcessing, postWaiting, `, media_sizes = ?`, string(sizes))
+	ok, err := w.st.transition(ctx, j.table(), j.id, postProcessing, postComplete, `, media_sizes = ?`, string(sizes))
 	if err != nil {
 		return err
 	}

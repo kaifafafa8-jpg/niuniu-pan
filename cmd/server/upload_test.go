@@ -25,7 +25,7 @@ func TestRule_UploadCreationWithDataRefused(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	_, tokens := we.kolPost(k, "f", "", 1, 1)
 	expectTusErr(t, we.tus("POST", "/files/", map[string]string{
 		"Upload-Length":   strconv.Itoa(len(png)),
 		"Upload-Metadata": "token " + base64.StdEncoding.EncodeToString([]byte(tokens[0])),
@@ -39,7 +39,7 @@ func TestRule_NewUploadReplacesOld(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	post, tokens := we.kolPost(k, "f", "", 1, 1)
 	old := we.create(tokens[0], len(png)).Header().Get("Location")
 	if w := we.patch(old, 0, png[:10]); w.Code != http.StatusNoContent {
 		t.Fatalf("old upload = %d %s", w.Code, w.Body)
@@ -55,7 +55,7 @@ func TestRule_NewUploadReplacesOld(t *testing.T) {
 	if w := we.patch(c.Header().Get("Location"), 0, png); w.Code != http.StatusNoContent {
 		t.Fatalf("new upload = %d %s", w.Code, w.Body)
 	}
-	if st := we.postStatus(post["id"].(string)); st != 4 {
+	if st := we.postStatus(we.postOf(post["id"].(string))); st != 4 {
 		t.Fatalf("post status %d, want 4", st)
 	}
 }
@@ -66,8 +66,8 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 3)
-	id := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "", 1, 3)
+	id := we.postOf(post["id"].(string))
 	if got := sizesOf(post); got != "- - -" {
 		t.Fatalf("new post has sizes %s", got)
 	}
@@ -120,8 +120,8 @@ func TestRule_PublishedPostHasAllSizes(t *testing.T) {
 
 	// The same for a video.
 	mp4, _ := samples(t)
-	post, tokens = we.kolPost(k, we.kolFolder(k, "v"), "", 2, 1)
-	id = post["id"].(string)
+	post, tokens = we.kolPost(k, "v", "", 2, 1)
+	id = we.postOf(post["id"].(string))
 	we.upload(tokens[0], mp4)
 	we.db.setFault(failOnce(statusUpdate("posts", 4), false))
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
@@ -149,14 +149,13 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 	}
 
 	sideways := withExif(t, makeImage(t, "s.jpg", 400, 300), exifOrientation, 6)
-	images := we.kolFolder(k, "images")
-	_, tokens := we.kolPost(k, images, "", 1, 2)
+	images, tokens := we.kolPost(k, "images", "", 1, 2)
 	for i, img := range [][]byte{sideways, makeImage(t, "wide.png", 4096, 1000)} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
-	we.pass(images)
+	we.pass(k, images["id"].(string))
 	p := feedPost()
 	if got := sizesOf(p); got != "300x400 2048x500" || p["video_poster_url"] != nil {
 		t.Fatalf("images: sizes %s, poster %v", got, p["video_poster_url"])
@@ -175,14 +174,15 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 		{"over the limit", "3000x200", "null", "0", "2048x137"},
 	} {
 		we.now = we.now.Add(time.Second)
-		post, tokens := we.kolPost(k, we.kolFolder(k, c.name), "", 2, 1)
+		post, tokens := we.kolPost(k, c.name, "", 2, 1)
 		if w := we.upload(tokens[0], makeVideo(t, c.size, c.filter, c.rotation)); w.Code != http.StatusNoContent {
 			t.Fatalf("%s = %d %s", c.name, w.Code, w.Body)
 		}
-		we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
-		we.pass(we.folderOfPost(post["id"].(string)))
+		f := post["id"].(string)
+		we.w.ProcessPost(context.Background(), we.parseUint(we.postOf(f)))
+		we.pass(k, f)
 		p := feedPost()
-		if p["id"] != post["id"] || sizesOf(p) != c.want {
+		if p["folder"].(map[string]any)["id"] != f || sizesOf(p) != c.want {
 			t.Fatalf("%s: post %v has sizes %s, want %s", c.name, p["id"], sizesOf(p), c.want)
 		}
 		poster := we.picture(p["video_poster_url"])
@@ -202,13 +202,13 @@ func TestRule_MediaSizesMatchFiles(t *testing.T) {
 func TestRule_PosterHasColoursOfVideo(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
+	post, tokens := we.kolPost(k, "f", "", 2, 1)
 	// Green in the first frame only: the poster must be that one.
 	green := makeVideo(t, "1280x720", "drawbox=c=0xc00000:t=fill,drawbox=c=0x00c000:t=fill:enable='eq(n,0)',scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709", "0")
 	if w := we.upload(tokens[0], green); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
-	we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
+	we.w.ProcessPost(context.Background(), we.parseUint(we.postOf(post["id"].(string))))
 	colour := func(file []byte) []byte {
 		cmd := exec.Command("ffmpeg", "-loglevel", "error", "-i", filepath.Join(t.TempDir(), "file"), "-frames:v", "1", "-vf", "scale=64:64,format=rgb24", "-f", "rawvideo", "-")
 		if err := os.WriteFile(cmd.Args[4], file, 0o600); err != nil {
@@ -220,7 +220,7 @@ func TestRule_PosterHasColoursOfVideo(t *testing.T) {
 		}
 		return out[:3]
 	}
-	p := we.kolPostByFolder(k, post["folder"].(map[string]any)["id"].(string))
+	p := we.post(k, post["id"].(string))
 	video, poster := colour(we.static.Get(objectOf(p["video_url"]))), colour(we.picture(p["video_poster_url"]))
 	for i := range video {
 		if d := int(video[i]) - int(poster[i]); d < -6 || d > 6 {
@@ -272,15 +272,14 @@ func TestRule_ImagesResizedAndStripped(t *testing.T) {
 	wide := makeImage(t, "wide.png", 3000, 1000)
 	exif := withExif(t, makeImage(t, "exif.jpg", 40, 30), exifDescription, "GPS-SECRET")
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
 	sideways := withExif(t, makeImage(t, "sideways.jpg", 3000, 1500), exifOrientation, 6)
-	_, tokens := we.kolPost(k, f, "", 1, 4)
+	post, tokens := we.kolPost(k, "f", "", 1, 4)
 	for i, img := range [][]byte{wide, exif, small, sideways} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
-	p := we.kolPostByFolder(k, f)
+	p := we.post(k, post["id"].(string))
 	for i, want := range []struct{ source, large, small string }{
 		{"3000x1000", "2048x683", "2048x683"},
 		{"40x30", "40x30", "40x30"},
@@ -326,7 +325,7 @@ func TestRule_ImageLimits(t *testing.T) {
 		{"tiny.tif", makeImage(t, "tiny.tif", 16, 16), http.StatusUnsupportedMediaType},
 		{"limit.png", makeImage(t, "limit.png", 10000, 5000), http.StatusNoContent}, // exactly 50 million
 	} {
-		post, tokens := we.kolPost(k, we.kolFolder(k, c.name), "", 1, 1)
+		post, tokens := we.kolPost(k, c.name, "", 1, 1)
 		w, want := we.upload(tokens[0], c.img), 3
 		if c.status == http.StatusNoContent {
 			if w.Code != c.status {
@@ -336,7 +335,7 @@ func TestRule_ImageLimits(t *testing.T) {
 		} else {
 			expectTusErr(t, w, c.status, "MEDIA_INVALID")
 		}
-		if st := we.postStatus(post["id"].(string)); st != want {
+		if st := we.postStatus(we.postOf(post["id"].(string))); st != want {
 			t.Fatalf("%s: post status %d, want %d", c.name, st, want)
 		}
 	}
@@ -421,7 +420,7 @@ func TestRule_ReplacedUploadRaceIsNotFound(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	_, tokens := we.kolPost(k, "f", "", 1, 1)
 	for i := range 300 {
 		c := we.create(tokens[0], len(png))
 		if c.Code != http.StatusCreated {
@@ -447,7 +446,7 @@ func TestRule_ReplacedUploadRaceIsNotFound(t *testing.T) {
 func TestRule_TusFileErrorIsInternal(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	_, tokens := we.kolPost(k, "f", "", 1, 1)
 	logs := captureLog(t)
 	expectHidden := func(what string, w *httptest.ResponseRecorder) {
 		t.Helper()
@@ -496,7 +495,7 @@ func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	_, tokens := we.kolPost(k, "f", "", 1, 1)
 	srv := httptest.NewServer(we.h)
 	defer srv.Close()
 	c := we.create(tokens[0], len(png))

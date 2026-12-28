@@ -27,7 +27,7 @@ func captureLog(t *testing.T) *bytes.Buffer {
 }
 
 // TestRule_DailyExpiryNoDeadlock: the daily cleanup fails stale uploads while the transcoder updates the
-// statuses of fresh uploads in the same folders and the KOL deletes folders. A deadlock fails one side:
+// statuses of fresh uploads in the same folders and the KOL deletes posts. A deadlock fails one side:
 // a status update or a delete here, or the expiry, which only logs it.
 func TestRule_DailyExpiryNoDeadlock(t *testing.T) {
 	we := newWorkerEnv(t)
@@ -85,7 +85,7 @@ func TestRule_DailyExpiryNoDeadlock(t *testing.T) {
 		wg.Add(1)
 		go func() { // the KOL deletes one of the folders meanwhile
 			defer wg.Done()
-			if w := we.raw(call{method: "DELETE", path: "/api/v1/kol/folders/" + folders[round%3], token: k.token}); w.Code != http.StatusNoContent {
+			if w := we.raw(call{method: "DELETE", path: "/api/v1/kol/posts/" + folders[round%3], token: k.token}); w.Code != http.StatusNoContent {
 				fail("delete folder", w.Body)
 			}
 		}()
@@ -117,7 +117,7 @@ func TestRule_DailyExpiryLocksOneRowAtATime(t *testing.T) {
 	}
 	addPost := func(created time.Time) uint64 {
 		return we.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, created_at)
-			VALUES (?, ?, 't', 1, 1, 1, ?)`, k.id, we.kolFolder(k, "p"), created)
+			VALUES (?, ?, 't', 1, 1, 1, ?)`, k.id, we.exec(`INSERT INTO folders (kol_id, name, created_at) VALUES (?, 'p', ?)`, k.id, created), created)
 	}
 	for range 3 {
 		videos, posts = append(videos, addVideo(old)), append(posts, addPost(old))

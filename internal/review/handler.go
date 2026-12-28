@@ -24,10 +24,7 @@ type Handler struct {
 	Now   func() time.Time
 	URLs  media.StaticURLs
 	Posts PostFiles
-	// VideoHost, VideoAuthKey and ContentKey are for playing the videos of a folder.
-	VideoHost    func() string
-	VideoAuthKey string
-	ContentKey   []byte
+	Films Films
 	// FindHost is the discover domain in use, which the page with the live posts shows in a frame.
 	FindHost func() string
 
@@ -132,7 +129,7 @@ func pathID(r *http.Request) (uint64, error) {
 }
 
 func (h *Handler) Queue(w http.ResponseWriter, r *http.Request) {
-	name, top, err := h.Store.Desk(r.Context(), staff.ID(r), h.now())
+	name, today, err := h.Store.Desk(r.Context(), staff.ID(r), h.now())
 	var folders []*folder
 	if err == nil {
 		folders, err = h.Store.Queue(r.Context())
@@ -155,14 +152,14 @@ func (h *Handler) Queue(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": name, "items": items, "top": top, "find": "https://" + h.FindHost()})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": name, "items": items, "today": today, "find": "https://" + h.FindHost()})
 }
 
 type item struct {
 	ID           string            `json:"id"`
 	Version      string            `json:"version"`
 	Kind         *string           `json:"kind"`
-	Status       *int              `json:"status"`
+	Status       int               `json:"status"`
 	Kol          discover.KolBrief `json:"kol"`
 	WaitingSince *time.Time        `json:"waiting_since"`
 	PublishAt    *time.Time        `json:"publish_at"`
@@ -171,7 +168,7 @@ type item struct {
 	Saves        int               `json:"saves"`
 	Rejected     *rejected         `json:"rejected"`
 	Again        bool              `json:"again"`
-	Text         *string           `json:"text"`
+	Text         string            `json:"text"`
 	TextBefore   *string           `json:"text_before"`
 	Pictures     []picture         `json:"pictures"`
 	PicturesGone int               `json:"pictures_gone"`
@@ -224,10 +221,8 @@ func (h *Handler) folder(w http.ResponseWriter, r *http.Request, queued bool) {
 	if err == nil {
 		f, last, latest, err = h.Store.Folder(r.Context(), folderID)
 	}
-	if err == nil && queued {
-		if _, ok := f.queued(); !ok {
-			err = ErrNotFound
-		}
+	if err == nil && queued && !f.queued() {
+		err = ErrNotFound
 	}
 	var saves int
 	var first *time.Time
@@ -254,72 +249,52 @@ func change(last *verdict, seen bool) *string {
 }
 
 func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.Time) item {
-	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Saves: saves, Folder: f.Name, Again: f.refused() != nil,
-		Pictures: []picture{}, Videos: []itemVideo{}, VideosGone: []string{}}
-	since, waits := f.waiting()
-	if waits {
+	j := f.subject()
+	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Status: f.Post.Status, Saves: saves,
+		Again: f.again(last), Text: j.Text, Folder: f.Name, Pictures: []picture{}, Videos: []itemVideo{}, VideosGone: []string{}}
+	if f.ready() {
 		kind := kinds[f.kind(latest)]
-		out.Kind, out.WaitingSince = &kind, &since
+		out.Kind, out.WaitingSince = &kind, f.SentAt
 	}
 	if latest != nil && latest.Grade == 0 {
 		out.Rejected = &rejected{Reason: latest.Reason, At: latest.CreatedAt, By: latest.By}
 	}
-	if j := f.subject(); j != nil {
-		out.Text = &j.Text
-		hashes := j.hashes()
-		if last != nil {
-			if last.Text != j.Text {
-				out.TextBefore = &last.Text
-			}
-			for _, hash := range last.Media {
-				if !slices.Contains(hashes, hash) {
-					out.PicturesGone++
-				}
-			}
-		}
-		m := h.URLs.Post(f.KolID, h.Posts.Prefix(j.ID), j.MediaType, j.MediaCount)
-		same := func(n int) *string { return change(last, last != nil && slices.Contains(last.Media, hashes[n])) }
-		for n := range m.Images {
-			out.Pictures = append(out.Pictures, picture{m.SmallImages[n], m.Images[n], same(n)})
-		}
-		if m.Video != nil {
-			out.Film = &film{*m.Video, m.Poster, same(0)}
-		}
-	}
-	if f.Post != nil {
-		out.Status = &f.Post.Status
-	}
-	switch {
-	case f.Post.online():
-		out.Live = &live{f.Post.PublishedAt, f.Post.Grade}
-		hidden := map[int]string{discover.StatusHidden: "kol", discover.StatusStopped: "stopped"}[f.Post.Status]
-		if hidden != "" {
-			out.Hidden = &hidden
-		}
-	case f.Post != nil && (waits || last != nil):
-		// What SetPublishedAt will say once all of it has passed.
-		at := since
-		if first != nil {
-			at = *first
-		} else if !waits {
-			at = last.SentAt
-		}
-		for _, v := range f.Videos {
-			if v.Status != videoRefused && v.CreatedAt.After(at) {
-				at = v.CreatedAt
-			}
-		}
-		out.PublishAt = &at
-	}
-	for _, v := range f.Videos {
-		out.Videos = append(out.Videos, itemVideo{id(v.ID), v.Title, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(last, last.saw(v.ID)), v.Reason})
-	}
+	hashes := j.hashes()
 	if last != nil {
+		if last.Text != j.Text {
+			out.TextBefore = &last.Text
+		}
+		for _, hash := range last.Media {
+			if !slices.Contains(hashes, hash) {
+				out.PicturesGone++
+			}
+		}
 		for _, s := range last.Videos {
 			if !slices.ContainsFunc(f.Videos, func(v video) bool { return v.ID == s.ID }) {
 				out.VideosGone = append(out.VideosGone, s.Title)
 			}
 		}
+	}
+	m := h.URLs.Post(f.KolID, h.Posts.Prefix(j.ID), j.MediaType, j.MediaCount)
+	same := func(n int) *string { return change(last, last != nil && slices.Contains(last.Media, hashes[n])) }
+	for n := range m.Images {
+		out.Pictures = append(out.Pictures, picture{m.SmallImages[n], m.Images[n], same(n)})
+	}
+	if m.Video != nil {
+		out.Film = &film{*m.Video, m.Poster, same(0)}
+	}
+	switch {
+	case f.online():
+		out.Live = &live{f.Post.PublishedAt, f.Post.Grade}
+		hidden := map[int]string{discover.StatusHidden: "kol", discover.StatusStopped: "stopped"}[f.Post.Status]
+		if hidden != "" {
+			out.Hidden = &hidden
+		}
+	case f.ready():
+		out.PublishAt = f.publishAt(first)
+	}
+	for _, v := range f.Videos {
+		out.Videos = append(out.Videos, itemVideo{id(v.ID), v.Title, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(last, last.saw(v.ID)), v.Reason})
 	}
 	return out
 }
@@ -342,7 +317,7 @@ func (b *verdictBody) read(w http.ResponseWriter, r *http.Request) (grade int, w
 	if err := httpx.DecodeLargeJSON(w, r, b); err != nil {
 		return 0, nil, err
 	}
-	if b.Grade == nil || *b.Grade < 0 || *b.Grade > 4 {
+	if b.Grade == nil || *b.Grade < 0 || *b.Grade > 3 {
 		return 0, nil, httpx.InvalidArgument("grade")
 	}
 	if *b.Grade == 0 {
@@ -473,7 +448,7 @@ func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
 	var grade *int
 	if q := r.URL.Query(); err == nil && q.Has("grade") {
 		n, e := strconv.Atoi(q.Get("grade"))
-		if grade = &n; e != nil || n < 0 || n > 4 {
+		if grade = &n; e != nil || n < 0 || n > 3 {
 			err = httpx.InvalidArgument("grade")
 		}
 	}
@@ -495,9 +470,21 @@ func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
-// HLS plays a video of a folder to a reviewer, who has neither saved it nor a membership. The token is in the header, so
-// neither address needs a signature.
+// Films plays the videos of folders to those who judge them, and to their KOL. None of them has saved the folder or has a
+// membership. The token is in the header, so neither address needs a signature.
+type Films struct {
+	Host       func() string
+	AuthKey    string
+	ContentKey []byte
+	Now        func() time.Time
+}
+
 func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
+	h.Films.Serve(w, r, h.Store.Film)
+}
+
+// Serve answers {video}.m3u8 and, beside it, {video}.key. Who may have them is up to film, which reads what they take.
+func (f Films) Serve(w http.ResponseWriter, r *http.Request, film func(ctx context.Context, videoID uint64) (playlist string, key []byte, err error)) {
 	name, isList := strings.CutSuffix(r.PathValue("name"), ".m3u8")
 	name, isKey := strings.CutSuffix(name, ".key")
 	videoID, err := strconv.ParseUint(name, 10, 64)
@@ -505,14 +492,14 @@ func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}
-	playlist, key, err := h.Store.Film(r.Context(), videoID)
+	playlist, key, err := film(r.Context(), videoID)
 	contentType, body := "application/octet-stream", []byte(nil)
 	if err == nil && isKey {
-		body, err = media.OpenContentKey(h.ContentKey, videoID, key)
+		body, err = media.OpenContentKey(f.ContentKey, videoID, key)
 	} else if err == nil {
-		host, exp := h.VideoHost(), h.now().Add(drive.PlayTTL)
-		playlist, err = drive.RewritePlaylist(playlist, "https://"+r.Host+"/api/v1/review/hls/"+id(videoID)+".key", func(n int) string {
-			return media.SegmentURL(host, h.VideoAuthKey, videoID, n, exp)
+		host, exp := f.Host(), f.Now().UTC().Truncate(time.Second).Add(drive.PlayTTL)
+		playlist, err = drive.RewritePlaylist(playlist, "https://"+r.Host+strings.TrimSuffix(r.URL.Path, ".m3u8")+".key", func(n int) string {
+			return media.SegmentURL(host, f.AuthKey, videoID, n, exp)
 		})
 		contentType, body = "application/vnd.apple.mpegurl", []byte(playlist)
 	}

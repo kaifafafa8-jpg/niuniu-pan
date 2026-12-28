@@ -3,6 +3,7 @@
 package review
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,36 +14,102 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
 )
 
-// Statuses of videos that count here (contract table videos).
+// Statuses of videos (contract table videos).
 const (
+	VideoUploading   = 1
 	videoTranscoding = 2
 	videoPlayable    = 3
-	videoWaiting     = 5
-	videoRefused     = 6
+	VideoFailed      = 4
+	videoFresh       = 5 // transcoded, and has not passed
+	VideoRefused     = 6
 )
+
+// Judged: a video of this status is part of what its KOL sends in.
+func Judged(status int) bool { return status == videoTranscoding || status == videoFresh }
 
 // Kinds of verdict (contract table verdicts): why there was one. The last is not from the desk.
 const (
 	kindNew    = 1
-	kindRepost = 2
 	kindEdit   = 3
 	kindVideos = 4
 	kindAgain  = 5
 	kindChange = 6
 )
 
-var kinds = map[int]string{kindNew: "new", kindRepost: "repost", kindEdit: "edit", kindVideos: "videos", kindAgain: "again", kindChange: "change"}
+var kinds = map[int]string{kindNew: "new", kindEdit: "edit", kindVideos: "videos", kindAgain: "again", kindChange: "change"}
+
+// State is what decides whether a KOL may send a folder in, whether it waits for a verdict, and whether it can be judged.
+// All three are worked out of it, everywhere and every time (contract "提交审核"): only the click is stored.
+type State struct {
+	SentAt      *time.Time // when the KOL sent it in; not nil does not mean that it waits
+	PostStatus  int
+	DraftStatus int // 0: no draft
+	Count       Counts
+}
+
+// Counts is how many videos of a folder there are in each status.
+type Counts [7]int
+
+// Scan reads the JSON array of their statuses, NULL when there are none.
+func (c *Counts) Scan(src any) error {
+	*c = Counts{}
+	b, _ := src.([]byte)
+	if b == nil {
+		return nil
+	}
+	var statuses []int
+	err := json.Unmarshal(b, &statuses)
+	for _, status := range statuses {
+		c[status]++
+	}
+	return err
+}
+
+// Online: users see the post, or would if its KOL had not hidden it or were not stopped.
+func Online(status int) bool {
+	return status == discover.StatusPublished || status == discover.StatusHidden || status == discover.StatusStopped
+}
+
+// Saved is the status of what the KOL saved last.
+func (s *State) Saved() int { return cmp.Or(s.DraftStatus, s.PostStatus) }
+
+// Todo says what keeps the KOL from sending the folder in, "" when nothing does. A failed video keeps him from nothing: it
+// is not part of what is judged.
+func (s *State) Todo() string {
+	switch {
+	case s.Saved() == discover.StatusUploading || s.Saved() == discover.StatusFailed:
+		return "media"
+	case s.Count[VideoUploading] > 0:
+		return "video_uploading"
+	case s.Count[videoTranscoding]+s.Count[videoFresh] > 0:
+		return ""
+	case !Online(s.PostStatus):
+		return "no_video"
+	case s.DraftStatus == 0:
+		return "nothing"
+	}
+	return ""
+}
+
+// Waits: the KOL has sent the folder in, and there still is something to judge.
+func (s *State) Waits() bool { return s.SentAt != nil && s.Todo() == "" }
+
+// ready: it waits, and all of it is processed. Reviewers see nothing of a folder that is not.
+func (s *State) ready() bool {
+	return s.Waits() && s.Count[videoTranscoding] == 0 && s.Saved() != discover.StatusProcessing
+}
 
 // folder is all that one verdict is about, as the database has it.
 type folder struct {
-	ID, KolID   uint64
-	Name        string
-	KolName     string
-	AvatarKey   *string
-	Stopped     bool // its KOL
-	Post, Edit  *post
-	Videos      []video // transcoded, in the KOL's order
-	Transcoding bool    // others are on their way
+	State
+	ID, KolID uint64
+	Name      string
+	KolName   string
+	AvatarKey *string
+	Stopped   bool    // its KOL
+	Post      *post   // what was judged last, or will be first
+	Draft     *post   // what the KOL has saved since, nil when that is nothing
+	Videos    []video // those that are transcoded, in the KOL's order
 }
 
 type post struct {
@@ -54,7 +121,6 @@ type post struct {
 	Grade                 *int
 	PublishedAt           *time.Time
 	PinnedAt              uint64
-	CreatedAt             time.Time
 }
 
 type video struct {
@@ -64,13 +130,11 @@ type video struct {
 	DurationSec *uint32
 	CoverKey    *string
 	Reason      *string
-	CreatedAt   time.Time
+	WasLive     bool       // users could see it once
+	PublishedAt *time.Time // when it was sent in the time it passed
 }
 
-// online: users see the post, or would if its KOL had not hidden it or were not stopped.
-func (p *post) online() bool {
-	return p != nil && (p.Status == discover.StatusPublished || p.Status == discover.StatusHidden || p.Status == discover.StatusStopped)
-}
+func (f *folder) online() bool { return Online(f.PostStatus) }
 
 // hashes tell the post's files apart by what is in them: every edit gives them new names.
 func (p *post) hashes() []string {
@@ -83,84 +147,92 @@ func (p *post) hashes() []string {
 	return out
 }
 
-// subject is the row that is to be judged: the new version while one waits, else the post.
-func (f *folder) subject() *post {
-	if f.Edit != nil && f.Edit.Status == discover.StatusWaiting {
-		return f.Edit
+// newest is what the KOL saved last.
+func (f *folder) newest() *post {
+	if f.Draft != nil {
+		return f.Draft
 	}
 	return f.Post
 }
 
-// waiting returns since when the folder waits for a verdict; not ok when it does not. It does not while a new version is
-// still being uploaded: that will be the one to judge. If that fails, a post that is not online goes on waiting for its
-// KOL and not for a verdict: what is there is what the KOL no longer wants.
-func (f *folder) waiting() (since time.Time, ok bool) {
-	j := f.subject()
-	if j == nil {
-		return since, false
+// subject is what the reviewer sees: the newest version when that is to be judged, else what was judged last.
+func (f *folder) subject() *post {
+	if f.ready() {
+		return f.newest()
 	}
-	if j.Status == discover.StatusWaiting && (j == f.Edit || f.Edit == nil || f.Edit.Status == discover.StatusRefused) {
-		return j.CreatedAt, true
-	}
-	if j.online() && (f.Edit == nil || f.Edit.Status > discover.StatusProcessing) {
-		for _, v := range f.Videos {
-			if v.Status == videoWaiting && (!ok || v.CreatedAt.Before(since)) {
-				since, ok = v.CreatedAt, true
-			}
-		}
-	}
-	return since, ok
+	return f.Post
 }
 
 // kind says why the folder waits; latest is its last verdict of any kind, nil before the first.
 func (f *folder) kind(latest *verdict) int {
 	switch {
-	case f.Post.online() && f.subject() == f.Edit:
+	case f.online() && f.Draft != nil:
 		return kindEdit
-	case f.Post.online():
+	case f.online():
 		return kindVideos
 	case latest == nil:
 		return kindNew
-	case latest.Grade == 0 && latest.Kind != kindEdit && latest.Kind != kindVideos: // those left the post online
-		return kindAgain
 	}
-	return kindRepost
+	return kindAgain
 }
 
 // version changes with everything a reviewer judges, so a verdict on what is no longer there can be refused. It is worked
-// out, not counted: a counter would be wrong as soon as one place forgets to raise it.
+// out, not counted: a counter would be wrong as soon as one place forgets to raise it. When the folder was sent in is no
+// part of it: sent in again as it was, it is the same thing to judge.
 func (f *folder) version() string {
-	h := sha256.New()
-	for _, p := range []*post{f.Post, f.Edit} {
-		if p != nil {
-			fmt.Fprint(h, p.ID, ":", p.Status)
-		}
-		fmt.Fprint(h, "|")
-	}
-	if j := f.subject(); j != nil {
-		h.Write(j.Sizes)
-	}
+	h, j := sha256.New(), f.subject()
+	fmt.Fprint(h, f.Post.ID, ":", f.Post.Status, "|", j.ID, ":", j.Status, "|")
+	h.Write(j.Sizes)
 	for _, v := range slices.SortedFunc(slices.Values(f.Videos), func(a, b video) int { return int(a.ID) - int(b.ID) }) {
 		fmt.Fprint(h, "|", v.ID, ":", v.Status)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// after is what a verdict from the desk makes of a video. marks has the videos judged on their own: turned down for a
-// reason, or let through again (nil). was and is: the post is online before and after the verdict.
-func (v video) after(marks map[uint64]*string, reason *string, was, is bool) (status int, why *string) {
+// after is what a verdict from the desk makes of a video; reason is nil when it passes. marks has the videos judged on their
+// own: turned down for a reason, or let through again (nil).
+func (f *folder) after(v video, marks map[uint64]*string, reason *string) (status int, why *string) {
 	mark, marked := marks[v.ID]
 	switch {
 	case mark != nil:
-		return videoRefused, mark
-	case v.Status == videoWaiting && reason != nil && was: // the post stays online, so this is about what was added
-		return videoRefused, reason
-	case v.Status == videoRefused && !marked:
+		return VideoRefused, mark
+	case v.Status == videoPlayable || v.Status == VideoRefused && !marked:
 		return v.Status, v.Reason
-	case is:
+	case reason == nil:
 		return videoPlayable, nil
+	case !f.online(): // the no is about the post; they stay for the next time
+		return videoFresh, nil
+	case f.Draft != nil: // about the edit. A video that users saw once must not become fresh, or its folder reads as taken down
+		return v.Status, v.Reason
 	}
-	return videoWaiting, nil // also what savers could see: what is turned down is there for nobody
+	return VideoRefused, reason // there is nothing but new videos, so it is about them
+}
+
+// restores tells whether putting a post back online puts this video back with it: what its takedown took away, or, for a
+// post that never was online, what the reviewer had before him. Not what has come or was turned down since.
+func (v video) restores(wasLive bool, last *verdict) bool {
+	return v.Status == videoFresh && (v.WasLive || !wasLive && last.saw(v.ID))
+}
+
+// publishAt is the publish time that a post which is not online gets if all that waits passes: what SetPublishedAt will say
+// then. first is when the post that passed first was sent in, nil when none has.
+func (f *folder) publishAt(first *time.Time) *time.Time {
+	var at *time.Time
+	for _, v := range f.Videos {
+		if t := cmp.Or(v.PublishedAt, f.SentAt); v.Status == videoFresh && (at == nil || t.After(*at)) {
+			at = t
+		}
+	}
+	return cmp.Or(at, first, f.SentAt)
+}
+
+// again tells whether what was turned down last can go back into the queue as it is: its KOL has not touched it since, and
+// the reviewer who puts it there has it before him. last is the last verdict from the desk.
+func (f *folder) again(last *verdict) bool {
+	n := f.newest()
+	return !f.Waits() && f.Todo() == "" && n.Status == discover.StatusRefused && (n == f.Post || f.online()) &&
+		f.Count[videoTranscoding] == 0 && len(f.Videos) == len(last.Videos) &&
+		!slices.ContainsFunc(f.Videos, func(v video) bool { return !last.saw(v.ID) })
 }
 
 // verdict is one row of the table.
@@ -189,7 +261,7 @@ func (v *verdict) saw(id uint64) bool {
 	return v != nil && slices.ContainsFunc(v.Videos, func(s seenVideo) bool { return s.ID == id })
 }
 
-var gradeNames = [5]string{"不通过", "夯", "顶级", "人上人", "NPC"}
+var gradeNames = [4]string{"不通过", "顶级", "人上人", "NPC"}
 
 // said is a verdict in the words of the log.
 func said(grade int, reason *string) string {

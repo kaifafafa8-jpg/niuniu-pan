@@ -1,5 +1,5 @@
--- v1.13: review before anything is shown, and three back offices with a second step at login. Never deployed, so no
--- row needs converting.
+-- v1.13 and v1.15: review before anything is shown, and three back offices with a second step at login. Never deployed,
+-- so no row needs converting, and v1.15 changed this file instead of adding one.
 -- What admins and reviewers log in with is the same seven columns as for KOLs, so one set of statements serves both.
 ALTER TABLE kols
   ADD COLUMN totp_secret   VARBINARY(64)   NULL,
@@ -32,13 +32,19 @@ ALTER TABLE user_saves
   DROP INDEX idx_folder,
   ADD INDEX idx_folder (folder_id, saved_at);
 
-ALTER TABLE videos ADD COLUMN reason VARCHAR(50) NULL;
+-- sent_at: its KOL has sent the folder in, then. published_at: when that was done the time the video passed.
+ALTER TABLE folders
+  ADD COLUMN sent_at DATETIME NULL,
+  ADD INDEX idx_sent_at (sent_at);
+ALTER TABLE videos
+  ADD COLUMN reason       VARCHAR(50) NULL,
+  ADD COLUMN published_at DATETIME    NULL;
 
 -- rank_at is the order of 推荐. A generated column: whoever changes the grade or the time need not think of it.
 ALTER TABLE posts
   ADD COLUMN grade   TINYINT     NULL,
   ADD COLUMN reason  VARCHAR(50) NULL,
-  ADD COLUMN rank_at DATETIME AS (published_at + INTERVAL (CASE grade WHEN 1 THEN 48 WHEN 2 THEN 24 WHEN 3 THEN 12 ELSE 0 END) HOUR) STORED,
+  ADD COLUMN rank_at DATETIME AS (published_at + INTERVAL (CASE grade WHEN 1 THEN 12 WHEN 2 THEN 6 ELSE 0 END) HOUR) STORED,
   DROP INDEX idx_feed,
   ADD INDEX idx_feed (status, rank_at, id);
 

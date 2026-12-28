@@ -14,7 +14,7 @@ const (
 	StatusUploading  = 1
 	StatusProcessing = 2
 	StatusFailed     = 3
-	StatusWaiting    = 4 // for its verdict
+	StatusComplete   = 4 // all of its files are there
 	StatusPublished  = 5
 	StatusHidden     = 6 // by its KOL
 	StatusRefused    = 7 // turned down, or taken down later
@@ -23,33 +23,17 @@ const (
 
 var ErrNotFound = errors.New("not found")
 
-// PostRow is one post with what its JSON needs from kols and folders. The KOL back office reads the same
-// shape, so the columns and the scan live here once.
-type PostRow struct {
+// postRow is one published post with what its JSON needs from kols and folders.
+type postRow struct {
 	ID, KolID, FolderID   uint64
 	KolName, FolderName   string
 	AvatarKey             *string
 	Text                  string
 	MediaType, MediaCount int
-	Status                int
-	PublishedAt, RankAt   *time.Time // nil unless the post is online (5, 6, 8)
-	PinnedAt              uint64     // Unix microseconds, 0 when not pinned
+	PublishedAt, RankAt   time.Time
+	PinnedAt              uint64 // Unix microseconds, 0 when not pinned
+	Grade                 int
 	MediaSizes            json.RawMessage
-}
-
-// PostColumns and PostFrom select a PostRow from posts p joined to its KOL k and folder f. The join leaves
-// out the edit rows (posts.edit_of): they have no folder.
-const (
-	PostColumns = `p.id, p.kol_id, k.name, k.avatar_key, p.folder_id, f.name, p.text, p.media_type, p.media_count, p.status, p.published_at, p.rank_at, p.pinned_at, p.media_sizes`
-	PostFrom    = ` FROM posts p JOIN kols k ON k.id = p.kol_id JOIN folders f ON f.id = p.folder_id `
-)
-
-// ScanPost reads PostColumns; extra are the destinations of columns selected after them.
-func ScanPost(sc interface{ Scan(...any) error }, extra ...any) (PostRow, error) {
-	var p PostRow
-	err := sc.Scan(append([]any{&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderID, &p.FolderName, &p.Text,
-		&p.MediaType, &p.MediaCount, &p.Status, &p.PublishedAt, &p.RankAt, &p.PinnedAt, &p.MediaSizes}, extra...)...)
-	return p, err
 }
 
 type Store struct{ DB *sql.DB }
@@ -72,7 +56,7 @@ const (
 // Feed lists published posts: everyone's by rank_at, which is the publish time plus what the grade is worth, one KOL's
 // newest first. That one starts with the KOL's pinned posts, the last pinned on top; pinned or not, they are in one
 // order, which is idx_kol_feed read backwards.
-func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit int) ([]PostRow, error) {
+func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit int) ([]postRow, error) {
 	from := `posts p WHERE p.status = ?`
 	args := []any{StatusPublished}
 	order, older := `p.rank_at DESC, p.id DESC`, `(p.rank_at < ? OR (p.rank_at = ? AND p.id < ?))`
@@ -93,7 +77,7 @@ func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit
 
 // FollowingFeed lists published posts of the KOLs the user follows, newest first. STRAIGHT_JOIN: for a user who
 // follows many, MySQL would rather read the posts of everyone, newest first, down to where the page starts.
-func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCursor, limit int) ([]PostRow, error) {
+func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCursor, limit int) ([]postRow, error) {
 	from := `follows fo STRAIGHT_JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND p.status = ?`
 	args := []any{userID, StatusPublished}
 	if after != nil {
@@ -105,16 +89,20 @@ func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCur
 
 // page reads one page of a feed. Its ids are picked first, in an index alone. Joined in the same step, MySQL
 // reads and sorts every published post when there are few KOLs, or for a user who follows many.
-func (s *Store) page(ctx context.Context, from, order string, args []any, limit int) ([]PostRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+PostColumns+PostFrom+
-		`JOIN (SELECT p.id FROM `+from+` ORDER BY `+order+` LIMIT ?) page ON page.id = p.id ORDER BY `+order, append(args, limit)...)
+func (s *Store) page(ctx context.Context, from, order string, args []any, limit int) ([]postRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.id, p.kol_id, k.name, k.avatar_key, p.folder_id, f.name, p.text, p.media_type, p.media_count,
+			p.published_at, p.rank_at, p.pinned_at, p.grade, p.media_sizes
+		FROM posts p JOIN kols k ON k.id = p.kol_id JOIN folders f ON f.id = p.folder_id
+		JOIN (SELECT p.id FROM `+from+` ORDER BY `+order+` LIMIT ?) page ON page.id = p.id ORDER BY `+order, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []PostRow{}
+	out := []postRow{}
 	for rows.Next() {
-		p, err := ScanPost(rows)
+		var p postRow
+		err := rows.Scan(&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderID, &p.FolderName, &p.Text, &p.MediaType, &p.MediaCount,
+			&p.PublishedAt, &p.RankAt, &p.PinnedAt, &p.Grade, &p.MediaSizes)
 		if err != nil {
 			return nil, err
 		}

@@ -20,10 +20,11 @@ import (
 
 // M5 posts: the KOL back-office API and, with the real transcoder, the media state machine.
 
-// kolPost creates a post through the API and returns the post and its upload tokens.
-func (e *env) kolPost(k kolAccount, folderID, text string, mediaType, count int) (map[string]any, []string) {
+// kolPost creates a folder with its post through the API and returns the post, whose id is the folder's, and its upload
+// tokens.
+func (e *env) kolPost(k kolAccount, folder, text string, mediaType, count int) (map[string]any, []string) {
 	e.t.Helper()
-	out := e.kolDo(k, "POST", "/posts", map[string]any{"folder_id": folderID, "text": text, "media_type": mediaType, "media_count": count}, http.StatusCreated)
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"folder_name": folder, "text": text, "media_type": mediaType, "media_count": count}, http.StatusCreated)
 	var tokens []string
 	for _, u := range out["uploads"].([]any) {
 		tokens = append(tokens, u.(map[string]any)["token"].(string))
@@ -72,6 +73,7 @@ func (e *env) postPrefix(id string) string {
 	return media.PostPrefix(pid, sign.PostDir(sign.Key(testSignMaster, "post-dir"), pid))
 }
 
+// feedIDs is a feed as the ids of the folders, which stay while a post gets another id with every edit.
 func (e *env) feedIDs(query string) string {
 	e.t.Helper()
 	st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed" + query})
@@ -80,68 +82,67 @@ func (e *env) feedIDs(query string) string {
 	}
 	var s []string
 	for _, it := range out["items"].([]any) {
-		s = append(s, it.(map[string]any)["id"].(string))
+		s = append(s, it.(map[string]any)["folder"].(map[string]any)["id"].(string))
 	}
 	return strings.Join(s, ",")
 }
 
+// A folder and its post are made together and stay together.
 func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 	e := newEnv(t)
-	k, other := e.newKol(), e.newKol()
-	f := e.kolFolder(k, "f")
-	post, tokens := e.kolPost(k, f, "  只有文字  ", 0, 0)
-	if post["status"] != 4.0 || post["text"] != "只有文字" || post["published_at"] != nil || post["reason"] != nil ||
-		len(tokens) != 0 || post["video_url"] != nil || len(post["image_urls"].([]any)) != 0 {
-		t.Fatalf("text post = %v %v", post, tokens)
+	k := e.newKol()
+	post, tokens := e.kolPost(k, "  f ", "  只有文字  ", 0, 0)
+	f := post["id"].(string)
+	want := map[string]any{"id": f, "folder_name": "f", "list": "draft", "version": e.postOf(f), "status": 4, "reason": nil, "text": "只有文字", "media_type": 0,
+		"image_urls": []any{}, "image_small_urls": []any{}, "video_url": nil, "video_poster_url": nil, "media_sizes": []any{}, "draft": nil, "sent_at": nil,
+		"saved_at": rfc(e.now), "published_at": nil, "pinned": false, "was_live": false, "todo": "no_video",
+		"videos": map[string]any{"uploading": 0, "processing": 0, "failed": 0, "fresh": 0, "live": 0, "refused": 0}}
+	if fmt.Sprint(post) != fmt.Sprint(want) || len(tokens) != 0 {
+		t.Fatalf("text post = %v, want %v; %d uploads", post, want, len(tokens))
 	}
-	if fo := post["folder"].(map[string]any); fo["id"] != f || fo["name"] != "f" {
-		t.Fatalf("folder = %v", fo)
+	if n := e.text(`SELECT CONCAT((SELECT COUNT(*) FROM folders WHERE kol_id = ?), (SELECT COUNT(*) FROM posts WHERE kol_id = ? AND folder_id = ?))`, k.id, k.id, f); n != "11" {
+		t.Fatalf("folders and posts: %s", n)
 	}
-	if kb := post["kol"].(map[string]any); kb["id"] != k.id || kb["avatar_url"] != nil {
-		t.Fatalf("kol = %v", kb)
-	}
-	st, out := e.do(call{method: "POST", path: "/api/v1/kol/posts", token: k.token,
-		body: map[string]any{"folder_id": f, "text": "again", "media_type": 0, "media_count": 0}})
-	expectErr(t, st, out, http.StatusConflict, "FOLDER_HAS_POST")
-	// A folder with a post cannot be deleted (D1).
-	st, out = e.do(call{method: "DELETE", path: "/api/v1/kol/folders/" + f, token: k.token})
-	expectErr(t, st, out, http.StatusConflict, "FOLDER_HAS_POST")
 
-	g := e.kolFolder(k, "g")
 	for _, c := range []struct {
 		body  map[string]any
 		field string
 	}{
-		{map[string]any{"folder_id": g, "text": "  ", "media_type": 0, "media_count": 0}, "text"},
-		{map[string]any{"folder_id": g, "text": strings.Repeat("字", 2001), "media_type": 1, "media_count": 1}, "text"},
-		{map[string]any{"folder_id": g, "text": "x", "media_type": 0, "media_count": 1}, "media_count"},
-		{map[string]any{"folder_id": g, "text": "x", "media_type": 1, "media_count": 0}, "media_count"},
-		{map[string]any{"folder_id": g, "text": "x", "media_type": 1, "media_count": 10}, "media_count"},
-		{map[string]any{"folder_id": g, "text": "x", "media_type": 2, "media_count": 2}, "media_count"},
-		{map[string]any{"folder_id": g, "text": "x", "media_type": 1}, "media_count"},
-		{map[string]any{"folder_id": g, "text": "x", "media_type": 3, "media_count": 1}, "media_type"},
-		{map[string]any{"folder_id": g, "text": "x", "media_count": 0}, "media_type"},
-		{map[string]any{"folder_id": "abc", "text": "x", "media_type": 0, "media_count": 0}, "folder_id"},
+		{map[string]any{"text": "  ", "media_type": 0, "media_count": 0}, "text"},
+		{map[string]any{"text": strings.Repeat("字", 2001), "media_type": 1, "media_count": 1}, "text"},
+		{map[string]any{"text": "x", "media_type": 0, "media_count": 1}, "media_count"},
+		{map[string]any{"text": "x", "media_type": 1, "media_count": 0}, "media_count"},
+		{map[string]any{"text": "x", "media_type": 1, "media_count": 10}, "media_count"},
+		{map[string]any{"text": "x", "media_type": 2, "media_count": 2}, "media_count"},
+		{map[string]any{"text": "x", "media_type": 1}, "media_count"},
+		{map[string]any{"text": "x", "media_type": 3, "media_count": 1}, "media_type"},
+		{map[string]any{"text": "x", "media_count": 0}, "media_type"},
+		{map[string]any{"folder_name": " ", "text": "x", "media_type": 0, "media_count": 0}, "folder_name"},
+		{map[string]any{"folder_name": strings.Repeat("字", 65), "text": "x", "media_type": 0, "media_count": 0}, "folder_name"},
 	} {
-		st, out := e.do(call{method: "POST", path: "/api/v1/kol/posts", token: k.token, body: c.body})
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+		if c.body["folder_name"] == nil {
+			c.body["folder_name"] = "g"
+		}
+		out := e.kolDo(k, "POST", "/posts", c.body, http.StatusBadRequest)
+		expectErr(t, http.StatusBadRequest, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 		if out["error"].(map[string]any)["field"] != c.field {
 			t.Fatalf("%v: field %v, want %s", c.body, out, c.field)
 		}
 	}
-	// Someone else's folder, or none, is NOT_FOUND; media posts may have empty text (D2's mirror).
-	for _, fid := range []string{g, "999999999"} {
-		st, out := e.do(call{method: "POST", path: "/api/v1/kol/posts", token: other.token,
-			body: map[string]any{"folder_id": fid, "text": "x", "media_type": 0, "media_count": 0}})
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	if n := e.text(`SELECT COUNT(*) FROM folders WHERE kol_id = ?`, k.id); n != "1" {
+		t.Fatalf("%s folders after refused posts", n)
 	}
-	post, _ = e.kolPost(k, g, "", 1, 9)
-	if post["status"] != 1.0 || post["published_at"] != nil || post["text"] != "" {
-		t.Fatalf("image post = %v", post)
+	// Media posts may have no text. What has not arrived has no address yet.
+	post, tokens = e.kolPost(k, "g", "", 1, 9)
+	if post["status"] != 1.0 || post["text"] != "" || post["todo"] != "media" || len(tokens) != 9 {
+		t.Fatalf("image post = %v, %d uploads", post, len(tokens))
 	}
+	id := e.postOf(post["id"].(string))
+	e.exec(`UPDATE posts SET media_sizes = JSON_SET(media_sizes, '$[8]', JSON_OBJECT('width', 1, 'height', 1)) WHERE id = ?`, id)
+	post = e.post(k, post["id"].(string))
 	for field, name := range map[string]string{"image_urls": "img/8-large.bin", "image_small_urls": "img/8-small.bin"} {
 		urls := post[field].([]any)
-		if len(urls) != 9 || !strings.HasPrefix(urls[8].(string), "https://"+staticHost+"/"+e.postPrefix(post["id"].(string))+name+"#") {
+		if len(urls) != 9 || urls[7] != nil || !strings.HasPrefix(urls[8].(string), "https://"+staticHost+"/"+e.postPrefix(id)+name+"#") {
 			t.Fatalf("%s = %v", field, urls)
 		}
 	}
@@ -151,40 +152,42 @@ func TestAC21_UploadTokensCarryPerFileLimits(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
 	key := sign.Key(testSignMaster, "upload")
-	post, tokens := we.kolPost(k, we.kolFolder(k, "img"), "", 1, 3)
+	post, tokens := we.kolPost(k, "img", "", 1, 3)
 	if len(tokens) != 3 {
 		t.Fatalf("%d image tokens", len(tokens))
 	}
+	id := we.postOf(post["id"].(string)) // the files belong to a version, not to the folder
 	for i, tok := range tokens {
 		c, err := sign.ParseUploadToken(key, tok, we.now)
-		if err != nil || c.Kind != sign.KindPost || c.TargetID != post["id"] || c.Slot != i || c.MaxBytes != 20<<20 {
+		if err != nil || c.Kind != sign.KindPost || c.TargetID != id || c.Slot != i || c.MaxBytes != 20<<20 {
 			t.Fatalf("image token %d = %+v %v", i, c, err)
 		}
 	}
-	vpost, vtokens := we.kolPost(k, we.kolFolder(k, "vid"), "", 2, 1)
+	vpost, vtokens := we.kolPost(k, "vid", "", 2, 1)
 	c, err := sign.ParseUploadToken(key, vtokens[0], we.now)
-	if len(vtokens) != 1 || err != nil || c.TargetID != vpost["id"] || c.Slot != 0 || c.MaxBytes != 50<<20 {
+	if len(vtokens) != 1 || err != nil || c.TargetID != we.postOf(vpost["id"].(string)) || c.Slot != 0 || c.MaxBytes != 50<<20 {
 		t.Fatalf("video token = %+v %v", c, err)
 	}
 	// The transcoder holds the limit and the slot range.
 	expectTusErr(t, we.create(tokens[0], 20<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
 	expectTusErr(t, we.create(vtokens[0], 50<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
-	beyond := sign.UploadToken(key, sign.UploadClaims{Kind: sign.KindPost, TargetID: post["id"].(string), Slot: 3, MaxBytes: 100, Exp: we.now.Unix() + 60})
+	beyond := sign.UploadToken(key, sign.UploadClaims{Kind: sign.KindPost, TargetID: id, Slot: 3, MaxBytes: 100, Exp: we.now.Unix() + 60})
 	expectTusErr(t, we.create(beyond, 10), http.StatusNotFound, "NOT_FOUND")
-	text, _ := we.kolPost(k, we.kolFolder(k, "text"), "t", 0, 0)
-	forged := sign.UploadToken(key, sign.UploadClaims{Kind: sign.KindPost, TargetID: text["id"].(string), MaxBytes: 100, Exp: we.now.Unix() + 60})
+	text := we.postOf(we.kolFolder(k, "text"))
+	forged := sign.UploadToken(key, sign.UploadClaims{Kind: sign.KindPost, TargetID: text, MaxBytes: 100, Exp: we.now.Unix() + 60})
 	expectTusErr(t, we.create(forged, 10), http.StatusNotFound, "NOT_FOUND")
 }
 
-// AC22/23: an image post stays invisible and unsavable until its last image is processed and a reviewer has passed it, then
-// it is published once, with webp files where its URLs point.
-func TestAC22_ImagePostWaitsWhenAllImagesAreIn(t *testing.T) {
+// AC22/23: an image post stays invisible and unsavable until its last image is processed, its KOL has sent it in and a
+// reviewer has passed it. Then it is published once, with webp files where its URLs point.
+func TestAC22_ImagePostWaitsForItsKolAndAReviewer(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	post, tokens := we.kolPost(k, f, "两张图", 1, 2)
-	id := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "两张图", 1, 2)
+	f := post["id"].(string)
+	id := we.postOf(f)
+	we.addVideo(f, "v", 5)
 	u := we.createUser()
 	if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent {
 		t.Fatalf("image 1 = %d %s", w.Code, w.Body)
@@ -201,20 +204,24 @@ func TestAC22_ImagePostWaitsWhenAllImagesAreIn(t *testing.T) {
 	if w := we.upload(tokens[1], png); w.Code != http.StatusNoContent || we.postStatus(id) != 1 {
 		t.Fatalf("image 1 again = %d, status %d", w.Code, we.postStatus(id))
 	}
-	sent := we.now
-	we.now = we.now.Add(time.Minute)
 	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
 		t.Fatalf("image 0 = %d %s", w.Code, w.Body)
 	}
 	if st := we.postStatus(id); st != 4 {
 		t.Fatalf("after both images: status %d", st)
 	}
-	if got := we.feedIDs("?kol_id=" + k.id); got != "" {
-		t.Fatalf("feed shows a post nobody has reviewed: %s", got)
+	we.now = we.now.Add(time.Minute)
+	sent := we.now
+	for _, when := range []string{"sent in", "reviewed"} {
+		if got := we.feedIDs("?kol_id=" + k.id); got != "" {
+			t.Fatalf("feed shows a post that is not %s: %s", when, got)
+		}
+		st, out = we.save(u.token, f)
+		expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
+		we.send(k, f)
 	}
-	st, out = we.save(u.token, f)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
-	we.pass(f)
+	we.now = we.now.Add(time.Minute)
+	we.judge(f, 3)
 	st, out = we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	items := out["items"].([]any)
 	if st != http.StatusOK || len(items) != 1 {
@@ -235,12 +242,13 @@ func TestAC22_ImagePostWaitsWhenAllImagesAreIn(t *testing.T) {
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
 }
 
-func TestAC23_VideoPostWaitsAfterTranscode(t *testing.T) {
+func TestAC23_VideoPostWaitsForReview(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看视频", 2, 1)
-	id := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "看视频", 2, 1)
+	f := post["id"].(string)
+	id := we.postOf(f)
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
@@ -254,7 +262,7 @@ func TestAC23_VideoPostWaitsAfterTranscode(t *testing.T) {
 	if st := we.postStatus(id); st != 4 {
 		t.Fatalf("after transcode: status %d, want 4", st)
 	}
-	we.pass(we.folderOfPost(id))
+	we.pass(k, f)
 	_, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	p := out["items"].([]any)[0].(map[string]any)
 	obj := objectOf(p["video_url"])
@@ -291,14 +299,14 @@ func (e *env) entered(id string, status int) int {
 	return int(e.parseUint(e.text(`SELECT COUNT(*) FROM test_status_log WHERE post_id = ? AND status = ?`, id, status)))
 }
 
-// TestRule_PostComplete: images finishing at the same time send the post in for review exactly once.
+// TestRule_PostComplete: images finishing at the same time complete the post exactly once.
 func TestRule_PostComplete(t *testing.T) {
 	we := newWorkerEnv(t)
 	we.statusLog()
 	_, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 6)
-	id := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "", 1, 6)
+	id := we.postOf(post["id"].(string))
 	// Hold every image after it is stored until all six are, so all six then write their sizes at once:
 	// only the row lock stands between them and lost sizes or several publishes.
 	var stored sync.WaitGroup
@@ -341,9 +349,9 @@ func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	post, tokens := we.kolPost(k, f, "", 1, 2)
-	id := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "", 1, 2)
+	f := post["id"].(string)
+	id := we.postOf(f)
 	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
 		t.Fatalf("image 0 = %d", w.Code)
 	}
@@ -357,8 +365,8 @@ func TestRule_LateImageOfHiddenPostKept(t *testing.T) {
 			if got := we.mediaSizes(id); got != "64x48 64x48" {
 				t.Errorf("sent in with sizes %s", got)
 			}
-			we.pass(f)
-			we.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+			we.pass(k, f)
+			we.hide(k, f, true)
 		})
 	}
 	if w := we.upload(tokens[0], makeImage(t, "late.png", 30, 20)); w.Code != http.StatusNoContent {
@@ -377,8 +385,8 @@ func TestRule_VideoPostTranscodeFails(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
-	id := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "", 2, 1)
+	id := we.postOf(post["id"].(string))
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d", w.Code)
 	}
@@ -396,44 +404,14 @@ func TestRule_VideoPostTranscodeFails(t *testing.T) {
 	}
 }
 
-// Concurrency rule 2: two posts racing for one folder end with exactly one.
-func TestRule_ConcurrentPostsOnOneFolder(t *testing.T) {
-	e := newEnv(t)
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	var wg sync.WaitGroup
-	codes := make([]int, 8)
-	for i := range codes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes[i], _ = e.do(call{method: "POST", path: "/api/v1/kol/posts", token: k.token,
-				body: map[string]any{"folder_id": f, "text": "t", "media_type": 0, "media_count": 0}})
-		}()
-	}
-	wg.Wait()
-	created := 0
-	for _, c := range codes {
-		switch c {
-		case http.StatusCreated:
-			created++
-		case http.StatusConflict:
-		default:
-			t.Fatalf("codes %v", codes)
-		}
-	}
-	if created != 1 {
-		t.Fatalf("codes %v, want exactly one 201", codes)
-	}
-}
-
 func TestRule_PostMediaRejected(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, png := samples(t)
 	k := we.newKol()
-	// One bad image fails the whole post and removes the images already stored.
-	post, tokens := we.kolPost(k, we.kolFolder(k, "img"), "", 1, 2)
-	id := post["id"].(string)
+	// One bad image fails the whole post. The good ones stay, for the KOL to choose only the bad one again.
+	post, tokens := we.kolPost(k, "img", "", 1, 2)
+	f := post["id"].(string)
+	id := we.postOf(f)
 	if w := we.upload(tokens[0], png); w.Code != http.StatusNoContent {
 		t.Fatalf("good image = %d", w.Code)
 	}
@@ -441,155 +419,208 @@ func TestRule_PostMediaRejected(t *testing.T) {
 	if st := we.postStatus(id); st != 3 {
 		t.Fatalf("status %d, want 3", st)
 	}
-	if keys := we.static.Keys(we.postPrefix(id)); len(keys) != 0 {
-		t.Fatalf("images of a failed post kept: %v", keys)
+	if p := we.post(k, f); p["list"] != "draft" || p["todo"] != "media" || sizesOf(p) != "64x48 -" || p["image_urls"].([]any)[1] != nil || we.picture(p["image_urls"].([]any)[0]) == nil {
+		t.Fatalf("the KOL sees %v", p)
 	}
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
 	// A video post that is not a video fails too.
-	vpost, vtokens := we.kolPost(k, we.kolFolder(k, "vid"), "", 2, 1)
+	vpost, vtokens := we.kolPost(k, "vid", "", 2, 1)
 	expectTusErr(t, we.upload(vtokens[0], png), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
-	if st := we.postStatus(vpost["id"].(string)); st != 3 {
-		t.Fatalf("video post status %d, want 3", st)
+	if p := we.post(k, vpost["id"].(string)); p["status"] != 3.0 || p["video_url"] != nil {
+		t.Fatalf("video post %v, want status 3", p)
 	}
-	// A failed post can be deleted (D8), which frees its folder.
-	we.kolDo(k, "DELETE", "/posts/"+vpost["id"].(string), nil, http.StatusNoContent)
 }
 
-// Concurrency rule 1 for posts: a post deleted while its media is being stored ends with nothing stored.
-func TestRule_PostDeletedWhileProcessing(t *testing.T) {
+// Concurrency rule 1 for posts: a post deleted, with its folder and videos, while its media is being stored ends with
+// nothing stored, and what was judged stays on record.
+func TestRule_DeleteCascade(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "vid"), "", 2, 1)
-	id := post["id"].(string)
+	del := func(f string) func(string) {
+		return func(string) {
+			we.static.OnPut = nil
+			we.kolDo(k, "DELETE", "/posts/"+f, nil, http.StatusNoContent)
+		}
+	}
+	gone := func(when, f string) {
+		t.Helper()
+		if n := we.text(`SELECT CONCAT((SELECT COUNT(*) FROM folders WHERE kol_id = ?), (SELECT COUNT(*) FROM posts WHERE kol_id = ?), (SELECT COUNT(*) FROM videos WHERE folder_id = ?))`, k.id, k.id, f); n != "000" {
+			t.Fatalf("%s: folders, posts, videos left: %s", when, n)
+		}
+		we.waitNoFiles("posts/")
+		we.waitNoFiles("covers/")
+		we.waitNoObjects("videos/")
+		we.expectLocalEmpty("originals", "work", "starts")
+	}
+
+	post, tokens := we.kolPost(k, "vid", "", 2, 1)
+	f := post["id"].(string)
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d", w.Code)
 	}
-	var once sync.Once
-	we.static.OnPut = func(string) {
-		once.Do(func() { we.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent) })
-	}
+	id := we.postOf(f)
+	we.static.OnPut = del(f)
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	we.waitNoFiles(we.postPrefix(id))
+	gone("the post's own video in the works", f)
 
-	ipost, itokens := we.kolPost(k, we.kolFolder(k, "img"), "", 1, 2)
-	iid := ipost["id"].(string)
-	once = sync.Once{}
-	we.static.OnPut = func(string) {
-		once.Do(func() { we.kolDo(k, "DELETE", "/posts/"+iid, nil, http.StatusNoContent) })
+	post, tokens = we.kolPost(k, "img", "", 1, 2)
+	f = post["id"].(string)
+	we.static.OnPut = del(f)
+	expectTusErr(t, we.upload(tokens[0], png), http.StatusNotFound, "NOT_FOUND")
+	gone("an image on its way", f)
+
+	// A refused post with a draft, one video done and one in the works.
+	f = we.draft(k, 1, 2)
+	done := we.addVideo(f, "v", 5)
+	we.videos.Seed(media.SegmentObject(we.parseUint(done), 0), []byte("ts"), we.now)
+	we.static.Seed(media.CoverPrefix(we.parseUint(done))+"x.bin", []byte("x"), we.now)
+	we.send(k, f)
+	we.judge(f, 0)
+	we.edit(k, f, "better", 1, 2, 0)
+	v, up := we.kolVideo(k, f, int64(len(mp4)))
+	if w := we.upload(up["token"].(string), mp4); w.Code != http.StatusNoContent {
+		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
-	expectTusErr(t, we.upload(itokens[0], png), http.StatusNotFound, "NOT_FOUND")
-	we.static.OnPut = nil
-	we.waitNoFiles(we.postPrefix(iid))
+	var once sync.Once // the segments go up side by side
+	we.videos.OnPut = func(string) { once.Do(func() { del(f)("") }) }
+	we.w.Process(context.Background(), we.parseUint(v))
+	gone("a draft and a video in the works", f)
+	if we.verdictRows(f) != "1" {
+		t.Fatal("the verdict is gone too")
+	}
+
+	// At the same time as a save or a submission: whichever is second comes too late.
+	for name, c := range map[string]call{
+		"save":    {method: "PUT", path: "", body: map[string]any{"text": "x", "media_type": 1, "keep": []int{0, 1}}},
+		"send in": {method: "PUT", path: "/sent", body: map[string]any{"sent": true}},
+	} {
+		for range 5 {
+			f := we.draft(k, 1, 2)
+			we.addVideo(f, "v", 5)
+			c := c
+			c.path, c.token = "/api/v1/kol/posts/"+f+c.path, k.token
+			c.body.(map[string]any)["from"] = we.post(k, f)["version"]
+			var deleted, st int
+			var wg sync.WaitGroup
+			wg.Go(func() { deleted = we.raw(call{method: "DELETE", path: "/api/v1/kol/posts/" + f, token: k.token}).Code })
+			wg.Go(func() { st = we.raw(c).Code })
+			wg.Wait()
+			switch {
+			case deleted == http.StatusNoContent && (st == http.StatusNotFound || name == "save" && (st == http.StatusOK || st == http.StatusInternalServerError)):
+				gone(name, f) // 500: the files went while they were being copied
+			case deleted == http.StatusConflict && name == "send in" && st == http.StatusOK:
+				we.cancel(k, f)
+				del(f)("")
+				gone(name, f)
+			default:
+				t.Fatalf("%s = %d, delete = %d", name, st, deleted)
+			}
+		}
+	}
 }
 
-func TestRule_PostHideAndDelete(t *testing.T) {
+// AC118: what users have never seen can be deleted, with all that is in it. What they have can only be hidden.
+func TestAC118_DeleteOnlyNeverOnline(t *testing.T) {
 	e := newEnv(t)
-	k, other := e.newKol(), e.newKol()
+	k, u := e.newKol(), e.createUser()
+	del := func(f string, want int) {
+		t.Helper()
+		e.kolDo(k, "DELETE", "/posts/"+f, nil, want)
+		if want == http.StatusNoContent {
+			e.kolDo(k, "GET", "/posts/"+f, nil, http.StatusNotFound)
+			e.kolDo(k, "DELETE", "/posts/"+f, nil, http.StatusNotFound)
+			if n := e.text(`SELECT COUNT(*) FROM folders WHERE id = ?`, f); n != "0" {
+				t.Fatal("the folder is still there")
+			}
+		} else if p := e.post(k, f); p["was_live"] != (p["list"] != "waiting") {
+			t.Fatalf("not deleted: %v", p)
+		}
+	}
+	draft := e.kolFolder(k, "draft")
+	v := e.addVideo(draft, "v", 5)
+	e.send(k, draft)
+	del(draft, http.StatusConflict) // it waits
+	e.cancel(k, draft)
+	del(draft, http.StatusNoContent)
+	if n := e.text(`SELECT COUNT(*) FROM videos WHERE id = ?`, v); n != "0" {
+		t.Fatal("the video is still there")
+	}
+	refused := e.kolFolder(k, "refused")
+	e.addVideo(refused, "v", 5)
+	e.send(k, refused)
+	e.judge(refused, 0)
+	del(refused, http.StatusNoContent)
+
+	f := e.published(k)
+	v = e.addVideo(f, "v", 3)
+	e.save(u.token, f)
+	del(f, http.StatusConflict)
+	e.hide(k, f, true)
+	del(f, http.StatusConflict)
+	e.change(f, 0)
+	del(f, http.StatusConflict)
+	e.edit(k, f, "better", 0, 0) // whatever becomes of the row
+	e.pass(k, f)
+	e.change(f, 0)
+	del(f, http.StatusConflict)
+	e.change(f, 3)
+	// Its videos he can delete one by one; those who saved it keep an empty folder.
+	e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent)
+	del(f, http.StatusConflict)
+	if s := e.list(u.token, "/api/v1/saves"); ids(s, "folder_id") != f || s[0]["video_count"] != 0.0 {
+		t.Fatalf("a saver has %v", s)
+	}
+	// One that was let through only later was online too.
+	later := e.kolFolder(k, "later")
+	e.addVideo(later, "v", 5)
+	e.send(k, later)
+	e.judge(later, 0)
+	e.change(later, 3)
+	e.change(later, 0)
+	del(later, http.StatusConflict)
+}
+
+func TestRule_PostHide(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	hidden := func(f string, body any, code string) {
+		t.Helper()
+		st, out := e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + f + "/hidden", token: k.token, body: body})
+		expectErr(t, st, out, map[string]int{"INVALID_STATE": 409, "INVALID_ARGUMENT": 400}[code], code)
+	}
+	yes := map[string]bool{"hidden": true}
 	f := e.kolFolder(k, "f")
-	post, _ := e.kolPost(k, f, "hello", 0, 0)
-	id := post["id"].(string)
-	st, out := e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + id + "/hidden", token: k.token, body: map[string]bool{"hidden": true}})
-	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE") // it waits for its review
-	e.pass(f)
-	post = e.kolPostByFolder(k, f)
+	e.addVideo(f, "v", 5)
+	hidden(f, yes, "INVALID_STATE") // a draft
+	e.send(k, f)
+	hidden(f, yes, "INVALID_STATE") // it waits for its review
+	e.judge(f, 0)
+	hidden(f, yes, "INVALID_STATE")
+	e.pass(k, f)
+	post := e.post(k, f)
 	u, late := e.createUser(), e.createUser()
 	e.save(u.token, f)
 
 	e.now = e.now.Add(time.Hour)
-	hidden := e.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	if hidden["status"] != 6.0 || hidden["published_at"] != post["published_at"] {
-		t.Fatalf("hidden = %v", hidden)
+	if p := e.hide(k, f, true); p["status"] != 6.0 || p["list"] != "hidden" || p["published_at"] != post["published_at"] {
+		t.Fatalf("hidden = %v", p)
 	}
-	e.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": true}, http.StatusOK) // idempotent
+	e.hide(k, f, true) // idempotent
 	if got := e.feedIDs("?kol_id=" + k.id); got != "" {
 		t.Fatalf("feed shows a hidden post: %s", got)
 	}
-	st, out = e.save(late.token, f)
+	st, out := e.save(late.token, f)
 	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
 	st, out = e.save(u.token, f)
 	expectSaved(t, st, out)
-	shown := e.kolDo(k, "PUT", "/posts/"+id+"/hidden", map[string]bool{"hidden": false}, http.StatusOK)
-	if shown["status"] != 5.0 || shown["published_at"] != post["published_at"] || e.feedIDs("?kol_id="+k.id) != id {
-		t.Fatalf("shown again = %v, feed %s", shown, e.feedIDs("?kol_id="+k.id))
-	}
-	// Only published and hidden switch; the body must say which.
-	pending, _ := e.kolPost(k, e.kolFolder(k, "g"), "", 1, 1)
-	st, out = e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + pending["id"].(string) + "/hidden", token: k.token, body: map[string]bool{"hidden": true}})
-	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
-	st, out = e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + id + "/hidden", token: k.token, body: map[string]any{}})
-	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-	for _, c := range []call{
-		{method: "PUT", path: "/api/v1/kol/posts/" + id + "/hidden", token: other.token, body: map[string]bool{"hidden": true}},
-		{method: "DELETE", path: "/api/v1/kol/posts/" + id, token: other.token},
-		{method: "DELETE", path: "/api/v1/kol/posts/x", token: k.token},
-	} {
-		st, out := e.do(c)
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	}
-
-	// Delete: gone from the feed, savers keep the folder, its media go, and the folder may be posted again.
-	e.static.Seed(e.postPrefix(id)+"img/0-large.bin", []byte("x"), e.now)
-	e.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
-	if got := e.feedIDs("?kol_id=" + k.id); got != "" {
-		t.Fatalf("feed after delete: %s", got)
-	}
 	if got := ids(e.list(u.token, "/api/v1/saves"), "folder_id"); got != f {
 		t.Fatalf("saver lost the folder: %s", got)
 	}
-	e.waitNoFiles(e.postPrefix(id))
-	st, out = e.do(call{method: "DELETE", path: "/api/v1/kol/posts/" + id, token: k.token})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	e.kolPost(k, f, "second", 0, 0)
-}
-
-// The back office lists every status, the last published first; a post that is not published counts from its creation. A
-// new video in its folder moves a post to the top, an edit and a pin do not.
-func TestRule_KolPostList(t *testing.T) {
-	e := newEnv(t)
-	k, other := e.newKol(), e.newKol()
-	var want []string
-	for i := range 6 {
-		if i%2 == 0 {
-			e.now = e.now.Add(time.Second) // two posts in each second: the id decides between them
-		}
-		mt, n := 0, 0
-		if i%2 == 1 {
-			mt, n = 1, 1 // still uploading: the back office lists every status
-		}
-		p, _ := e.kolPost(k, e.kolFolder(k, "f"), "t", mt, n)
-		want = append([]string{p["id"].(string)}, want...)
+	if p := e.hide(k, f, false); p["status"] != 5.0 || p["list"] != "published" || p["published_at"] != post["published_at"] || e.feedIDs("?kol_id="+k.id) != f {
+		t.Fatalf("shown again = %v, feed %s", p, e.feedIDs("?kol_id="+k.id))
 	}
-	e.kolPost(other, e.kolFolder(other, "o"), "t", 0, 0)
-	first, second := e.folderOfPost(want[5]), e.folderOfPost(want[3])
-	e.pass(first)
-	e.pass(second)
-	e.now = e.now.Add(time.Second)
-	e.addVideo(first, "new", 5)
-	e.edit(k, want[3], "new text", 0, 0)
-	e.pass(first)
-	e.pass(second)
-	want[2], want[3] = e.postOf(second), want[2] // the same time as before, and the later id now
-	want = append([]string{want[5]}, want[:5]...)
-	e.pin(k, want[2], true)
-	var got []string
-	cursor := ""
-	for {
-		st, out := e.do(call{method: "GET", path: "/api/v1/kol/posts?limit=2" + cursor, token: k.token})
-		if st != http.StatusOK {
-			t.Fatalf("list = %d %v", st, out)
-		}
-		for _, it := range out["items"].([]any) {
-			got = append(got, it.(map[string]any)["id"].(string))
-		}
-		if out["next_cursor"] == nil {
-			break
-		}
-		cursor = "&cursor=" + out["next_cursor"].(string)
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("posts %v, want %v", got, want)
-	}
+	hidden(f, map[string]any{}, "INVALID_ARGUMENT") // the body must say which
 }
 
 func (e *env) waitNoFiles(prefix string) {
@@ -608,11 +639,10 @@ func TestRule_DailyCleanupPosts(t *testing.T) {
 	k := we.newKol()
 	start := we.now
 	old := start.Add(-48 * time.Hour)
-	stale, _ := we.kolPost(k, we.kolFolder(k, "stale"), "", 1, 2) // never finished uploading
-	live, _ := we.kolPost(k, we.kolFolder(k, "live"), "t", 0, 0)
-	queued, _ := we.kolPost(k, we.kolFolder(k, "queued"), "", 2, 1)
-	we.exec(`UPDATE posts SET status = 2 WHERE id = ?`, queued["id"])
-	staleID, liveID, queuedID := stale["id"].(string), live["id"].(string), queued["id"].(string)
+	stale, _ := we.kolPost(k, "stale", "", 1, 2) // never finished uploading
+	queued, _ := we.kolPost(k, "queued", "", 2, 1)
+	staleID, liveID, queuedID := we.postOf(stale["id"].(string)), we.postOf(we.kolFolder(k, "live")), we.postOf(queued["id"].(string))
+	we.exec(`UPDATE posts SET status = 2 WHERE id = ?`, queuedID)
 	we.static.Seed(we.postPrefix(staleID)+"img/0-large.bin", []byte("x"), old)
 	we.static.Seed(we.postPrefix(liveID)+"img/0-large.bin", []byte("x"), old)
 	we.static.Seed(we.postPrefix(queuedID)+"video.mp4", []byte("x"), old)
@@ -636,7 +666,7 @@ func TestRule_DailyCleanupPosts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(we.w.Dir, "originals", "p"+queuedID)); err != nil {
 		t.Fatal("original of a queued post removed")
 	}
-	want := []string{we.postPrefix(liveID) + "img/0-large.bin", we.postPrefix(queuedID) + "video.mp4", wrongDir}
+	want := []string{we.postPrefix(staleID) + "img/0-large.bin", we.postPrefix(liveID) + "img/0-large.bin", we.postPrefix(queuedID) + "video.mp4", wrongDir}
 	if got := we.static.Keys("posts/"); strings.Join(got, " ") != strings.Join(sortedCopy(want), " ") {
 		t.Fatalf("post media after sweep: %v, want %v", got, sortedCopy(want))
 	}
@@ -653,7 +683,8 @@ func TestRule_QueueRunsVideoPosts(t *testing.T) {
 	we := newWorkerEnv(t)
 	mp4, _ := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
+	post, tokens := we.kolPost(k, "f", "", 2, 1)
+	id := we.postOf(post["id"].(string))
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d", w.Code)
 	}
@@ -661,12 +692,12 @@ func TestRule_QueueRunsVideoPosts(t *testing.T) {
 	done := make(chan struct{})
 	go func() { we.w.RunQueue(ctx); close(done) }()
 	deadline := time.Now().Add(60 * time.Second)
-	for we.postStatus(post["id"].(string)) == 2 && time.Now().Before(deadline) {
+	for we.postStatus(id) == 2 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	if st := we.postStatus(post["id"].(string)); st != 4 {
+	if st := we.postStatus(id); st != 4 {
 		t.Fatalf("status %d, want 4", st)
 	}
 }

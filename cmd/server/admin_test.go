@@ -110,34 +110,22 @@ func TestRule_AdminSetsAvatar(t *testing.T) {
 	}
 }
 
-// AC105, and what each figure counts: a folder once, at the time it was first sent in, with the verdict that stands now.
+// AC105, and what each figure counts: a folder once, at the time it was first sent in and judged for, with the
+// verdict that stands now.
 func TestAC105_StatsCountFolderOnce(t *testing.T) {
 	e := newEnv(t)
 	boss, k, u := e.newStaff("admin"), e.newKol(), e.createUser()
 	e.exec(`UPDATE kols SET last_login_at = ? WHERE id = ?`, e.now, k.id)
 	stats := func(by string) []any {
 		t.Helper()
-		items := e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by="+by, nil, http.StatusOK)["items"].([]any)
-		own := e.kolDo(k, "GET", "/stats?by="+by, nil, http.StatusOK)["items"].([]any)
-		for i, it := range items {
-			mine, his := own[i].(map[string]any), it.(map[string]any)
-			for _, key := range []string{"from", "posts", "passed", "rejected", "fans", "saves"} {
-				if mine[key] != his[key] {
-					t.Fatalf("%s of %v: the KOL sees %v, the admin %v", key, his["from"], mine[key], his[key])
-				}
-			}
-			if _, ok := mine["grades"]; ok || his["grades"] == nil {
-				t.Fatalf("grades: the KOL sees %v, the admin %v", mine, his)
-			}
-		}
-		return items
+		return e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by="+by, nil, http.StatusOK)["items"].([]any)
 	}
 	// posts passed rejected [grades] fans saves of the periods that have any.
 	show := func(items []any) string {
 		var out []string
 		for _, it := range items {
 			f := it.(map[string]any)
-			if s := fmt.Sprint(f["posts"], f["passed"], f["rejected"], f["grades"], f["fans"], f["saves"]); s != "0 0 0 [0 0 0 0] 0 0" {
+			if s := fmt.Sprint(f["posts"], f["passed"], f["rejected"], f["grades"], f["fans"], f["saves"]); s != "0 0 0 [0 0 0] 0 0" {
 				out = append(out, fmt.Sprint(f["from"], ": ", s))
 			}
 		}
@@ -159,42 +147,51 @@ func TestAC105_StatsCountFolderOnce(t *testing.T) {
 	}
 	send := func() string {
 		f := e.kolFolder(k, "f")
-		e.kolPost(k, f, "t", 0, 0)
+		e.addVideo(f, "v", 5)
+		e.send(k, f)
 		return f
 	}
 	// 2026-12-27 is a Sunday. In Beijing the day ends at 16:00 UTC.
 	at("2026-12-27 23:59")
-	a := send()
-	expect("sent in", "2026-12-27: 1 0 0 [0 0 0 0] 0 0")
+	a, b := send(), send()
+	expect("sent in", "2026-12-27: 2 0 0 [0 0 0] 0 0")
+	e.cancel(k, b) // nobody has seen it: sending it in again is the first time
+	expect("called back", "2026-12-27: 1 0 0 [0 0 0] 0 0")
 	at("2026-12-28 00:00")
-	b := send()
+	e.send(k, b)
+	e.cancel(k, send())
 	e.follow("PUT", k.id, e.discoverToken(u))
 	e.judge(a, 1)
 	e.judge(b, 0)
 	e.save(u.token, a)
-	expect("judged", "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-27: 1 1 0 [1 0 0 0] 0 0")
+	expect("judged", "2026-12-28: 1 0 1 [0 0 0] 1 1; 2026-12-27: 1 1 0 [1 0 0] 0 0")
 
 	at("2026-12-29 10:00")
-	e.edit(k, e.postOf(a), "x", 0, 0)
+	e.edit(k, a, "x", 0, 0)
+	e.send(k, a)
 	e.judge(a, 0) // the post stands as it was
 	e.addVideo(a, "v", 5)
+	e.send(k, a)
 	e.judge(a, 0)
-	e.edit(k, e.postOf(b), "x", 0, 0)
-	expect("edited, videos added, sent in again", "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-27: 1 1 0 [1 0 0 0] 0 0")
+	e.edit(k, b, "x", 0, 0)
+	e.send(k, b)
+	expect("edited, videos added, sent in again", "2026-12-28: 1 0 1 [0 0 0] 1 1; 2026-12-27: 1 1 0 [1 0 0] 0 0")
 	e.judge(b, 3)
-	e.repost(k, a)
-	expect("passed the second time, posted again", "2026-12-28: 1 1 0 [0 0 1 0] 1 1; 2026-12-27: 1 1 0 [1 0 0 0] 0 0")
-	e.pass(a)
+	expect("passed the second time", "2026-12-28: 1 1 0 [0 0 1] 1 1; 2026-12-27: 1 1 0 [1 0 0] 0 0")
+	e.pass(k, a)
 	e.change(b, 2)
-	expect("another grade", "2026-12-28: 1 1 0 [0 1 0 0] 1 1; 2026-12-27: 1 1 0 [0 0 0 1] 0 0")
+	expect("another grade", "2026-12-28: 1 1 0 [0 1 0] 1 1; 2026-12-27: 1 1 0 [0 0 1] 0 0")
 	e.change(b, 0)
-	expect("taken down", "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-27: 1 1 0 [0 0 0 1] 0 0")
+	expect("taken down", "2026-12-28: 1 0 1 [0 0 0] 1 1; 2026-12-27: 1 1 0 [0 0 1] 0 0")
+	e.send(k, b)
+	e.cancel(k, b)
+	expect("called back what had been judged", "2026-12-28: 1 0 1 [0 0 0] 1 1; 2026-12-27: 1 1 0 [0 0 1] 0 0")
 
 	// Weeks begin on Monday, the 28th; months are calendar months.
-	if got, want := show(stats("week")), "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-21: 1 1 0 [0 0 0 1] 0 0"; got != want {
+	if got, want := show(stats("week")), "2026-12-28: 1 0 1 [0 0 0] 1 1; 2026-12-21: 1 1 0 [0 0 1] 0 0"; got != want {
 		t.Fatalf("weeks %s, want %s", got, want)
 	}
-	if got, want := show(stats("month")), "2026-12-01: 2 1 1 [0 0 0 1] 1 1"; got != want {
+	if got, want := show(stats("month")), "2026-12-01: 2 1 1 [0 0 1] 1 1"; got != want {
 		t.Fatalf("months %s, want %s", got, want)
 	}
 	all := func(query string) string {
@@ -212,8 +209,8 @@ func TestAC105_StatsCountFolderOnce(t *testing.T) {
 		return ""
 	}
 	for query, want := range map[string]string{
-		"by=day": "2026-12-29|", "by=day&back=1": "2026-12-28|2026-12-28: 1 0 1 [0 0 0 0] 1 1", "by=week&back=1": "2026-12-21|2026-12-21: 1 1 0 [0 0 0 1] 0 0",
-		"by=month": "2026-12-01|2026-12-01: 2 1 1 [0 0 0 1] 1 1", "by=month&back=12": "2025-12-01|",
+		"by=day": "2026-12-29|", "by=day&back=1": "2026-12-28|2026-12-28: 1 0 1 [0 0 0] 1 1", "by=week&back=1": "2026-12-21|2026-12-21: 1 1 0 [0 0 1] 0 0",
+		"by=month": "2026-12-01|2026-12-01: 2 1 1 [0 0 1] 1 1", "by=month&back=12": "2025-12-01|",
 	} {
 		if got := all(query); got != want {
 			t.Errorf("%s: %s, want %s", query, got, want)
@@ -223,7 +220,6 @@ func TestAC105_StatsCountFolderOnce(t *testing.T) {
 		e.staffDo("admin", boss, "GET", "/stats?"+query, nil, http.StatusBadRequest)
 	}
 	e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by=year", nil, http.StatusBadRequest)
-	e.kolDo(k, "GET", "/stats", nil, http.StatusBadRequest)
 	if n := len(stats("day")); n != 14 {
 		t.Fatalf("%d days", n)
 	}
@@ -232,12 +228,42 @@ func TestAC105_StatsCountFolderOnce(t *testing.T) {
 	}
 }
 
+// AC123: a post counts from the day its KOL first sent it in, unless nobody has judged it and he has called it back.
+func TestAC123_DraftsAreNotPosts(t *testing.T) {
+	e := newEnv(t)
+	boss, k := e.newStaff("admin"), e.newKol()
+	expect := func(when string, today, yesterday float64) {
+		t.Helper()
+		days := e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by=day", nil, http.StatusOK)["items"].([]any)
+		for i, want := range []float64{today, yesterday} {
+			if got := days[i].(map[string]any)["posts"]; got != want {
+				t.Fatalf("%s: %v posts %d days ago, want %v", when, got, i, want)
+			}
+		}
+	}
+	draft := e.kolFolder(k, "f")
+	e.addVideo(draft, "v", 5)
+	expect("a draft", 0, 0)
+	f, _ := e.sent(k, "f")
+	expect("sent in", 1, 0)
+	e.cancel(k, f)
+	expect("called back", 0, 0)
+	e.send(k, f)
+	e.judge(f, 0)
+	e.now = e.now.Add(24 * time.Hour)
+	e.send(k, draft)
+	e.send(k, f)
+	e.cancel(k, f)
+	expect("judged, sent in again and called back", 1, 1)
+}
+
 // Deleting what was judged changes no figure and no record.
 func TestRule_VerdictsOutliveFolder(t *testing.T) {
 	e := newEnv(t)
 	boss, k := e.newStaff("admin"), e.newKol()
 	f := e.kolFolder(k, "gone")
-	e.kolPost(k, f, "t", 0, 0)
+	e.addVideo(f, "v", 5)
+	e.send(k, f)
 	e.judge(f, 0)
 	stats := func() string {
 		t.Helper()
@@ -247,13 +273,12 @@ func TestRule_VerdictsOutliveFolder(t *testing.T) {
 	if !strings.Contains(before, "rejected:1") {
 		t.Fatal(before)
 	}
-	e.deletePost(k, f)
-	e.kolDo(k, "DELETE", "/folders/"+f, nil, http.StatusNoContent)
+	e.kolDo(k, "DELETE", "/posts/"+f, nil, http.StatusNoContent)
 	if after := stats(); after != before {
 		t.Fatalf("figures %s, before %s", after, before)
 	}
 	v := e.desk("GET", "/verdicts?q="+k.account, nil, http.StatusOK)["items"].([]any)[0].(map[string]any)
-	if v["folder_id"] != nil || v["folder"] != nil || v["text"] != "t" || v["reason"] != "画质差" {
+	if v["folder_id"] != nil || v["folder"] != nil || v["text"] != "text" || v["reason"] != "画质差" {
 		t.Fatalf("the record %v", v)
 	}
 	e.desk("GET", "/folders/"+f, nil, http.StatusNotFound)
@@ -351,9 +376,10 @@ func TestAC107_LogWithWrite(t *testing.T) {
 	e := newEnv(t)
 	boss, k := e.newStaff("admin"), e.newKol()
 	reviewer := e.newStaff("review")
-	f, g := e.kolFolder(k, "《书》"), e.folderOfPost(e.published(k))
+	f, g := e.kolFolder(k, "《书》"), e.published(k)
 	v := e.addVideo(g, "片子", 3)
-	e.kolPost(k, f, "t", 0, 0)
+	e.addVideo(f, "v", 5)
+	e.send(k, f)
 	e.internet("static2.test")
 	newest := func() (n int, line string) {
 		t.Helper()
@@ -392,14 +418,14 @@ func TestAC107_LogWithWrite(t *testing.T) {
 		{e.reviewer, "PUT", "/queue/" + f, func() any { return map[string]any{"version": version(f), "grade": 1} }, 409, ""},
 		{e.reviewer, "POST", "/folders/" + f + "/again", func() any { return map[string]any{"version": version(f)} }, 204, "放回待审核 " + kol + " 的《《书》》"},
 		{e.reviewer, "POST", "/folders/" + f + "/again", func() any { return map[string]any{"version": version(f)} }, 409, ""},
-		{e.reviewer, "PUT", "/queue/" + f, func() any { return map[string]any{"version": version(f), "grade": 1} }, 204, "审核 " + kol + " 的《《书》》：夯"},
-		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 3} }, 204, "改等级 " + kol + " 的《f》：人上人"},
+		{e.reviewer, "PUT", "/queue/" + f, func() any { return map[string]any{"version": version(f), "grade": 1} }, 204, "审核 " + kol + " 的《《书》》：顶级"},
+		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 2} }, 204, "改等级 " + kol + " 的《f》：人上人"},
 		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": "old", "grade": 3} }, 409, ""},
 		{e.reviewer, "PUT", "/videos/" + v + "/verdict", func() any { return map[string]any{"reason": "x"} }, 204, "单个视频 " + kol + " 的《f》里的《片子》：不通过（x）"},
 		{e.reviewer, "PUT", "/videos/" + v + "/verdict", func() any { return map[string]any{"reason": "x"} }, 409, ""},
 		{e.reviewer, "PUT", "/videos/" + v + "/verdict", func() any { return map[string]any{"reason": nil} }, 204, "单个视频 " + kol + " 的《f》里的《片子》：恢复"},
 		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 0, "reason": "y"} }, 204, "下架 " + kol + " 的《f》：不通过（y）"},
-		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 4} }, 204, "恢复 " + kol + " 的《f》：NPC"},
+		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 3} }, 204, "恢复 " + kol + " 的《f》：NPC"},
 		{boss, "PUT", "/kols/" + k.id + "/stopped", func() any { return map[string]any{"stopped": true, "hide_posts": true} }, 204, "停用 KOL " + kol + "（同时隐藏帖子）"},
 		{boss, "POST", "/kols/" + k.id + "/reset", nil, 409, ""},
 		{boss, "PUT", "/kols/" + k.id + "/stopped", func() any { return map[string]any{"stopped": false} }, 204, "恢复 KOL " + kol},

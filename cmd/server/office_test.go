@@ -41,13 +41,19 @@ func (e *env) staffDo(office string, s staffAccount, method, path string, body a
 	return out
 }
 
-// desk is a call by the one reviewer most tests can do with.
-func (e *env) desk(method, path string, body any, want int) map[string]any {
+// anyReviewer is the one that most tests can do with.
+func (e *env) anyReviewer() staffAccount {
 	e.t.Helper()
 	if e.reviewer.token == "" {
 		e.reviewer = e.newStaff("review")
 	}
-	return e.staffDo("review", e.reviewer, method, path, body, want)
+	return e.reviewer
+}
+
+// desk is a call by that one.
+func (e *env) desk(method, path string, body any, want int) map[string]any {
+	e.t.Helper()
+	return e.staffDo("review", e.anyReviewer(), method, path, body, want)
 }
 
 // verdict is what the desk sends about a folder as it is now; grade 0 turns it down.
@@ -66,16 +72,26 @@ func (e *env) judge(folderID string, grade int) {
 	e.desk("PUT", "/queue/"+folderID, e.verdict(folderID, grade, nil), http.StatusNoContent)
 }
 
-// pass is a verdict that does not change the order of 推荐.
-func (e *env) pass(folderID string) {
+// pass sends a folder in, unless its KOL has, and lets it through with the grade that does not change the order of 推荐. A
+// post goes online with a video only: when its folder has none to judge, one comes for as long as that takes, so a test has
+// no videos but its own.
+func (e *env) pass(k kolAccount, folderID string) {
 	e.t.Helper()
-	e.judge(folderID, 4)
+	video := ""
+	if e.post(k, folderID)["todo"] == "no_video" {
+		video = e.addVideo(folderID, "video", 5)
+	}
+	e.send(k, folderID)
+	e.judge(folderID, 3)
+	if video != "" {
+		e.exec(`DELETE FROM videos WHERE id = ?`, video)
+	}
 }
 
-// published makes a folder with a text post that has passed and returns the post's id.
+// published makes a folder whose text post has passed.
 func (e *env) published(k kolAccount) string {
 	e.t.Helper()
-	return e.livePost(k, e.kolFolder(k, "f"), 0, 0)
+	return e.livePost(k, 0, 0)
 }
 
 // change is a verdict given later: another grade, a takedown (0) or its end.

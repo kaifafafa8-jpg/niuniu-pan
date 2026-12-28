@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -16,8 +17,8 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("no such folder")
-	ErrInvalidState = errors.New("not what the reviewer saw, or not possible now")
+	ErrNotFound     = errors.New("not there, or not this KOL's")
+	ErrInvalidState = errors.New("not what was on the screen, or not possible now")
 )
 
 type Store struct{ DB *sql.DB }
@@ -27,24 +28,62 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-const postColumns = `id, status, text, media_type, media_count, media_sizes, grade, published_at, pinned_at, created_at`
+const postColumns = `id, status, text, media_type, media_count, media_sizes, grade, published_at, pinned_at`
 
 func scanPost(sc interface{ Scan(...any) error }, first any) (*post, error) {
 	var p post
-	err := sc.Scan(first, &p.ID, &p.Status, &p.Text, &p.MediaType, &p.MediaCount, &p.Sizes, &p.Grade, &p.PublishedAt, &p.PinnedAt, &p.CreatedAt)
+	err := sc.Scan(first, &p.ID, &p.Status, &p.Text, &p.MediaType, &p.MediaCount, &p.Sizes, &p.Grade, &p.PublishedAt, &p.PinnedAt)
 	return &p, err
 }
 
-// load reads folders with what is in them. With lock (" FOR UPDATE") it holds the posts and then their edits, in the
-// order of concurrency rule 4: an edit is looked up without a lock and only once its post is held, and the first read
-// without a lock is the one that fixes what a transaction sees, so everything read here is of after that.
+// StateColumns and StateFrom select a State, of folders f with their posts p and drafts d.
+const (
+	StateColumns = `f.sent_at, p.status, COALESCE(d.status, 0), (SELECT JSON_ARRAYAGG(status) FROM videos WHERE folder_id = f.id)`
+	StateFrom    = ` FROM folders f JOIN posts p ON p.folder_id = f.id LEFT JOIN posts d ON d.edit_of = p.id`
+)
+
+// Fields are the destinations of StateColumns.
+func (s *State) Fields() []any { return []any{&s.SentAt, &s.PostStatus, &s.DraftStatus, &s.Count} }
+
+// LockFolder is the first step of every transaction that changes a folder of a KOL, its post or its videos (concurrency
+// rule 2). They all queue up here, because this is where it says whether the KOL has sent the folder in. If what he sent in
+// is no longer there to be judged (a video failed), nothing has said so yet: that is done now, or what this transaction
+// does could bring the folder before a reviewer without a click. So in the transaction SentAt says whether the folder waits.
+//
+// The read without a lock has to be the first of the transaction, and to come after the lock: it fixes what the transaction
+// sees, and with an older view it would take back what the KOL has just sent in.
+func LockFolder(ctx context.Context, tx *sql.Tx, kolID, folderID uint64) (State, error) {
+	var s State
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM folders WHERE id = ? AND kol_id = ? FOR UPDATE`, folderID, kolID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, ErrNotFound
+	}
+	if err == nil {
+		err = tx.QueryRowContext(ctx, `SELECT `+StateColumns+StateFrom+` WHERE f.id = ?`, folderID).Scan(s.Fields()...)
+	}
+	if err == nil && s.SentAt != nil && !s.Waits() {
+		s.SentAt = nil
+		_, err = tx.ExecContext(ctx, `UPDATE folders SET sent_at = NULL WHERE id = ?`, folderID)
+	}
+	return s, err
+}
+
+// WasLive tells whether users could ever see the folder. It goes by the verdicts, which nobody deletes or changes.
+func WasLive(ctx context.Context, tx *sql.Tx, folderID uint64) (was bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM verdicts WHERE folder_id = ? AND grade > 0)`, folderID).Scan(&was)
+	return was, err
+}
+
+// load reads folders with what is in them. With lock (" FOR UPDATE") it holds the posts and then their drafts, in the
+// order of concurrency rule 4: a draft is looked up without a lock and only once its post is held.
 func load(ctx context.Context, q queryer, lock string, ids ...uint64) (map[uint64]*folder, error) {
 	out := map[uint64]*folder{}
 	if len(ids) == 0 {
 		return out, nil
 	}
 	in, args := list(ids)
-	posts, edits := map[uint64]*post{}, map[uint64]*post{} // by folder, and by post
+	posts, drafts := map[uint64]*post{}, map[uint64]*post{} // by folder, and by post
 	err := each(ctx, q, `SELECT folder_id, `+postColumns+` FROM posts WHERE folder_id IN `+in+lock, args, func(rows *sql.Rows) error {
 		var id uint64
 		p, err := scanPost(rows, &id)
@@ -54,27 +93,27 @@ func load(ctx context.Context, q queryer, lock string, ids ...uint64) (map[uint6
 	if err != nil {
 		return nil, err
 	}
-	var editIDs []uint64
+	var draftIDs []uint64
 	for _, p := range posts {
-		editIDs = append(editIDs, p.ID)
+		draftIDs = append(draftIDs, p.ID)
 	}
-	if len(editIDs) > 0 {
-		in, args := list(editIDs)
-		editIDs = nil
+	if len(draftIDs) > 0 {
+		in, args := list(draftIDs)
+		draftIDs = nil
 		err = each(ctx, q, `SELECT id FROM posts WHERE edit_of IN `+in, args, func(rows *sql.Rows) error {
 			var id uint64
 			err := rows.Scan(&id)
-			editIDs = append(editIDs, id)
+			draftIDs = append(draftIDs, id)
 			return err
 		})
 	}
-	if err == nil && len(editIDs) > 0 {
-		in, args := list(editIDs)
+	if err == nil && len(draftIDs) > 0 {
+		in, args := list(draftIDs)
 		err = each(ctx, q, `SELECT edit_of, `+postColumns+` FROM posts WHERE id IN `+in+lock, args, func(rows *sql.Rows) error {
 			var of *uint64 // nil: it has become the post since
 			p, err := scanPost(rows, &of)
 			if of != nil {
-				edits[*of] = p
+				drafts[*of] = p
 			}
 			return err
 		})
@@ -82,28 +121,25 @@ func load(ctx context.Context, q queryer, lock string, ids ...uint64) (map[uint6
 	if err != nil {
 		return nil, err
 	}
-	err = each(ctx, q, `SELECT f.id, f.name, k.id, k.name, k.avatar_key, k.stopped FROM folders f JOIN kols k ON k.id = f.kol_id WHERE f.id IN `+in, args,
+	err = each(ctx, q, `SELECT `+StateColumns+`, f.id, f.name, k.id, k.name, k.avatar_key, k.stopped`+StateFrom+` JOIN kols k ON k.id = f.kol_id WHERE f.id IN `+in, args,
 		func(rows *sql.Rows) error {
 			var f folder
-			err := rows.Scan(&f.ID, &f.Name, &f.KolID, &f.KolName, &f.AvatarKey, &f.Stopped)
-			if f.Post = posts[f.ID]; f.Post != nil {
-				f.Edit = edits[f.Post.ID]
+			err := rows.Scan(append(f.Fields(), &f.ID, &f.Name, &f.KolID, &f.KolName, &f.AvatarKey, &f.Stopped)...)
+			if f.Post = posts[f.ID]; f.Post != nil { // else it was made between the reads
+				f.Draft = drafts[f.Post.ID]
+				out[f.ID] = &f
 			}
-			out[f.ID] = &f
 			return err
 		})
 	if err != nil {
 		return nil, err
 	}
-	return out, each(ctx, q, `SELECT folder_id, id, status, title, duration_sec, cover_key, reason, created_at FROM videos
-		WHERE folder_id IN `+in+` AND status IN (2, 3, 5, 6) ORDER BY position, id`, args, func(rows *sql.Rows) error {
+	return out, each(ctx, q, `SELECT folder_id, id, status, title, duration_sec, cover_key, reason, ready_at IS NOT NULL, published_at FROM videos
+		WHERE folder_id IN `+in+` AND status IN (3, 5, 6) ORDER BY position, id`, args, func(rows *sql.Rows) error {
 		var id uint64
 		var v video
-		err := rows.Scan(&id, &v.ID, &v.Status, &v.Title, &v.DurationSec, &v.CoverKey, &v.Reason, &v.CreatedAt)
-		if f := out[id]; f == nil { // deleted between the reads
-		} else if v.Status == videoTranscoding {
-			f.Transcoding = true
-		} else {
+		err := rows.Scan(&id, &v.ID, &v.Status, &v.Title, &v.DurationSec, &v.CoverKey, &v.Reason, &v.WasLive, &v.PublishedAt)
+		if f := out[id]; f != nil {
 			f.Videos = append(f.Videos, v)
 		}
 		return err
@@ -132,19 +168,15 @@ func each(ctx context.Context, q queryer, query string, args []any, row func(*sq
 	return rows.Err()
 }
 
-// Queue is everything that waits, the longest first. It is worked out every time; nothing in the database says that a
-// folder is in it.
+// Queue is every folder that a reviewer can judge now, the longest waiting first.
 func (s *Store) Queue(ctx context.Context) ([]*folder, error) {
 	var ids []uint64
-	err := each(ctx, s.DB, `SELECT folder_id FROM posts WHERE status = 4 AND folder_id IS NOT NULL
-		UNION SELECT p.folder_id FROM posts e JOIN posts p ON p.id = e.edit_of WHERE e.status = 4
-		UNION SELECT v.folder_id FROM videos v JOIN posts p ON p.folder_id = v.folder_id WHERE v.status = 5 AND p.status IN (5, 6)`, nil,
-		func(rows *sql.Rows) error {
-			var id uint64
-			err := rows.Scan(&id)
-			ids = append(ids, id)
-			return err
-		})
+	err := each(ctx, s.DB, `SELECT id FROM folders WHERE sent_at IS NOT NULL`, nil, func(rows *sql.Rows) error {
+		var id uint64
+		err := rows.Scan(&id)
+		ids = append(ids, id)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -152,28 +184,18 @@ func (s *Store) Queue(ctx context.Context) ([]*folder, error) {
 	if err != nil {
 		return nil, err
 	}
-	since := map[*folder]time.Time{}
 	var out []*folder
 	for _, f := range folders {
-		if at, ok := f.queued(); ok {
-			since[f] = at
+		if f.queued() {
 			out = append(out, f)
 		}
 	}
-	slices.SortFunc(out, func(a, b *folder) int {
-		if d := since[a].Compare(since[b]); d != 0 {
-			return d
-		}
-		return int(a.ID) - int(b.ID)
-	})
+	slices.SortFunc(out, func(a, b *folder) int { return cmp.Or(a.SentAt.Compare(*b.SentAt), cmp.Compare(a.ID, b.ID)) })
 	return out, nil
 }
 
-// queued leaves out what waits but not for a reviewer.
-func (f *folder) queued() (time.Time, bool) {
-	since, ok := f.waiting()
-	return since, ok && !f.Stopped && !f.Transcoding
-}
+// queued leaves out what a reviewer could judge, were its KOL not stopped.
+func (f *folder) queued() bool { return f.ready() && !f.Stopped }
 
 // Folder is one folder with its last verdict from the desk and its last one of any kind.
 func (s *Store) Folder(ctx context.Context, id uint64) (f *folder, last, latest *verdict, err error) {
@@ -207,7 +229,7 @@ func lastVerdict(ctx context.Context, q queryer, folderID uint64, max int) (*ver
 }
 
 // lock starts the transaction of a verdict. It holds the KOL's row first, so that nobody stops the KOL meanwhile, then
-// the folder, its post and the edit of that (concurrency rule 6).
+// the folder, its post and the draft of that (concurrency rule 6).
 func (s *Store) lock(ctx context.Context, folderID uint64) (*sql.Tx, *folder, error) {
 	var kolID uint64
 	err := s.DB.QueryRowContext(ctx, `SELECT kol_id FROM folders WHERE id = ?`, folderID).Scan(&kolID)
@@ -224,37 +246,31 @@ func (s *Store) lock(ctx context.Context, folderID uint64) (*sql.Tx, *folder, er
 	var one int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM kols WHERE id = ? FOR SHARE`, kolID).Scan(&one)
 	if err == nil {
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM folders WHERE id = ? FOR UPDATE`, folderID).Scan(&one)
+		_, err = LockFolder(ctx, tx, kolID, folderID)
 	}
-	var f *folder
-	if errors.Is(err, sql.ErrNoRows) {
-		err = ErrNotFound
-	} else if err == nil {
-		var folders map[uint64]*folder
-		if folders, err = load(ctx, tx, " FOR UPDATE", folderID); err == nil {
-			f = folders[folderID]
-		}
+	var folders map[uint64]*folder
+	if err == nil {
+		folders, err = load(ctx, tx, " FOR UPDATE", folderID)
 	}
 	if err != nil {
 		tx.Rollback()
 		return nil, nil, err
 	}
-	return tx, f, nil
+	return tx, folders[folderID], nil
 }
 
 // Judge is a verdict from the desk on all that waits in a folder. reason is nil when it passes. It returns the id of the
-// post that the new version has replaced, 0 for none: its files are the caller's to delete.
+// post that the draft has replaced, 0 for none: its files are the caller's to delete.
 func (s *Store) Judge(ctx context.Context, folderID uint64, version string, grade int, reason *string, marks map[uint64]*string, staffID uint64, now time.Time) (uint64, error) {
 	tx, f, err := s.lock(ctx, folderID)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	since, ok := f.waiting()
 	switch {
-	case f.Stopped || f.Post == nil:
+	case f.Stopped:
 		return 0, ErrNotFound
-	case !ok || f.version() != version:
+	case !f.ready() || f.version() != version: // the version knows nothing of videos that are still being transcoded
 		return 0, ErrInvalidState
 	}
 	for id := range marks {
@@ -266,31 +282,32 @@ func (s *Store) Judge(ctx context.Context, folderID uint64, version string, grad
 	if err != nil {
 		return 0, err
 	}
-	j, was, live, replaced := f.subject(), f.Post.online(), f.Post.ID, uint64(0)
-	if j == f.Edit && (grade > 0 || !was) { // the old version has no readers from now on, or had none anyway
+	j, live, replaced := f.subject(), f.Post.ID, uint64(0)
+	if f.Draft != nil && (grade > 0 || !f.online()) { // the old version has no readers from now on, or had none anyway
 		if err = Replace(ctx, tx, folderID, f.Post.ID, j.ID, f.Post.PinnedAt); err != nil {
 			return 0, err
 		}
 		live, replaced = j.ID, f.Post.ID
 	}
+	alone := f.online() && f.Draft == nil // nothing but new videos
 	switch {
-	case grade > 0 && j.online(): // new videos only; the post stays hidden if it is
+	case alone && grade > 0: // the post stays hidden if it is
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET grade = ? WHERE id = ?`, grade, j.ID)
 	case grade > 0:
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, grade = ?, reason = NULL WHERE id = ?`, discover.StatusPublished, grade, j.ID)
-	case j.Status == discover.StatusWaiting:
+	case !alone:
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, reason = ? WHERE id = ?`, discover.StatusRefused, reason, j.ID)
 	}
 	if err != nil {
 		return 0, err
 	}
-	is, refused := was || grade > 0, 0
+	refused := 0
 	for _, v := range f.Videos {
-		status, why := v.after(marks, reason, was, is)
+		status, why := f.after(v, marks, reason)
 		if marks[v.ID] != nil {
 			refused++
 		}
-		if err := setVideo(ctx, tx, v, status, why, now); err != nil {
+		if err := setVideo(ctx, tx, v, status, why, *f.SentAt, now); err != nil {
 			return 0, err
 		}
 	}
@@ -299,8 +316,11 @@ func (s *Store) Judge(ctx context.Context, folderID uint64, version string, grad
 		seen[i] = seenVideo{v.ID, v.Title}
 	}
 	err = insertVerdict(ctx, tx, verdict{FolderID: folderID, KolID: f.KolID, StaffID: staffID, Kind: f.kind(latest), Grade: grade, Reason: reason,
-		Text: j.Text, Media: j.hashes(), Videos: seen, SentAt: since, CreatedAt: now})
-	if err == nil && is {
+		Text: j.Text, Media: j.hashes(), Videos: seen, SentAt: *f.SentAt, CreatedAt: now})
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE folders SET sent_at = NULL WHERE id = ?`, folderID)
+	}
+	if err == nil && (grade > 0 || f.online()) {
 		err = SetPublishedAt(ctx, tx, folderID, live)
 	}
 	what := fmt.Sprintf("审核%s：%s", f.label(), said(grade, reason))
@@ -318,13 +338,14 @@ func (s *Store) Judge(ctx context.Context, folderID uint64, version string, grad
 
 func (f *folder) label() string { return " " + f.KolName + " 的《" + f.Name + "》" }
 
-func setVideo(ctx context.Context, tx *sql.Tx, v video, status int, reason *string, now time.Time) error {
+// setVideo gives a video its status; sentAt is when the KOL sent it in.
+func setVideo(ctx context.Context, tx *sql.Tx, v video, status int, reason *string, sentAt, now time.Time) error {
 	if status == v.Status && (reason == nil || v.Reason != nil && *reason == *v.Reason) {
 		return nil
 	}
 	q, args := `UPDATE videos SET status = ?, reason = ?`, []any{status, reason}
 	if status == videoPlayable { // once: a video that comes back after a takedown is not new to those who saved it
-		q, args = q+`, ready_at = COALESCE(ready_at, ?)`, append(args, now)
+		q, args = q+`, ready_at = COALESCE(ready_at, ?), published_at = COALESCE(published_at, ?)`, append(args, now, sentAt)
 	}
 	_, err := tx.ExecContext(ctx, q+` WHERE id = ?`, append(args, v.ID)...)
 	return err
@@ -345,20 +366,19 @@ func insertVerdict(ctx context.Context, tx *sql.Tx, v verdict) error {
 	return err
 }
 
-// Replace puts an edit in the place of its post, both of which the caller holds. The files of the post, which is gone,
-// are the caller's to delete after the commit.
-func Replace(ctx context.Context, tx *sql.Tx, folderID, postID, editID, pinnedAt uint64) error {
+// Replace puts a new version in the place of a post, which the caller holds. The files of the post, which is gone, are the
+// caller's to delete after the commit.
+func Replace(ctx context.Context, tx *sql.Tx, folderID, postID, newID, pinnedAt uint64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE id = ?`, postID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE posts SET folder_id = ?, edit_of = NULL, pinned_at = ? WHERE id = ?`, folderID, pinnedAt, editID)
+	_, err := tx.ExecContext(ctx, `UPDATE posts SET folder_id = ?, edit_of = NULL, pinned_at = ? WHERE id = ?`, folderID, pinnedAt, newID)
 	return err
 }
 
-// SetPublishedAt works out the publish time of an online post, whose folder the caller holds: the upload time of the
-// newest video users can see, but not before the post that passed first was sent in. That one's verdict outlives it, so
-// posting the same folder again brings nobody back to the top. The two reads stand alone because inside the UPDATE they
-// would lock what they read.
+// SetPublishedAt works out the publish time of an online post, whose folder the caller holds: when the KOL sent in the
+// newest of the videos that users can see, or, if they can see none, the post that passed first. The two reads stand alone
+// because inside the UPDATE they would lock what they read.
 func SetPublishedAt(ctx context.Context, tx *sql.Tx, folderID, postID uint64) error {
 	var at time.Time
 	err := tx.QueryRowContext(ctx, `SELECT sent_at FROM verdicts WHERE folder_id = ? AND grade > 0 ORDER BY id LIMIT 1`, folderID).Scan(&at)
@@ -366,18 +386,18 @@ func SetPublishedAt(ctx context.Context, tx *sql.Tx, folderID, postID uint64) er
 		return err
 	}
 	var newest sql.NullTime
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM videos WHERE folder_id = ? AND status = ?`, folderID, videoPlayable).Scan(&newest); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(published_at) FROM videos WHERE folder_id = ? AND status = ?`, folderID, videoPlayable).Scan(&newest); err != nil {
 		return err
 	}
-	if newest.Time.After(at) {
+	if newest.Valid {
 		at = newest.Time
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE posts SET published_at = ? WHERE id = ?`, at, postID)
 	return err
 }
 
-// Change is a verdict given later, on the post as it stands: another grade, a takedown, or back online. A folder that users
-// have saved can be taken down whatever its KOL has done with the post since: deleted it, or begun another.
+// Change is a verdict given later, on the post as it stands: another grade, a takedown, or back online. What waits goes on
+// waiting.
 func (s *Store) Change(ctx context.Context, folderID uint64, version string, grade int, reason *string, staffID uint64, now time.Time) error {
 	tx, f, err := s.lock(ctx, folderID)
 	if err != nil {
@@ -388,30 +408,31 @@ func (s *Store) Change(ctx context.Context, folderID uint64, version string, gra
 		return ErrInvalidState
 	}
 	last, err := lastVerdict(ctx, tx, folderID, kindChange-1)
+	var wasLive bool
+	if err == nil {
+		wasLive, err = WasLive(ctx, tx, folderID)
+	}
 	if err != nil {
 		return err
 	}
-	visible := slices.ContainsFunc(f.Videos, func(v video) bool { return v.Status == videoPlayable })
 	what := "改等级"
 	switch {
-	case f.Post.online() && grade > 0:
+	case f.online() && grade > 0:
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET grade = ? WHERE id = ?`, grade, f.Post.ID)
-	case grade == 0 && (f.Post.online() || visible):
+	case f.online():
 		what = "下架"
-		if f.Post.online() {
-			_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, reason = ?, published_at = NULL WHERE id = ?`, discover.StatusRefused, reason, f.Post.ID)
-		}
+		_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, reason = ?, published_at = NULL WHERE id = ?`, discover.StatusRefused, reason, f.Post.ID)
 		for _, v := range f.Videos {
 			if err == nil && v.Status == videoPlayable {
-				err = setVideo(ctx, tx, v, videoWaiting, nil, now)
+				err = setVideo(ctx, tx, v, videoFresh, nil, now, now)
 			}
 		}
-	case f.Post != nil && f.Post.Status == discover.StatusRefused && grade > 0 && !f.Stopped && f.subject() == f.Post: // or the reviewer sees another
+	case f.PostStatus == discover.StatusRefused && grade > 0 && !f.Stopped && !(f.Waits() && f.Draft != nil): // or an old version comes back that nobody is looking at
 		what = "恢复"
 		_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, grade = ?, reason = NULL WHERE id = ?`, discover.StatusPublished, grade, f.Post.ID)
 		for _, v := range f.Videos {
-			if err == nil && v.Status == videoWaiting && last.saw(v.ID) { // not what nobody has looked at yet
-				err = setVideo(ctx, tx, v, videoPlayable, nil, now)
+			if err == nil && v.restores(wasLive, last) {
+				err = setVideo(ctx, tx, v, videoPlayable, nil, last.SentAt, now)
 			}
 		}
 	default:
@@ -420,12 +441,8 @@ func (s *Store) Change(ctx context.Context, folderID uint64, version string, gra
 	if err != nil {
 		return err
 	}
-	text := ""
-	if f.Post != nil {
-		text = f.Post.Text
-	}
 	err = insertVerdict(ctx, tx, verdict{FolderID: folderID, KolID: f.KolID, StaffID: staffID, Kind: kindChange, Grade: grade, Reason: reason,
-		Text: text, SentAt: last.SentAt, CreatedAt: now})
+		Text: f.Post.Text, SentAt: last.SentAt, CreatedAt: now})
 	if err == nil && what == "恢复" {
 		err = SetPublishedAt(ctx, tx, folderID, f.Post.ID)
 	}
@@ -454,16 +471,19 @@ func (s *Store) SetVideo(ctx context.Context, videoID uint64, reason *string, st
 	}
 	defer tx.Rollback()
 	i := slices.IndexFunc(f.Videos, func(v video) bool { return v.ID == videoID })
-	from, to, what := videoPlayable, videoRefused, "不通过"
+	from, to, what := videoPlayable, VideoRefused, "不通过"
 	if reason == nil {
-		from, to, what = videoRefused, videoPlayable, "恢复"
+		from, to, what = VideoRefused, videoPlayable, "恢复"
 	} else {
 		what = said(0, reason)
 	}
-	if i < 0 || f.Videos[i].Status != from || !f.Post.online() {
+	if i < 0 || f.Videos[i].Status != from || !f.online() {
 		return ErrInvalidState
 	}
-	err = setVideo(ctx, tx, f.Videos[i], to, reason, now)
+	last, err := lastVerdict(ctx, tx, folderID, kindChange-1)
+	if err == nil {
+		err = setVideo(ctx, tx, f.Videos[i], to, reason, last.SentAt, now)
+	}
 	if err == nil {
 		err = SetPublishedAt(ctx, tx, folderID, f.Post.ID)
 	}
@@ -476,18 +496,21 @@ func (s *Store) SetVideo(ctx context.Context, videoID uint64, reason *string, st
 	return tx.Commit()
 }
 
-// Again puts what was turned down last back into the queue: the new version, or the post.
+// Again puts what was turned down last back into the queue, where it was: the KOL has not sent in anything else.
 func (s *Store) Again(ctx context.Context, folderID uint64, version string, staffID uint64, now time.Time) error {
 	tx, f, err := s.lock(ctx, folderID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	p := f.refused()
-	if p == nil || f.version() != version {
+	last, err := lastVerdict(ctx, tx, folderID, kindChange-1)
+	if err != nil {
+		return err
+	}
+	if f.version() != version || !f.again(last) {
 		return ErrInvalidState
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE posts SET status = ?, reason = NULL WHERE id = ?`, discover.StatusWaiting, p.ID)
+	_, err = tx.ExecContext(ctx, `UPDATE folders SET sent_at = ? WHERE id = ?`, last.SentAt, folderID)
 	if err == nil {
 		err = staff.Log(ctx, tx, staffID, "放回待审核"+f.label(), now)
 	}
@@ -497,26 +520,21 @@ func (s *Store) Again(ctx context.Context, folderID uint64, version string, staf
 	return tx.Commit()
 }
 
-// refused is what Again can put back. Not a post whose KOL has begun a newer version, whatever has become of that. With both
-// of them turned down the post was the last: a new version of a post that is not online takes its place with the verdict.
-func (f *folder) refused() *post {
-	edit := f.Edit != nil && f.Edit.Status == discover.StatusRefused
-	switch {
-	case edit && f.Post.online():
-		return f.Edit
-	case f.Post != nil && f.Post.Status == discover.StatusRefused && (edit || f.Edit == nil):
-		return f.Post
+// Desk is what the desk shows around the item: who sits at it, and how many verdicts all reviewers gave today, by grade.
+// What was changed later is no verdict of the desk.
+func (s *Store) Desk(ctx context.Context, staffID uint64, now time.Time) (name string, today [4]int, err error) {
+	if err = s.DB.QueryRowContext(ctx, `SELECT name FROM staff WHERE id = ?`, staffID).Scan(&name); err != nil {
+		return name, today, err
 	}
-	return nil
-}
-
-// Desk is what the desk shows around the item: who sits at it, and how many folders were given the top grade today. A
-// post that keeps it after an edit does not count again.
-func (s *Store) Desk(ctx context.Context, staffID uint64, now time.Time) (name string, top int, err error) {
 	y, m, d := now.In(Beijing).Date()
-	err = s.DB.QueryRowContext(ctx, `SELECT name, (SELECT COUNT(DISTINCT folder_id) FROM verdicts WHERE grade = 1 AND kind NOT IN (3, 4) AND created_at >= ?) FROM staff WHERE id = ?`,
-		time.Date(y, m, d, 0, 0, 0, 0, Beijing).UTC(), staffID).Scan(&name, &top)
-	return name, top, err
+	err = each(ctx, s.DB, `SELECT grade, COUNT(*) FROM verdicts WHERE kind <> ? AND created_at >= ? GROUP BY grade`,
+		[]any{kindChange, time.Date(y, m, d, 0, 0, 0, 0, Beijing).UTC()}, func(rows *sql.Rows) error {
+			var grade, n int
+			err := rows.Scan(&grade, &n)
+			today[grade] = n
+			return err
+		})
+	return name, today, err
 }
 
 // Facts are what an item shows beside the folder itself: who has saved it, and the submit time of the post that passed
@@ -529,7 +547,7 @@ func (s *Store) Facts(ctx context.Context, folderID uint64) (saves int, first *t
 
 type historyRow struct {
 	ID            uint64
-	FolderID      *uint64 // nil when the folder is deleted, as Folder
+	FolderID      *uint64 // nil when the KOL has deleted the folder, as Folder
 	At            time.Time
 	By, Kol, Text string
 	Folder        *string

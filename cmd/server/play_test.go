@@ -26,8 +26,8 @@ func (e *env) addPlayableVideo(folderID string, segs int) string {
 		pl += fmt.Sprintf("#EXTINF:2.000000,\n%d.ts\n", i)
 	}
 	pl += "#EXT-X-ENDLIST\n"
-	id := e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, playlist, created_at, ready_at)
-		VALUES (?, 'v', 3, 1, ?, ?, ?, ?)`, folderID, segs*2, pl, e.now, e.now)
+	id := e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, playlist, created_at, ready_at, published_at)
+		VALUES (?, 'v', 3, 1, ?, ?, ?, ?, ?)`, folderID, segs*2, pl, e.now, e.now, e.now)
 	sealed, err := media.SealContentKey(testContentKey, id, testHLSKey)
 	if err != nil {
 		e.t.Fatal(err)

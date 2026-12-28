@@ -57,7 +57,7 @@ func (s *Store) kols(ctx context.Context, where string, args ...any) ([]kolRow, 
 	return query(ctx, s.DB, func(k *kolRow) []any {
 		return append(k.fields(), &k.AvatarKey, &k.Bio, &k.FansBase, &k.Follows, &k.Posts, &k.PostsHidden)
 	}, `SELECT `+accountColumns+`, a.avatar_key, a.bio, a.fans_base, (SELECT COUNT(*) FROM follows WHERE kol_id = a.id),
-			(SELECT COUNT(*) FROM posts WHERE kol_id = a.id AND edit_of IS NULL), EXISTS (SELECT 1 FROM posts WHERE kol_id = a.id AND status = 8)
+			(SELECT COUNT(*) FROM posts WHERE kol_id = a.id AND folder_id IS NOT NULL), EXISTS (SELECT 1 FROM posts WHERE kol_id = a.id AND status = 8)
 		FROM kols a WHERE `+where, args...)
 }
 

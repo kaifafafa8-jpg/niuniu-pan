@@ -143,6 +143,7 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	}
 	verdicts := &review.Store{DB: db}
 	postFiles := review.PostFiles{Bucket: cfg.static, DirKey: sign.Key(cfg.signMaster, "post-dir")}
+	films := review.Films{Host: cfg.domains.VideoHost, AuthKey: cfg.videoAuthKey, ContentKey: cfg.contentKey, Now: now}
 	kols := &kol.Handler{
 		Store:     &kol.Store{DB: db},
 		Now:       now,
@@ -151,17 +152,16 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		UploadKey: sign.Key(cfg.signMaster, "upload"),
 		Videos:    cfg.videos,
 		Posts:     postFiles,
-		Stats:     verdicts,
+		Films:     films,
+		FindHost:  cfg.domains.FindHost,
 	}
 	reviews := &review.Handler{
-		Store:        verdicts,
-		Now:          now,
-		URLs:         urls,
-		Posts:        postFiles,
-		VideoHost:    cfg.domains.VideoHost,
-		VideoAuthKey: cfg.videoAuthKey,
-		ContentKey:   cfg.contentKey,
-		FindHost:     cfg.domains.FindHost,
+		Store:    verdicts,
+		Now:      now,
+		URLs:     urls,
+		Posts:    postFiles,
+		Films:    films,
+		FindHost: cfg.domains.FindHost,
 	}
 	kolHost, reviewHost, adminHost := "kol."+cfg.backendHost, "review."+cfg.backendHost, "admin."+cfg.backendHost
 	admins := &admin.Handler{
@@ -254,23 +254,24 @@ func kolRoutes(handle handleFunc, kols *kol.Handler) {
 	handle("GET", "/me", kols.GetMe)
 	handle("PATCH", "/me", kols.PatchMe)
 	handle("POST", "/me/avatar-upload", kols.AvatarUpload)
-	handle("GET", "/stats", kols.GetStats)
-	handle("GET", "/folders", kols.ListFolders)
-	handle("POST", "/folders", kols.CreateFolder)
+	handle("GET", "/posts", kols.ListPosts)
+	handle("GET", "/posts/counts", kols.CountPosts)
+	handle("POST", "/posts", kols.CreatePost)
+	handle("GET", "/posts/{folder_id}", kols.GetPost)
+	handle("PUT", "/posts/{folder_id}", kols.SavePost)
+	handle("DELETE", "/posts/{folder_id}", kols.DeletePost)
+	handle("PUT", "/posts/{folder_id}/sent", kols.SendPost)
+	handle("DELETE", "/posts/{folder_id}/draft", kols.DropDraft)
+	handle("PUT", "/posts/{folder_id}/hidden", kols.SetPostHidden)
+	handle("PUT", "/posts/{folder_id}/pinned", kols.SetPostPinned)
 	handle("PATCH", "/folders/{folder_id}", kols.RenameFolder)
-	handle("DELETE", "/folders/{folder_id}", kols.DeleteFolder)
 	handle("GET", "/folders/{folder_id}/videos", kols.ListVideos)
 	handle("POST", "/folders/{folder_id}/videos", kols.CreateVideo)
+	handle("PUT", "/folders/{folder_id}/video-order", kols.SetVideoOrder)
 	handle("PATCH", "/videos/{video_id}", kols.RenameVideo)
 	handle("DELETE", "/videos/{video_id}", kols.DeleteVideo)
 	handle("POST", "/videos/{video_id}/cover-upload", kols.CoverUpload)
-	handle("PUT", "/folders/{folder_id}/video-order", kols.SetVideoOrder)
-	handle("GET", "/posts", kols.ListPosts)
-	handle("POST", "/posts", kols.CreatePost)
-	handle("PUT", "/posts/{post_id}/hidden", kols.SetPostHidden)
-	handle("PUT", "/posts/{post_id}/pinned", kols.SetPostPinned)
-	handle("PUT", "/posts/{post_id}", kols.EditPost)
-	handle("DELETE", "/posts/{post_id}", kols.DeletePost)
+	handle("GET", "/hls/{name}", kols.HLS)
 }
 
 func reviewRoutes(handle handleFunc, reviews *review.Handler) {

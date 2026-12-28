@@ -14,18 +14,18 @@ import (
 	"time"
 )
 
-// Statuses this process gives, or looks for (contract tables videos and posts). What it is done with waits for a verdict;
-// only the API puts anything before users.
+// Statuses this process gives, or looks for (contract tables videos and posts). It knows nothing of reviews: that a file is
+// done is all it says, and the API works out the rest.
 const (
 	videoUploading = 1
 	videoQueued    = 2
 	videoFailed    = 4
-	videoWaiting   = 5
+	videoFresh     = 5
 
 	postUploading  = 1
 	postProcessing = 2
 	postFailed     = 3
-	postWaiting    = 4
+	postComplete   = 4
 	postRefused    = 7
 )
 
@@ -212,6 +212,11 @@ func (s *store) avatarKeys(ctx context.Context, ids []uint64) (map[uint64]string
 	return s.keys(ctx, `SELECT id, COALESCE(avatar_key, '') FROM kols WHERE id IN `, ids)
 }
 
+// postOwners returns for each existing post row what it belongs to, a folder or a post ("" when nothing yet).
+func (s *store) postOwners(ctx context.Context, ids []uint64) (map[uint64]string, error) {
+	return s.keys(ctx, `SELECT id, COALESCE(folder_id, edit_of, '') FROM posts WHERE id IN `, ids)
+}
+
 // coverKeys returns the current cover key of each existing video ("" when none).
 func (s *store) coverKeys(ctx context.Context, ids []uint64) (map[uint64]string, error) {
 	return s.keys(ctx, `SELECT id, COALESCE(cover_key, '') FROM videos WHERE id IN `, ids)
@@ -277,9 +282,9 @@ var errBrokenPost = errors.New("media_sizes does not fit media_count")
 
 // recordImage writes down the image just stored in its slot of media_sizes, whose nulls are the images still missing. The
 // post's row lock serialises images finishing together, so none overwrites another's and exactly one of them finds the
-// post complete, and sends it to its review (1 -> 4) in the same UPDATE (rule TestRule_PostComplete). A post that is past
-// that gets the new entry too: a re-upload raced its last image, and the newer file stands. recordImage returns the
-// status it found, 0 when the post is gone.
+// post complete, and says so (1 -> 4) in the same UPDATE (rule TestRule_PostComplete). In any other status the entry is
+// written too: the file is stored already, maybe over an older one of the same slot, and the entry has to go by it.
+// recordImage returns the status it found, 0 when the post is gone.
 func (s *store) recordImage(ctx context.Context, id uint64, slot int, size mediaSize) (status int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -291,8 +296,8 @@ func (s *store) recordImage(ctx context.Context, id uint64, slot int, size media
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	if err != nil || status == postFailed {
-		return status, err
+	if err != nil {
+		return 0, err
 	}
 	var sizes []*mediaSize
 	if err := json.Unmarshal(raw, &sizes); err != nil {
@@ -309,7 +314,7 @@ func (s *store) recordImage(ctx context.Context, id uint64, slot int, size media
 	set, args := `media_sizes = ?`, []any{string(b)}
 	if status == postUploading && !slices.Contains(sizes, nil) {
 		set += `, status = ?`
-		args = append(args, postWaiting)
+		args = append(args, postComplete)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE posts SET `+set+` WHERE id = ? AND status = ?`, append(args, id, status)...); err != nil {
 		return status, err

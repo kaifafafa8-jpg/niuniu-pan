@@ -21,7 +21,6 @@ func (we *workerEnv) uploadEveryPicture() (addresses []string, keys [2]string) {
 	we.t.Helper()
 	mp4, png := samples(we.t)
 	k := we.newKol()
-	images, videos := we.kolFolder(k, "images"), we.kolFolder(k, "videos")
 	up := func(token string, file []byte) {
 		we.t.Helper()
 		if w := we.upload(token, file); w.Code != http.StatusNoContent {
@@ -29,16 +28,18 @@ func (we *workerEnv) uploadEveryPicture() (addresses []string, keys [2]string) {
 		}
 	}
 	up(we.kolDo(k, "POST", "/me/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)["token"].(string), png)
-	_, tokens := we.kolPost(k, images, "", 1, 2)
+	post, tokens := we.kolPost(k, "images", "", 1, 2)
+	images := post["id"].(string)
 	up(tokens[0], png)
 	up(tokens[1], makeImage(we.t, "high.jpg", 900, 1800))
-	post, tokens := we.kolPost(k, videos, "", 2, 1)
+	post, tokens = we.kolPost(k, "videos", "", 2, 1)
+	videos := post["id"].(string)
 	up(tokens[0], mp4)
-	we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
+	we.w.ProcessPost(context.Background(), we.parseUint(we.postOf(videos)))
 	vid := we.addPlayableVideo(images, 1)
 	up(we.coverToken(k, vid), makeImage(we.t, "cover.png", 320, 180))
-	we.pass(images)
-	we.pass(videos)
+	we.pass(k, images)
+	we.pass(k, videos)
 
 	u := we.createUser()
 	st, out := we.save(u.token, images)
@@ -66,7 +67,7 @@ func (we *workerEnv) uploadEveryPicture() (addresses []string, keys [2]string) {
 		{host: findHost, path: "/api/v1/feed?kol_id=" + k.id}, {host: findHost, path: "/api/v1/kols/" + k.id},
 		{path: "/api/v1/saves", token: u.token}, {path: "/api/v1/folders/" + images, token: u.token},
 		{path: "/api/v1/saves/" + images + "/videos", token: u.token},
-		{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts", token: k.token},
+		{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts?list=published", token: k.token},
 		{path: "/api/v1/kol/folders/" + images + "/videos", token: k.token},
 	} {
 		c.method = "GET"
@@ -90,14 +91,13 @@ func (we *workerEnv) uploadEveryPicture() (addresses []string, keys [2]string) {
 func TestAC67_PostImagesComeInTwoSizes(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	_, tokens := we.kolPost(k, f, "", 1, 2)
+	post, tokens := we.kolPost(k, "f", "", 1, 2)
 	for i, img := range [][]byte{makeImage(t, "photo.jpg", 3000, 4000), makeImage(t, "wide.jpg", 4000, 2250)} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
-	we.pass(f)
+	we.pass(k, post["id"].(string))
 	st, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 	if st != http.StatusOK {
 		t.Fatalf("feed = %d %v", st, out)
@@ -167,19 +167,20 @@ func TestRule_KeptPictureOpensAfterEdit(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	post, tokens := we.kolPost(k, f, "", 1, 2)
+	post, tokens := we.kolPost(k, "f", "", 1, 2)
+	f := post["id"].(string)
+	old := we.postOf(f)
 	for i, img := range [][]byte{png, makeImage(t, "kept.png", 100, 1000)} {
 		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
 			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
 		}
 	}
-	we.pass(f)
-	we.edit(k, post["id"].(string), "只留第二张", 1, 1, 1)
-	we.pass(f)
-	we.waitNoFiles(we.postPrefix(post["id"].(string)))
-	edited := we.kolPostByFolder(k, f)
-	if edited["id"] == post["id"] {
+	we.pass(k, f)
+	we.edit(k, f, "只留第二张", 1, 1, 1)
+	we.pass(k, f)
+	we.waitNoFiles(we.postPrefix(old))
+	edited := we.post(k, f)
+	if we.postOf(f) == old {
 		t.Fatal("the edit kept the post's id, so nothing was copied")
 	}
 	for field, want := range map[string]string{"image_urls": "100x1000", "image_small_urls": "72x720"} {

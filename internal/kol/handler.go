@@ -1,11 +1,13 @@
 package kol
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -38,7 +40,9 @@ type Handler struct {
 	// Videos holds paid HLS; objects of deleted videos are removed from it after commit.
 	Videos media.Bucket
 	Posts  review.PostFiles
-	Stats  *review.Store
+	Films  review.Films
+	// FindHost is where users see the KOL's page now.
+	FindHost func() string
 }
 
 func (h *Handler) now() time.Time { return h.Now().UTC().Truncate(time.Second) }
@@ -51,6 +55,7 @@ type kolMe struct {
 	AvatarURL *string `json:"avatar_url"`
 	FansBase  uint64  `json:"fans_base"`
 	Fans      uint64  `json:"fans"`
+	Find      string  `json:"find"`
 }
 
 func (h *Handler) GetMe(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +70,7 @@ func (h *Handler) writeMe(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, kolMe{
 		ID: strconv.FormatUint(p.ID, 10), Account: p.Account, Name: p.Name, Bio: p.Bio,
-		AvatarURL: h.URLs.Avatar(p.ID, p.AvatarKey), FansBase: p.FansBase, Fans: p.Fans,
+		AvatarURL: h.URLs.Avatar(p.ID, p.AvatarKey), FansBase: p.FansBase, Fans: p.Fans, Find: "https://" + h.FindHost(),
 	})
 }
 
@@ -120,46 +125,6 @@ func (h *Handler) upload(kind string, targetID uint64, slot int, maxBytes int64)
 	return upload{URL: h.UploadURL, Token: tok, MaxBytes: maxBytes, ExpiresAt: exp}
 }
 
-type folder struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	PostID    *string   `json:"post_id"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-func (h *Handler) ListFolders(w http.ResponseWriter, r *http.Request) {
-	p, before, err := httpx.IDPage(r)
-	var rows []folderRow
-	if err == nil {
-		rows, err = h.Store.Folders(r.Context(), staff.ID(r), before, p.Limit+1)
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(f folderRow) []string { return []string{strconv.FormatUint(f.ID, 10)} }, func(f folderRow) folder {
-		out := folder{ID: strconv.FormatUint(f.ID, 10), Name: f.Name, CreatedAt: f.CreatedAt}
-		if f.PostID != nil {
-			s := strconv.FormatUint(*f.PostID, 10)
-			out.PostID = &s
-		}
-		return out
-	}))
-}
-
-func (h *Handler) CreateFolder(w http.ResponseWriter, r *http.Request) {
-	name, ok := h.nameBody(w, r, "name", 64)
-	if !ok {
-		return
-	}
-	id, err := h.Store.CreateFolder(r.Context(), staff.ID(r), name, h.now())
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, map[string]string{"id": strconv.FormatUint(id, 10), "name": name})
-}
-
 func (h *Handler) RenameFolder(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -174,20 +139,6 @@ func (h *Handler) RenameFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"id": strconv.FormatUint(id, 10), "name": name})
-}
-
-func (h *Handler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	videoIDs, err := h.Store.DeleteFolder(r.Context(), staff.ID(r), id)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	h.deleteObjects(videoIDs...)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 type kolVideo struct {
@@ -374,11 +325,9 @@ func (h *Handler) deleteObjects(videoIDs ...uint64) {
 // writeError maps the store's errors onto the contract's codes.
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, review.ErrNotFound):
 		err = httpx.ErrNotFound
-	case errors.Is(err, ErrFolderHasPost):
-		err = httpx.ErrFolderHasPost
-	case errors.Is(err, ErrInvalidState):
+	case errors.Is(err, review.ErrInvalidState):
 		err = httpx.ErrInvalidState
 	}
 	httpx.WriteError(w, r, err)
@@ -414,242 +363,151 @@ func parseID(w http.ResponseWriter, r *http.Request, s string) (uint64, bool) {
 	return id, true
 }
 
-// kolPost is Post plus what only its KOL sees. The grade is none of it, and nor is there any other sign that there are
-// grades (contract "审核").
-type kolPost struct {
-	discover.Post
-	Status     int     `json:"status"`
-	EditStatus *int    `json:"edit_status"`
-	Reason     *string `json:"reason"`
+// kolContent is one version of a post. Its files are null where they have not arrived.
+type kolContent struct {
+	Status         int              `json:"status"`
+	Reason         *string          `json:"reason"`
+	Text           string           `json:"text"`
+	MediaType      int              `json:"media_type"`
+	ImageURLs      []*string        `json:"image_urls"`
+	ImageSmallURLs []*string        `json:"image_small_urls"`
+	VideoURL       *string          `json:"video_url"`
+	VideoPosterURL *string          `json:"video_poster_url"`
+	MediaSizes     []*discover.Size `json:"media_sizes"`
 }
+
+// kolPost is a post with its folder, whose id it goes by. The grade is no part of it, and nor is any other sign that there
+// are grades (contract "审核").
+type kolPost struct {
+	ID         string `json:"id"`
+	FolderName string `json:"folder_name"`
+	List       string `json:"list"`
+	Version    string `json:"version"`
+	kolContent
+	Draft       *kolContent `json:"draft"`
+	SentAt      *time.Time  `json:"sent_at"`
+	SavedAt     time.Time   `json:"saved_at"`
+	PublishedAt *time.Time  `json:"published_at"`
+	Pinned      bool        `json:"pinned"`
+	WasLive     bool        `json:"was_live"`
+	Videos      videoCounts `json:"videos"`
+	Todo        *string     `json:"todo"`
+}
+
+type videoCounts struct {
+	Uploading  int `json:"uploading"`
+	Processing int `json:"processing"`
+	Failed     int `json:"failed"`
+	Fresh      int `json:"fresh"`
+	Live       int `json:"live"`
+	Refused    int `json:"refused"`
+}
+
+func id(n uint64) string { return strconv.FormatUint(n, 10) }
 
 func (h *Handler) toKolPost(p postRow) kolPost {
-	return kolPost{Post: p.JSON(h.URLs, h.Posts.DirKey), Status: p.Status, EditStatus: p.EditStatus, Reason: p.Reason}
-}
-
-func (h *Handler) ListPosts(w http.ResponseWriter, r *http.Request) {
-	p, err := httpx.ParsePage(r, 2)
-	var after *postCursor
-	if err == nil && p.Cursor != nil {
-		after = &postCursor{}
-		after.SortTime, after.ID, err = httpx.ParseTimeCursor(p.Cursor[0], p.Cursor[1])
+	out := kolPost{ID: id(p.ID), FolderName: p.Name, List: p.list(), Version: id(p.saved().ID), kolContent: h.content(p.KolID, p.PostStatus, p.Post),
+		SavedAt: p.SavedAt, PublishedAt: p.PublishedAt, Pinned: p.Pinned, WasLive: p.WasLive,
+		Videos: videoCounts{p.Count[1], p.Count[2], p.Count[4], p.Count[5], p.Count[3], p.Count[6]}}
+	if p.DraftStatus != 0 {
+		draft := h.content(p.KolID, p.DraftStatus, p.Draft)
+		out.Draft = &draft
 	}
-	var rows []postRow
-	if err == nil {
-		rows, err = h.Store.Posts(r.Context(), staff.ID(r), after, p.Limit+1)
+	if p.Waits() {
+		out.SentAt = p.SentAt
 	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(p postRow) []string { return httpx.TimeCursor(p.SortTime, p.ID) }, h.toKolPost))
-}
-
-// postBody is the content part of a request that creates or edits a post.
-type postBody struct {
-	Text       string `json:"text"`
-	MediaType  *int   `json:"media_type"`
-	MediaCount *int   `json:"media_count"`
-}
-
-// content applies the contract's checks (rules 20, 21): a text post needs text; media_count is 0 for text,
-// 1-9 for images and 1 for a video.
-func (b postBody) content() (postContent, error) {
-	var c postContent
-	if b.MediaType == nil || *b.MediaType < media.PostText || *b.MediaType > media.PostVideo {
-		return c, httpx.InvalidArgument("media_type")
-	}
-	limits := map[int][2]int{media.PostText: {0, 0}, media.PostImages: {1, 9}, media.PostVideo: {1, 1}}[*b.MediaType]
-	if b.MediaCount == nil || *b.MediaCount < limits[0] || *b.MediaCount > limits[1] {
-		return c, httpx.InvalidArgument("media_count")
-	}
-	minText := 0
-	if *b.MediaType == media.PostText {
-		minText = 1
-	}
-	text, err := httpx.Text(b.Text, "text", minText, 2000)
-	if err != nil {
-		return c, err
-	}
-	return postContent{Text: text, MediaType: *b.MediaType, MediaCount: *b.MediaCount}, nil
-}
-
-// postUploads issues one upload token per media file of a post from slot first on: slot n is image n, or
-// slot 0 the video. The token's max_bytes is the per-file limit.
-func (h *Handler) postUploads(postID uint64, c postContent, first int) []upload {
-	maxBytes := int64(maxPostImageBytes)
-	if c.MediaType == media.PostVideo {
-		maxBytes = maxPostVideoBytes
-	}
-	out := []upload{}
-	for slot := first; slot < c.MediaCount; slot++ {
-		out = append(out, h.upload(sign.KindPost, postID, slot, maxBytes))
+	if todo := p.Todo(); todo != "" {
+		out.Todo = &todo
 	}
 	return out
 }
 
-func (h *Handler) CreatePost(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		FolderID string `json:"folder_id"`
-		postBody
-	}
-	if err := httpx.DecodeLargeJSON(w, r, &req); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	folderID, err := strconv.ParseUint(req.FolderID, 10, 64)
-	if err != nil {
-		writeError(w, r, httpx.InvalidArgument("folder_id"))
-		return
-	}
-	c, err := req.content()
-	var p postRow
-	if err == nil {
-		p, err = h.Store.CreatePost(r.Context(), staff.ID(r), folderID, c, h.now())
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"post": h.toKolPost(p), "uploads": h.postUploads(p.ID, c, 0)})
-}
-
-// EditPost sends in a new version of a post. keep lists the current files that stay, by their place in
-// the post; they come first in the new version, followed by the files still to be uploaded.
-func (h *Handler) EditPost(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseID(w, r, r.PathValue("post_id"))
-	if !ok {
-		return
-	}
-	var req struct {
-		postBody
-		Keep []int `json:"keep"`
-	}
-	if err := httpx.DecodeLargeJSON(w, r, &req); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	c, err := req.content()
-	var cur postRow
-	if err == nil {
-		cur, err = h.Store.Post(r.Context(), staff.ID(r), id)
-	}
-	// A post's media never change under its id, so what is read here still holds in the edit below.
-	if err == nil && !validKeep(req.Keep, cur, c) {
-		err = httpx.InvalidArgument("keep")
-	}
-	var p postRow
-	var uploads []upload
-	if err == nil {
-		p, uploads, err = h.edit(r.Context(), staff.ID(r), id, c, req.Keep)
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"post": h.toKolPost(p), "uploads": uploads})
-}
-
-// validKeep: the places kept must rise (files keep their order), exist, fit into the new version and be of
-// its type.
-func validKeep(keep []int, cur postRow, c postContent) bool {
-	if keep == nil || len(keep) > c.MediaCount || len(keep) > 0 && c.MediaType != cur.MediaType {
-		return false
-	}
-	last := -1
-	for _, n := range keep {
-		if n <= last || n >= cur.MediaCount {
-			return false
-		}
-		last = n
-	}
-	return true
-}
-
-// edit makes the new version a row of its own with its own directory, because files are cached by the CDN under their
-// names: the kept ones are copied there before any upload token goes out.
-func (h *Handler) edit(ctx context.Context, kolID, postID uint64, c postContent, keep []int) (postRow, []upload, error) {
-	editID, ended, err := h.Store.CreateEdit(ctx, kolID, postID, c, keep, h.now())
-	if err != nil {
-		return postRow{}, nil, err
-	}
-	h.Posts.Delete(ended)
-	uploads := h.postUploads(editID, c, len(keep))
-	from, to := h.Posts.Prefix(postID), h.Posts.Prefix(editID)
-	copied := map[string]string{} // from, to
-	for i, n := range keep {
-		if c.MediaType == media.PostVideo {
-			copied[media.PostVideoObject(from)] = media.PostVideoObject(to)
-			copied[media.PostPosterObject(from)] = media.PostPosterObject(to)
-		} else {
-			copied[media.PostImageObject(from, n)] = media.PostImageObject(to, i)
-			copied[media.PostSmallImageObject(from, n)] = media.PostSmallImageObject(to, i)
+func (h *Handler) content(kolID uint64, status int, c content) kolContent {
+	m := h.URLs.Post(kolID, h.Posts.Prefix(c.ID), c.MediaType, c.MediaCount)
+	out := kolContent{status, c.Reason, c.Text, c.MediaType, make([]*string, len(m.Images)), make([]*string, len(m.Images)), m.Video, m.Poster, discover.Sizes(c.Sizes)}
+	for n, size := range out.MediaSizes {
+		if size == nil {
+			out.VideoURL, out.VideoPosterURL = nil, nil // of a post with images they are nil anyway
+		} else if n < len(m.Images) {
+			out.ImageURLs[n], out.ImageSmallURLs[n] = &m.Images[n], &m.SmallImages[n]
 		}
 	}
-	for from, to := range copied {
-		if err = h.Posts.Bucket.Copy(ctx, from, to); err != nil {
-			break
-		}
+	return out
+}
+
+// ListPosts is one of the five lists.
+func (h *Handler) ListPosts(w http.ResponseWriter, r *http.Request) {
+	list := r.URL.Query().Get("list")
+	p, err := httpx.ParsePage(r, 2)
+	if err == nil && !slices.Contains(lists, list) {
+		err = httpx.InvalidArgument("list")
 	}
-	var p postRow
-	var gone uint64
+	var after place
+	if err == nil && p.Cursor != nil {
+		after.At, after.ID, err = httpx.ParseTimeCursor(p.Cursor[0], p.Cursor[1])
+	}
+	var all []summary
 	if err == nil {
-		p, gone, err = h.Store.SendEdit(ctx, kolID, postID, editID, len(uploads) == 0)
+		all, err = h.Store.Summaries(r.Context(), staff.ID(r))
 	}
-	if err != nil { // the answer has no tokens, so nothing can be uploaded
-		if h.dropEdit(editID) {
-			err = ErrNotFound // the files went with the post, deleted or edited again meanwhile
-		}
-		return postRow{}, nil, err
-	}
-	h.Posts.Delete(gone)
-	return p, uploads, nil
-}
-
-// dropEdit undoes an edit that failed on the way. It does not use the request's context, whose end may be
-// the failure. What it cannot do now, the daily expiry and sweep do. It reports whether the edit row was
-// gone already.
-func (h *Handler) dropEdit(editID uint64) (gone bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	dropped, err := h.Store.DropEdit(ctx, editID)
-	if err != nil {
-		slog.Error("drop failed edit", "post_id", editID, "err", err.Error())
-	}
-	if dropped {
-		h.Posts.Delete(editID)
-	}
-	return err == nil && !dropped
-}
-
-func (h *Handler) SetPostHidden(w http.ResponseWriter, r *http.Request) {
-	h.setPostFlag(w, r, "hidden", h.Store.SetHidden)
-}
-
-func (h *Handler) SetPostPinned(w http.ResponseWriter, r *http.Request) {
-	h.setPostFlag(w, r, "pinned", func(ctx context.Context, kolID, postID uint64, pinned bool) (postRow, error) {
-		return h.Store.SetPinned(ctx, kolID, postID, pinned, h.Now())
+	all = slices.DeleteFunc(all, func(s summary) bool {
+		return s.list() != list || p.Cursor != nil && s.place().compare(after) >= 0
 	})
-}
-
-// setPostFlag reads {field: true|false} and answers with the post after set.
-func (h *Handler) setPostFlag(w http.ResponseWriter, r *http.Request, field string,
-	set func(ctx context.Context, kolID, postID uint64, on bool) (postRow, error)) {
-	id, ok := parseID(w, r, r.PathValue("post_id"))
-	if !ok {
-		return
+	slices.SortFunc(all, func(a, b summary) int { return b.place().compare(a.place()) })
+	page := httpx.Cut(all, p, func(s summary) []string {
+		at := s.place()
+		return httpx.TimeCursor(at.At, at.ID)
+	}, func(s summary) uint64 { return s.ID })
+	var rows map[uint64]postRow
+	if err == nil {
+		rows, err = h.Store.Posts(r.Context(), staff.ID(r), page.Items...)
 	}
-	var req map[string]any
-	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	on, ok := req[field].(bool)
-	if !ok {
-		writeError(w, r, httpx.InvalidArgument(field))
+	out := httpx.List[kolPost]{Items: []kolPost{}, NextCursor: page.NextCursor}
+	for _, folderID := range page.Items {
+		if row, ok := rows[folderID]; ok { // else it was deleted between the reads
+			out.Items = append(out.Items, h.toKolPost(row))
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// CountPosts is how many posts there are in each list, and in which of them something needs the KOL. In "rejected" all do.
+func (h *Handler) CountPosts(w http.ResponseWriter, r *http.Request) {
+	all, err := h.Store.Summaries(r.Context(), staff.ID(r))
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
-	p, err := set(r.Context(), staff.ID(r), id, on)
+	counts, alerts := map[string]int{}, map[string]bool{}
+	for _, s := range all {
+		counts[s.list()]++
+		alerts[s.list()] = alerts[s.list()] || s.alert()
+	}
+	out := map[string]any{}
+	for _, list := range lists {
+		out[list] = counts[list]
+		if list != "rejected" {
+			out[list+"_alert"] = alerts[list]
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) GetPost(w http.ResponseWriter, r *http.Request) {
+	h.answerPost(w, r, h.Store.Post)
+}
+
+// answerPost does something with the post of the path and answers with what it is then.
+func (h *Handler) answerPost(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, kolID, folderID uint64) (postRow, error)) {
+	folderID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	p, err := do(r.Context(), staff.ID(r), folderID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -657,36 +515,263 @@ func (h *Handler) setPostFlag(w http.ResponseWriter, r *http.Request, field stri
 	httpx.WriteJSON(w, http.StatusOK, h.toKolPost(p))
 }
 
-func (h *Handler) DeletePost(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseID(w, r, r.PathValue("post_id"))
+// checkContent applies the contract's checks (rules 20, 21): a text post needs text; it has 0 files, one with images 1 to
+// 9, one with a video 1. field is what the count came in.
+func checkContent(text string, mediaType *int, count int, field string) (content, error) {
+	if mediaType == nil || *mediaType < media.PostText || *mediaType > media.PostVideo {
+		return content{}, httpx.InvalidArgument("media_type")
+	}
+	limits := map[int][2]int{media.PostText: {0, 0}, media.PostImages: {1, 9}, media.PostVideo: {1, 1}}[*mediaType]
+	if count < limits[0] || count > limits[1] {
+		return content{}, httpx.InvalidArgument(field)
+	}
+	minText := 0
+	if *mediaType == media.PostText {
+		minText = 1
+	}
+	text, err := httpx.Text(text, "text", minText, 2000)
+	return content{Text: text, MediaType: *mediaType, MediaCount: count}, err
+}
+
+// postUploads issues an upload token for each file of a version that it does not keep: slot n is image n, or slot 0 the
+// video. The token's max_bytes is the per-file limit.
+func (h *Handler) postUploads(postID uint64, mediaType int, keep []*int) []upload {
+	maxBytes := int64(maxPostImageBytes)
+	if mediaType == media.PostVideo {
+		maxBytes = maxPostVideoBytes
+	}
+	out := []upload{}
+	for slot, n := range keep {
+		if n == nil {
+			out = append(out, h.upload(sign.KindPost, postID, slot, maxBytes))
+		}
+	}
+	return out
+}
+
+func (h *Handler) CreatePost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FolderName string `json:"folder_name"`
+		Text       string `json:"text"`
+		MediaType  *int   `json:"media_type"`
+		MediaCount *int   `json:"media_count"`
+	}
+	err := httpx.DecodeLargeJSON(w, r, &req)
+	var name string
+	if err == nil {
+		name, err = httpx.Text(req.FolderName, "folder_name", 1, 64)
+	}
+	if err == nil && req.MediaCount == nil {
+		err = httpx.InvalidArgument("media_count")
+	}
+	var c content
+	if err == nil {
+		c, err = checkContent(req.Text, req.MediaType, *req.MediaCount, "media_count")
+	}
+	var p postRow
+	none := make([]*int, c.MediaCount) // nothing to keep
+	if err == nil {
+		c.Sizes = keptSizes(nil, none)
+		p, err = h.Store.CreatePost(r.Context(), staff.ID(r), name, c, h.now())
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"post": h.toKolPost(p), "uploads": h.postUploads(p.Post.ID, c.MediaType, none)})
+}
+
+// SavePost saves a new version of a post. keep has an entry for each of its files: the place in the last version of one
+// that stays, or null for one still to be uploaded.
+func (h *Handler) SavePost(w http.ResponseWriter, r *http.Request) {
+	folderID, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	editID, err := h.Store.DeletePost(r.Context(), staff.ID(r), id)
+	var req struct {
+		From      string `json:"from"`
+		Text      string `json:"text"`
+		MediaType *int   `json:"media_type"`
+		Keep      []*int `json:"keep"`
+	}
+	err := httpx.DecodeLargeJSON(w, r, &req)
+	if err == nil && req.Keep == nil {
+		err = httpx.InvalidArgument("keep")
+	}
+	var c content
+	if err == nil {
+		c, err = checkContent(req.Text, req.MediaType, len(req.Keep), "keep")
+	}
+	var cur postRow
+	if err == nil {
+		cur, err = h.Store.Post(r.Context(), staff.ID(r), folderID)
+	}
+	if err == nil && (cur.Waits() || req.From != id(cur.saved().ID)) {
+		err = review.ErrInvalidState
+	}
+	if err == nil && !canKeep(req.Keep, cur.saved(), c.MediaType) {
+		err = httpx.InvalidArgument("keep")
+	}
+	var p postRow
+	if err == nil {
+		c.Sizes = keptSizes(cur.saved().Sizes, req.Keep)
+		p, err = h.save(r.Context(), cur, c, req.Keep)
+	}
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	h.Posts.Delete(id, editID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"post": h.toKolPost(p), "uploads": h.postUploads(p.saved().ID, c.MediaType, req.Keep)})
+}
+
+// canKeep: the places kept must rise (files keep their order), and be of the same type, and their files must have arrived.
+func canKeep(keep []*int, from content, mediaType int) bool {
+	sizes, last := discover.Sizes(from.Sizes), -1
+	for _, n := range keep {
+		if n == nil {
+			continue
+		}
+		if mediaType != from.MediaType || *n <= last || *n >= len(sizes) || sizes[*n] == nil {
+			return false
+		}
+		last = *n
+	}
+	return true
+}
+
+// save makes the new version a row of its own with its own directory, because files are cached by the CDN under their
+// names. The kept ones are copied there first: the old version is whole until the new one is.
+func (h *Handler) save(ctx context.Context, cur postRow, c content, keep []*int) (postRow, error) {
+	from := cur.saved().ID
+	rowID, err := h.Store.InsertVersion(ctx, cur.KolID, c, h.now())
+	if err != nil {
+		return postRow{}, err
+	}
+	src, dst := h.Posts.Prefix(from), h.Posts.Prefix(rowID)
+	files := [][2]string{}
+	for i, n := range keep {
+		if n == nil {
+			continue
+		}
+		if c.MediaType == media.PostVideo {
+			files = append(files, [2]string{media.PostVideoObject(src), media.PostVideoObject(dst)}, [2]string{media.PostPosterObject(src), media.PostPosterObject(dst)})
+		} else {
+			files = append(files, [2]string{media.PostImageObject(src, *n), media.PostImageObject(dst, i)}, [2]string{media.PostSmallImageObject(src, *n), media.PostSmallImageObject(dst, i)})
+		}
+	}
+	for _, f := range files {
+		if err = h.Posts.Bucket.Copy(ctx, f[0], f[1]); err != nil {
+			break
+		}
+	}
+	if err != nil {
+		// Whoever has saved or deleted the post meanwhile has deleted its files too.
+		if last, gone := h.Store.Post(ctx, cur.KolID, cur.ID); gone != nil || last.saved().ID != from {
+			err = cmp.Or(gone, review.ErrInvalidState)
+		}
+	}
+	var p postRow
+	var gone uint64
+	if err == nil {
+		p, gone, err = h.Store.Attach(ctx, cur.KolID, cur.ID, from, rowID, keep, c.Sizes)
+	}
+	if err != nil {
+		h.dropVersion(rowID)
+		return postRow{}, err
+	}
+	h.Posts.Delete(gone)
+	return p, nil
+}
+
+// dropVersion undoes a save that failed on the way. It does not use the request's context, whose end may be the failure.
+// What it cannot do now, the daily sweep does.
+func (h *Handler) dropVersion(rowID uint64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dropped, err := h.Store.DropVersion(ctx, rowID)
+	if err != nil {
+		slog.Error("drop failed version", "post_id", rowID, "err", err.Error())
+	}
+	if dropped {
+		h.Posts.Delete(rowID)
+	}
+}
+
+// SendPost sends the post in with its folder, or takes that back.
+func (h *Handler) SendPost(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Sent *bool  `json:"sent"`
+		From string `json:"from"`
+	}
+	err := httpx.DecodeJSON(w, r, &req)
+	if err == nil && req.Sent == nil {
+		err = httpx.InvalidArgument("sent")
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	h.answerPost(w, r, func(ctx context.Context, kolID, folderID uint64) (postRow, error) {
+		return h.Store.SetSent(ctx, kolID, folderID, *req.Sent, req.From, h.now())
+	})
+}
+
+func (h *Handler) DropDraft(w http.ResponseWriter, r *http.Request) {
+	h.answerPost(w, r, func(ctx context.Context, kolID, folderID uint64) (postRow, error) {
+		p, gone, err := h.Store.DropDraft(ctx, kolID, folderID)
+		if err == nil {
+			h.Posts.Delete(gone)
+		}
+		return p, err
+	})
+}
+
+func (h *Handler) SetPostHidden(w http.ResponseWriter, r *http.Request) {
+	h.setPostFlag(w, r, "hidden", h.Store.SetHidden)
+}
+
+func (h *Handler) SetPostPinned(w http.ResponseWriter, r *http.Request) {
+	h.setPostFlag(w, r, "pinned", func(ctx context.Context, kolID, folderID uint64, pinned bool) (postRow, error) {
+		return h.Store.SetPinned(ctx, kolID, folderID, pinned, h.Now())
+	})
+}
+
+// setPostFlag reads {field: true|false}.
+func (h *Handler) setPostFlag(w http.ResponseWriter, r *http.Request, field string,
+	set func(ctx context.Context, kolID, folderID uint64, on bool) (postRow, error)) {
+	var req map[string]any
+	err := httpx.DecodeJSON(w, r, &req)
+	on, ok := req[field].(bool)
+	if err == nil && !ok {
+		err = httpx.InvalidArgument(field)
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	h.answerPost(w, r, func(ctx context.Context, kolID, folderID uint64) (postRow, error) {
+		return set(ctx, kolID, folderID, on)
+	})
+}
+
+func (h *Handler) DeletePost(w http.ResponseWriter, r *http.Request) {
+	folderID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	postIDs, videoIDs, err := h.Store.DeletePost(r.Context(), staff.ID(r), folderID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	h.Posts.Delete(postIDs...)
+	h.deleteObjects(videoIDs...)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// GetStats is what became of the KOL's own posts. Grades stay out: he must not learn that there are any.
-func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
-	p, err := h.Store.Profile(r.Context(), staff.ID(r))
-	var items []review.Figures
-	if err == nil {
-		items, err = h.Stats.Recent(r.Context(), r.URL.Query().Get("by"), h.Now(), staff.ID(r))
-	}
-	if err == nil && items == nil {
-		err = httpx.InvalidArgument("by")
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	for i := range items {
-		items[i].Grades = nil
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": p.Name, "items": items})
+// HLS plays a KOL the videos of his own folders.
+func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
+	h.Films.Serve(w, r, func(ctx context.Context, videoID uint64) (string, []byte, error) {
+		return h.Store.Film(ctx, staff.ID(r), videoID)
+	})
 }

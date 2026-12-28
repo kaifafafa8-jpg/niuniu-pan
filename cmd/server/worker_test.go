@@ -275,9 +275,8 @@ func TestAC18_UploadedVideoBecomesPlayableEncryptedHLS(t *testing.T) {
 		t.Fatalf("stored %v, want 7 segments of 2s", segs)
 	}
 
-	we.kolPost(k, f, "t", 0, 0)
 	we.now = we.now.Add(time.Hour) // spent waiting for a reviewer
-	we.pass(f)
+	we.pass(k, f)
 	u := we.createUser()
 	we.setExpiry(u.id, we.now.Add(48*time.Hour))
 	if st, out := we.save(u.token, f); st != http.StatusNoContent {
@@ -503,11 +502,11 @@ func TestRule_ConditionalUpdate(t *testing.T) {
 	}
 
 	// A video post: deleted once its mp4 is stored.
-	post, tokens := we.kolPost(k, we.kolFolder(k, "video post"), "", 2, 1)
+	post, tokens := we.kolPost(k, "video post", "", 2, 1)
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
-	id := post["id"].(string)
+	id := we.postOf(post["id"].(string))
 	deleted = deleteOnFirstPut(we.static, "posts", id)
 	we.w.ProcessPost(context.Background(), we.parseUint(id))
 	if keys := we.static.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
@@ -515,8 +514,8 @@ func TestRule_ConditionalUpdate(t *testing.T) {
 	}
 
 	// An image post: deleted once the image is stored, before it is counted.
-	post, tokens = we.kolPost(k, we.kolFolder(k, "image post"), "", 1, 2)
-	id = post["id"].(string)
+	post, tokens = we.kolPost(k, "image post", "", 1, 2)
+	id = we.postOf(post["id"].(string))
 	deleted = deleteOnFirstPut(we.static, "posts", id)
 	expectTusErr(t, we.upload(tokens[0], png), http.StatusNotFound, "NOT_FOUND")
 	if keys := we.static.Keys(we.postPrefix(id)); !*deleted || len(keys) != 0 {
@@ -736,8 +735,8 @@ func TestRule_SettledJobSurvivesRerun(t *testing.T) {
 		t.Fatalf("after a second start: status %d, %d segments before, %d now or changed", st, len(stored), len(we.videos.Keys(media.VideoPrefix(id))))
 	}
 
-	post, tokens := we.kolPost(k, we.kolFolder(k, "g"), "看视频", 2, 1)
-	pid := post["id"].(string)
+	post, tokens := we.kolPost(k, "g", "看视频", 2, 1)
+	pid := we.postOf(post["id"].(string))
 	if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 		t.Fatalf("upload = %d %s", w.Code, w.Body)
 	}
@@ -814,8 +813,8 @@ func TestRule_CommitFindsRowChanged(t *testing.T) {
 		{"UPDATE posts SET status = 4 WHERE id = ?", 2},
 		{"DELETE FROM posts WHERE id = ?", 0},
 	} {
-		post, tokens := we.kolPost(k, we.kolFolder(k, "p"+c.change[:6]), "看视频", 2, 1)
-		pid := post["id"].(string)
+		post, tokens := we.kolPost(k, "p"+c.change[:6], "看视频", 2, 1)
+		pid := we.postOf(post["id"].(string))
 		if w := we.upload(tokens[0], mp4); w.Code != http.StatusNoContent {
 			t.Fatalf("upload = %d %s", w.Code, w.Body)
 		}
@@ -1062,8 +1061,8 @@ func TestRule_ImageFinishRetriedAfterStorageFailure(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看图", 1, 1)
-	pid := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "看图", 1, 1)
+	pid := we.postOf(post["id"].(string))
 	var failed atomic.Bool
 	we.static.PutErr = func(key string) error { // the large size is stored by then
 		if strings.HasSuffix(key, "-small.bin") && failed.CompareAndSwap(false, true) {
@@ -1085,8 +1084,8 @@ func TestPendingUploadWithoutFileIsDropped(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "看图", 1, 1)
-	pid := post["id"].(string)
+	post, tokens := we.kolPost(k, "f", "看图", 1, 1)
+	pid := we.postOf(post["id"].(string))
 	we.static.PutErr = func(string) error { return errors.New("oss: request timed out") }
 	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
 	we.static.PutErr = nil

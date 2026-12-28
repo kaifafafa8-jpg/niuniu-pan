@@ -38,7 +38,6 @@ var (
 	ErrAccountDisabled  = &AppError{Code: "ACCOUNT_DISABLED", Status: http.StatusForbidden, Message: "账号已停用"}
 	ErrAccountTaken     = &AppError{Code: "ACCOUNT_TAKEN", Status: http.StatusConflict, Message: "账号名已经有人用了"}
 	ErrNotReachable     = &AppError{Code: "NOT_REACHABLE", Status: http.StatusConflict, Message: "新地址没有通过检查"}
-	ErrFolderHasPost    = &AppError{Code: "FOLDER_HAS_POST", Status: http.StatusConflict, Message: "文件夹已挂了帖子"}
 	ErrInvalidState     = &AppError{Code: "INVALID_STATE", Status: http.StatusConflict, Message: "当前状态不允许这个操作"}
 	errInternal         = &AppError{Code: "INTERNAL", Status: http.StatusInternalServerError, Message: "服务端错误"}
 )

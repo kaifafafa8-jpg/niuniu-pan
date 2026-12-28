@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ func (e *env) kolPage(kolID, token string) map[string]any {
 	return out
 }
 
-// feedOf returns which of the posts mine the feed lists, over all pages. Every test in the database shares it.
+// feedOf returns which of the folders mine the feed lists, over all pages. Every test in the database shares it.
 func (e *env) feedOf(mine []string, query string) string {
 	e.t.Helper()
 	var got []string
@@ -41,7 +42,7 @@ func (e *env) feedOf(mine []string, query string) string {
 		if st != http.StatusOK {
 			e.t.Fatalf("feed%s = %d %v", query, st, out)
 		}
-		for _, id := range postIDs(out) {
+		for _, id := range folderIDs(out) {
 			if slices.Contains(mine, id) {
 				got = append(got, id)
 			}
@@ -57,8 +58,7 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.newKol(), e.newKol()
 	// Created first, published last because its folder gets the newest video: the feed sorts by published_at, not by id.
-	lateFolder := e.kolFolder(a, "late")
-	late := e.livePost(a, lateFolder, 0, 0)
+	late := e.published(a)
 	var all, ofA []string
 	for i := range 5 {
 		k := a
@@ -74,24 +74,27 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 			e.now = e.now.Add(time.Second) // posts 2 and 3 share a second: the id breaks the tie
 		}
 	}
-	e.addVideo(lateFolder, "newest", 5)
-	e.pass(lateFolder)
+	e.addVideo(late, "newest", 5)
+	e.pass(a, late)
 	all, ofA = append([]string{late}, all...), append([]string{late}, ofA...)
 
 	// Every other status stays out of both feeds.
 	hidden := e.published(a)
-	e.kolDo(a, "PUT", "/posts/"+hidden+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	uploading, _ := e.kolPost(a, e.kolFolder(a, "u"), "", 1, 1)
-	processing, _ := e.kolPost(a, e.kolFolder(a, "p"), "", 2, 1)
-	failed, _ := e.kolPost(a, e.kolFolder(a, "x"), "", 1, 1)
-	waiting, _ := e.kolPost(a, e.kolFolder(a, "w"), "t", 0, 0)
-	e.exec(`UPDATE posts SET status = 2 WHERE id = ?`, processing["id"])
-	e.exec(`UPDATE posts SET status = 3 WHERE id = ?`, failed["id"])
-	refusedFolder := e.kolFolder(a, "r")
-	refused, _ := e.kolPost(a, refusedFolder, "t", 0, 0)
-	e.judge(refusedFolder, 0)
-	mine := append(slices.Clone(all), hidden)
-	for _, p := range []map[string]any{uploading, processing, failed, waiting, refused} {
+	e.hide(a, hidden, true)
+	uploading, _ := e.kolPost(a, "u", "", 1, 1)
+	processing, _ := e.kolPost(a, "p", "", 2, 1)
+	failed, _ := e.kolPost(a, "x", "", 1, 1)
+	draft, _ := e.kolPost(a, "d", "t", 0, 0)
+	e.exec(`UPDATE posts SET status = 2 WHERE folder_id = ?`, processing["id"])
+	e.exec(`UPDATE posts SET status = 3 WHERE folder_id = ?`, failed["id"])
+	waiting, refused := e.kolFolder(a, "w"), e.kolFolder(a, "r")
+	for _, f := range []string{waiting, refused} {
+		e.addVideo(f, "v", 5)
+		e.send(a, f)
+	}
+	e.judge(refused, 0)
+	mine := append(slices.Clone(all), hidden, waiting, refused)
+	for _, p := range []map[string]any{uploading, processing, failed, draft} {
 		mine = append(mine, p["id"].(string))
 	}
 	if got := e.feedOf(mine, ""); got != strings.Join(all, ",") {
@@ -177,11 +180,11 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 	e.follow("PUT", k.id, tok)
 	e.follow("PUT", k2.id, otherTok)
 	for token, k := range map[string]kolAccount{tok: k, otherTok: k2} {
-		for i, want := range []string{k.id, e.published(k)} {
-			_, out := e.do(call{host: findHost, method: "GET", path: reads[i], token: token})
-			if got := strings.Join(postIDs(out), ","); got != want {
-				t.Fatalf("%s = %s, want %s", reads[i], got, want)
-			}
+		f := e.published(k)
+		_, kols := e.do(call{host: findHost, method: "GET", path: reads[0], token: token})
+		_, feed := e.do(call{host: findHost, method: "GET", path: reads[1], token: token})
+		if fmt.Sprint(rowIDs(kols), folderIDs(feed)) != fmt.Sprint([]string{k.id}, []string{f}) {
+			t.Fatalf("follows %v and their posts %v, want %s and %s", rowIDs(kols), folderIDs(feed), k.id, f)
 		}
 	}
 	// A banned user cannot follow or unfollow (rule 5) and reads the KOL page as anonymous.
@@ -244,7 +247,7 @@ func TestAC48_FollowingFeed(t *testing.T) {
 		if st != http.StatusOK {
 			t.Fatalf("following = %d %v", st, out)
 		}
-		return strings.Join(postIDs(out), ",")
+		return strings.Join(folderIDs(out), ",")
 	}
 	if got := following(); got != "" {
 		t.Fatalf("follows nobody: %s", got)
@@ -263,10 +266,19 @@ func TestAC48_FollowingFeed(t *testing.T) {
 	}
 }
 
-func postIDs(page map[string]any) []string {
+func rowIDs(page map[string]any) []string {
 	var out []string
 	for _, it := range page["items"].([]any) {
 		out = append(out, it.(map[string]any)["id"].(string))
+	}
+	return out
+}
+
+// folderIDs is what a page of posts is compared by: a post has another id after every edit.
+func folderIDs(page map[string]any) []string {
+	var out []string
+	for _, it := range page["items"].([]any) {
+		out = append(out, it.(map[string]any)["folder"].(map[string]any)["id"].(string))
 	}
 	return out
 }
@@ -286,17 +298,16 @@ func TestRule_FollowingFeed(t *testing.T) {
 		}
 	}
 	e.pin(a, want[len(want)-1], true) // the oldest; pins count on the KOL's page only
-	e.kolDo(a, "PUT", "/posts/"+e.published(a)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	e.kolPost(b, e.kolFolder(b, "u"), "", 1, 1)
+	e.hide(a, e.published(a), true)
+	e.kolPost(b, "u", "", 1, 1)
 	e.now = e.now.Add(time.Second)
-	// A new video brings a post to the top; editing one leaves it where it is, under the id of the edit.
+	// A new video brings a post to the top; editing one leaves it where it is.
 	top := want[5]
-	grown, edited := e.folderOfPost(top), e.folderOfPost(want[0])
-	e.addVideo(grown, "new", 5)
-	e.pass(grown)
+	e.addVideo(top, "new", 5)
+	e.pass(b, top)
 	e.edit(a, want[0], "again", 0, 0)
-	e.pass(edited)
-	want = append([]string{top, e.postOf(edited)}, slices.Delete(want, 5, 6)[1:]...)
+	e.pass(a, want[0])
+	want = append([]string{top}, slices.Delete(want, 5, 6)...)
 
 	var got []string
 	cursor := ""
@@ -305,7 +316,7 @@ func TestRule_FollowingFeed(t *testing.T) {
 		if st != http.StatusOK {
 			t.Fatalf("following = %d %v", st, out)
 		}
-		got = append(got, postIDs(out)...)
+		got = append(got, folderIDs(out)...)
 		if out["next_cursor"] == nil {
 			break
 		}
@@ -335,7 +346,7 @@ func TestAC49_FollowedKols(t *testing.T) {
 		if st != http.StatusOK || len(out) != 1 {
 			t.Fatalf("follows = %d %v", st, out)
 		}
-		return strings.Join(postIDs(out), ",")
+		return strings.Join(rowIDs(out), ",")
 	}
 	if got := follows(); got != "" {
 		t.Fatalf("nobody followed yet: %s", got)

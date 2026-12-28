@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// Figures is one KOL in one day, week or month. Grades counts the four grades, the highest first; nil for a KOL, who must
-// not learn that there are any.
+// Figures is one KOL in one day, week or month. Grades counts the three grades, the highest first.
 type Figures struct {
 	From     string `json:"from"`
 	Posts    int    `json:"posts"`
@@ -15,7 +14,7 @@ type Figures struct {
 	Rejected int    `json:"rejected"`
 	Fans     int    `json:"fans"`
 	Saves    int    `json:"saves"`
-	Grades   []int  `json:"grades,omitempty"`
+	Grades   []int  `json:"grades"`
 }
 
 // Periods returns where n days, weeks (from Monday on) or months begin in Beijing, the latest first, and where that one
@@ -38,7 +37,7 @@ func Periods(by string, now time.Time, back, n int) (starts []time.Time, end tim
 	return starts, start(back - 1), by == "day" || by == "week" || by == "month"
 }
 
-// recent is how many periods a KOL's own page shows.
+// recent is how many periods the page of one KOL shows.
 var recent = map[string]int{"day": 14, "week": 12, "month": 12}
 
 // Recent is the figures of one KOL for the last 14 days, 12 weeks or 12 months; nil if by is none of these.
@@ -53,12 +52,13 @@ func (s *Store) Recent(ctx context.Context, by string, now time.Time, kolID uint
 
 // Stats counts the rows themselves; no figure is kept anywhere. A folder counts once, when it was first sent in, with the
 // verdict that stands now: of its last one, unless that only turned down an edit or new videos, which left the post as it
-// was. Verdicts outlive what they were about, so no KOL gets rid of a no by deleting the post.
+// was. Verdicts outlive what they were about, so no KOL gets rid of a no by deleting the post. Folders that were sent in and
+// not judged yet are counted too.
 func (s *Store) Stats(ctx context.Context, starts []time.Time, end time.Time, kolIDs ...uint64) (map[uint64][]Figures, error) {
 	out := map[uint64][]Figures{}
 	for _, id := range kolIDs {
 		for _, at := range starts {
-			out[id] = append(out[id], Figures{From: at.Format(time.DateOnly), Grades: make([]int, 4)})
+			out[id] = append(out[id], Figures{From: at.Format(time.DateOnly), Grades: make([]int, 3)})
 		}
 	}
 	if len(kolIDs) == 0 {
@@ -80,7 +80,7 @@ func (s *Store) Stats(ctx context.Context, starts []time.Time, end time.Time, ko
 					f.Grades[*grade-1] += n
 				}
 			}},
-		{"p.kol_id", "p.created_at", `NULL`, `posts p WHERE p.status = 4 AND p.folder_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.folder_id = p.folder_id)`,
+		{"f.kol_id", "f.sent_at", `NULL`, `folders f WHERE NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.folder_id = f.id)`,
 			func(f *Figures, _ *int, n int) { f.Posts += n }},
 		{"f.kol_id", "f.created_at", `NULL`, `follows f WHERE TRUE`, func(f *Figures, _ *int, n int) { f.Fans += n }},
 		{"f.kol_id", "s.saved_at", `NULL`, `user_saves s JOIN folders f ON f.id = s.folder_id WHERE TRUE`, func(f *Figures, _ *int, n int) { f.Saves += n }},

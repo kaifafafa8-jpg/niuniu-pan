@@ -514,20 +514,16 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 	return nil
 }
 
-// finishPostImage converts one image of a post to both its sizes synchronously and stores them as image slot, then sends
-// the post to its review if this was the last missing image. A rejected image (415/422) fails the post at
-// once (1 -> 3) and removes its stored images. If the post was deleted or failed meanwhile, the image
+// finishPostImage converts one image of a post to both its sizes synchronously and stores them as image slot; with the
+// last missing one the post is complete. A rejected image (415/422) fails the post at once (1 -> 3). The images that are
+// stored stay, for its KOL can keep them and choose only the others again. If the post was deleted meanwhile, the image
 // just stored is removed again (concurrency rule 1).
 func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo, slot int, path string) error {
 	webps, size, err := w.convertImage(ctx, path, postImageThumb, postSmallThumb)
 	if errors.Is(err, errMediaType) || errors.Is(err, errMediaInvalid) {
 		slog.Info("post image rejected", "post_id", postID, "slot", slot, "err", err.Error())
-		ok, terr := w.st.transition(ctx, "posts", postID, postUploading, postFailed, "")
-		if terr != nil {
+		if _, terr := w.st.transition(ctx, "posts", postID, postUploading, postFailed, ""); terr != nil {
 			return terr
-		}
-		if ok {
-			w.removeObjects(job{post: true, id: postID})
 		}
 		return err
 	}
@@ -545,17 +541,13 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo,
 		return err
 	}
 	status, err := w.st.recordImage(ctx, postID, slot, size)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err // the post stays uploading; this image is finished again later (see finish)
-	case status == 0:
-		err = errNotFound
-	case status == postFailed:
-		err = errState
-	default:
-		// Past uploading: a re-upload of this slot raced the post's last image. The newer file stands; deleting it would
-		// delete the slot's only image. If the post has passed its review, users now see what no reviewer has.
-		if status != postUploading && status != postWaiting && status != postRefused {
+	}
+	if status > 0 {
+		// Past its review: a re-upload of this slot raced the post's last image, and users now see what no reviewer has. The
+		// newer file stands all the same; deleting it would delete the slot's only image.
+		if status > postComplete && status != postRefused {
 			slog.Error("ALERT an image changed after its post was reviewed, look at the post", "post_id", postID, "slot", slot)
 		}
 		return nil
@@ -563,7 +555,7 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo,
 	if derr := w.Static.Delete(ctx, objects); derr != nil {
 		slog.Error("remove image of a gone post (the daily sweep retries)", "post_id", postID, "err", derr.Error())
 	}
-	return err
+	return errNotFound
 }
 
 // convertImage checks an uploaded image and converts it to webp, once per size (see imageWebps). It returns

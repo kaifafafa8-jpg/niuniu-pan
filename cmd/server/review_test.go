@@ -1,10 +1,10 @@
 package main
 
 import (
-	"database/sql/driver"
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,52 +49,66 @@ func (e *env) judgeVideo(id string, reason any, want int) {
 	e.desk("PUT", "/videos/"+id+"/verdict", map[string]any{"reason": reason}, want)
 }
 
-func (e *env) deletePost(k kolAccount, folderID string) {
-	e.t.Helper()
-	e.kolDo(k, "DELETE", "/posts/"+e.postOf(folderID), nil, http.StatusNoContent)
-}
-
-// repost deletes the folder's post and sends in another.
-func (e *env) repost(k kolAccount, folderID string) {
-	e.t.Helper()
-	e.deletePost(k, folderID)
-	e.kolPost(k, folderID, "once more", 0, 0)
-}
-
 func (e *env) verdictRows(folderID string) string {
 	e.t.Helper()
 	return e.text(`SELECT COUNT(*) FROM verdicts WHERE folder_id = ?`, folderID)
 }
 
-// AC89: nobody but a reviewer brings anything before the users: not a finished post, not a finished video.
+// sent makes a folder with a transcoded video and sends it in.
+func (e *env) sent(k kolAccount, name string) (folderID, video string) {
+	e.t.Helper()
+	folderID = e.kolFolder(k, name)
+	video = e.addVideo(folderID, "v", 5)
+	e.send(k, folderID)
+	return folderID, video
+}
+
+// again puts what was turned down back into the queue, as it is now.
+func (e *env) again(folderID string, want int) {
+	e.t.Helper()
+	e.desk("POST", "/folders/"+folderID+"/again", map[string]any{"version": e.item(folderID)["version"]}, want)
+}
+
+// tryChange is change where another answer than yes is expected.
+func (e *env) tryChange(folderID string, grade, want int) {
+	e.t.Helper()
+	e.desk("PUT", "/folders/"+folderID+"/verdict", e.verdict(folderID, grade, nil), want)
+}
+
+// AC89: nobody but a reviewer brings anything before the users: not a finished post, not a finished video, not the click
+// that sends them in.
 func TestAC89_OnlyVerdictPublishes(t *testing.T) {
 	e := newEnv(t)
 	k, u := e.newKol(), e.createUser()
 	e.setExpiry(u.id, e.now.Add(24*time.Hour))
 	f := e.kolFolder(k, "f")
 	v := e.addPlayableVideo(f, 1)
-	e.exec(`UPDATE videos SET status = 5, ready_at = NULL WHERE id = ?`, v)
-	e.kolPost(k, f, "text", 0, 0)
-	if got := e.feedIDs("?kol_id=" + k.id); got != "" {
-		t.Fatalf("feed shows %s", got)
+	e.exec(`UPDATE videos SET status = 5, ready_at = NULL, published_at = NULL WHERE id = ?`, v)
+	for _, c := range []struct{ list, queue string }{{"draft", ""}, {"waiting", f + ":new"}} {
+		if c.list == "waiting" {
+			e.send(k, f)
+		}
+		if got := e.feedIDs("?kol_id=" + k.id); got != "" {
+			t.Fatalf("%s: feed shows %s", c.list, got)
+		}
+		st, out := e.do(call{method: "GET", path: "/api/v1/folders/" + f, token: u.token})
+		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+		st, out = e.save(u.token, f)
+		expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
+		st, out = e.play(u.token, v)
+		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+		if p := e.post(k, f); p["list"] != c.list || p["reason"] != nil {
+			t.Fatalf("the KOL sees %v, want it in %s", p, c.list)
+		}
+		if got := e.queue(k); got != c.queue {
+			t.Fatalf("%s: queue %q", c.list, got)
+		}
 	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/folders/" + f, token: u.token})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	st, out = e.save(u.token, f)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
-	st, out = e.play(u.token, v)
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	if p := e.kolPostByFolder(k, f); p["status"] != 4.0 || p["reason"] != nil {
-		t.Fatalf("the KOL sees %v, want it waiting", p)
-	}
-	if got := e.queue(k); got != f+":new" {
-		t.Fatalf("queue %q", got)
-	}
-	e.pass(f)
-	if got := e.feedIDs("?kol_id=" + k.id); got != e.postOf(f) {
+	e.judge(f, 3)
+	if got := e.feedIDs("?kol_id=" + k.id); got != f {
 		t.Fatalf("feed shows %q after the verdict", got)
 	}
-	st, out = e.save(u.token, f)
+	st, out := e.save(u.token, f)
 	expectSaved(t, st, out)
 	if got := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v {
 		t.Fatalf("videos %s, want %s", got, v)
@@ -109,9 +123,7 @@ func TestAC89_OnlyVerdictPublishes(t *testing.T) {
 func TestAC90_RefusedAndSentInAgain(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	v := e.addVideo(f, "v", 5)
-	e.kolPost(k, f, "text", 0, 0)
+	f, v := e.sent(k, "f")
 	body := e.verdict(f, 0, nil)
 	for _, reason := range []any{nil, "", "  ", strings.Repeat("字", 51)} {
 		body["reason"] = reason
@@ -120,7 +132,7 @@ func TestAC90_RefusedAndSentInAgain(t *testing.T) {
 			t.Fatalf("reason %v: %v", reason, out)
 		}
 	}
-	for _, grade := range []any{nil, -1, 5} {
+	for _, grade := range []any{nil, -1, 4} {
 		bad := map[string]any{"version": body["version"], "grade": grade, "reason": "x"}
 		if out := e.desk("PUT", "/queue/"+f, bad, http.StatusBadRequest); out["error"].(map[string]any)["field"] != "grade" {
 			t.Fatalf("grade %v: %v", grade, out)
@@ -131,28 +143,32 @@ func TestAC90_RefusedAndSentInAgain(t *testing.T) {
 	e.now = e.now.Add(time.Minute)
 	judged := e.now
 	e.desk("PUT", "/queue/"+f, body, http.StatusNoContent)
-	if p := e.kolPostByFolder(k, f); p["status"] != 7.0 || p["reason"] != reason || p["published_at"] != nil {
+	if p := e.post(k, f); p["list"] != "rejected" || p["status"] != 7.0 || p["reason"] != reason || p["published_at"] != nil || p["was_live"] != false {
 		t.Fatalf("the KOL sees %v", p)
 	}
 	if got := e.videoRow(v); got != "5" || e.queue(k) != "" {
 		t.Fatalf("video %s, queue %q: it waits with the post, for nobody", got, e.queue(k))
 	}
 	e.now = e.now.Add(time.Minute)
-	e.edit(k, e.postOf(f), "better", 0, 0)
-	if p := e.kolPostByFolder(k, f); p["status"] != 4.0 || p["reason"] != nil || p["text"] != "better" {
-		t.Fatalf("after the edit the KOL sees %v", p)
+	e.edit(k, f, "better", 0, 0)
+	if got := e.queue(k); got != "" {
+		t.Fatalf("saved, not sent in: queue %q", got)
+	}
+	e.send(k, f)
+	if p := e.post(k, f); p["list"] != "waiting" || p["reason"] != reason || p["draft"].(map[string]any)["text"] != "better" {
+		t.Fatalf("sent in again, the KOL sees %v", p)
 	}
 	if got := e.queue(k); got != f+":again" {
 		t.Fatalf("queue %q", got)
 	}
 	it := e.item(f)
 	r, _ := it["rejected"].(map[string]any)
-	if r["reason"] != reason || r["by"] != e.reviewer.name || r["at"] != rfc(judged) || it["again"] != false || it["status"] != 4.0 {
+	if r["reason"] != reason || r["by"] != e.reviewer.name || r["at"] != rfc(judged) || it["again"] != false || it["text"] != "better" {
 		t.Fatalf("%v", it)
 	}
-	e.pass(f)
-	if it := e.item(f); it["rejected"] != nil || e.kolPostByFolder(k, f)["status"] != 5.0 {
-		t.Fatalf("after it passed: %v", it)
+	e.judge(f, 3)
+	if it, p := e.item(f), e.post(k, f); it["rejected"] != nil || p["list"] != "published" || p["reason"] != nil || p["draft"] != nil || p["text"] != "better" {
+		t.Fatalf("after it passed: %v, the KOL sees %v", it, p)
 	}
 }
 
@@ -161,134 +177,109 @@ func TestAC91_RejectedEditKeepsOld(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 1, 2)
-	before := we.kolPostByFolder(k, f)
+	f := we.livePost(k, 1, 2)
+	before := we.post(k, f)
 	feed := func() any {
 		t.Helper()
 		_, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?kol_id=" + k.id})
 		return fmt.Sprint(out["items"])
 	}
 	seen := feed()
-	_, tokens := we.edit(k, id, "worse", 1, 2, 0)
+	_, tokens := we.edit(k, f, "worse", 1, 2, 0)
 	we.uploadAll(tokens, png, "")
-	edit := we.editRow(id)
+	draft := we.draftOf(f)
 	v := we.addVideo(f, "sent in with it", 5)
+	we.send(k, f)
+	sent := we.now
 	if got := we.queue(k); got != f+":edit" {
 		t.Fatalf("queue %q", got)
 	}
+	we.now = we.now.Add(time.Minute)
 	we.judge(f, 0)
-	before["reason"] = "画质差"
 	refused := func() {
 		t.Helper()
 		we.expectUntouched(k, f, before, 7.0)
 		if feed() != seen {
 			t.Fatalf("users see %v, before the edit %v", feed(), seen)
 		}
-		we.media(we.kolPostByFolder(k, f))
+		if p := we.post(k, f); p["draft"].(map[string]any)["reason"] != "画质差" || we.videoRow(v) != "5" || we.queue(k) != "" {
+			t.Fatalf("the KOL sees %v, the new video is %s, queue %q", p, we.videoRow(v), we.queue(k))
+		}
 	}
 	refused()
-	if got := we.videoRow(v); got != "6画质差" {
-		t.Fatalf("the video is %s", got)
+
+	// Judged wrong: once more, at its old place in the queue. The KOL can take it back, and the reviewer put it there again.
+	for _, end := range []func(){func() { we.cancel(k, f) }, func() { we.judge(f, 0) }} {
+		if it := we.item(f); it["again"] != true || it["status"] != 5.0 {
+			t.Fatalf("%v", it)
+		}
+		we.again(f, http.StatusNoContent)
+		if p := we.post(k, f); we.queue(k) != f+":edit" || p["sent_at"] != rfc(sent) || p["list"] != "published" {
+			t.Fatalf("queue %q, the KOL sees %v", we.queue(k), p)
+		}
+		we.again(f, http.StatusConflict)
+		end()
+		refused()
 	}
 
-	// Judged wrong: once more. The video has to be let through by itself.
-	again := func(want int) {
-		t.Helper()
-		we.desk("POST", "/folders/"+f+"/again", map[string]any{"version": we.item(f)["version"]}, want)
+	// Taken down after that: the edit cannot go back, for the reviewer would see the post. That can come back by itself, but
+	// not while the edit waits.
+	we.change(f, 0)
+	if we.item(f)["again"] != false {
+		t.Fatal("the post and its edit are both turned down, and it is offered")
 	}
-	if it := we.item(f); it["again"] != true || it["status"] != 5.0 {
-		t.Fatalf("%v", it)
-	}
-	again(http.StatusNoContent)
-	if p := we.kolPostByFolder(k, f); we.queue(k) != f+":edit" || we.videoRow(v) != "6画质差" || p["edit_status"] != 4.0 || p["reason"] != nil {
-		t.Fatalf("queue %q, video %s, the KOL sees %v", we.queue(k), we.videoRow(v), p)
-	}
-	again(http.StatusConflict)
-	we.judge(f, 0)
+	we.again(f, http.StatusConflict)
+	we.change(f, 3)
 	refused()
+	we.change(f, 0)
+	we.send(k, f)
+	we.tryChange(f, 3, http.StatusConflict)
+	we.cancel(k, f)
 
 	// Another edit takes the place of the one that was turned down.
-	we.edit(k, id, "better", 1, 2, 0, 1)
-	we.waitNoFiles(we.postPrefix(edit))
-	if n := we.rows(`edit_of = ?`, id); n != 1 {
-		t.Fatalf("%d edit rows", n)
+	we.edit(k, f, "better", 1, 2, 0, 1)
+	we.waitNoFiles(we.postPrefix(draft))
+	if p := we.post(k, f); we.rows(`edit_of = ?`, we.postOf(f)) != 1 || p["draft"].(map[string]any)["reason"] != "画质差" || p["draft"].(map[string]any)["status"] != 4.0 {
+		t.Fatalf("%d draft rows, the KOL sees %v", we.rows(`edit_of = ?`, we.postOf(f)), p)
 	}
-	we.desk("PUT", "/queue/"+f, we.verdict(f, 3, map[string]any{v: nil}), http.StatusNoContent)
-	if p := we.kolPostByFolder(k, f); p["text"] != "better" || p["status"] != 5.0 || p["edit_status"] != nil || p["reason"] != nil || we.videoRow(v) != "3" {
+	we.change(f, 3) // a draft that is not sent in keeps nothing from coming back
+	we.expectUntouched(k, f, before, 4.0)
+	we.pass(k, f)
+	if p := we.post(k, f); p["text"] != "better" || p["status"] != 5.0 || p["draft"] != nil || p["reason"] != nil || we.videoRow(v) != "3" {
 		t.Fatalf("passed: %v, video %s", p, we.videoRow(v))
 	}
-
-	// A post that was taken down cannot wait for the desk once its KOL has begun a newer version, whatever becomes of that.
-	// It can be put online: a takedown by mistake must not last until the KOL is done.
-	id = we.postOf(f)
-	_, tokens = we.edit(k, id, "next", 1, 2, 0)
-	we.change(f, 0)
-	for _, status := range []int{2, 3, 1} {
-		we.exec(`UPDATE posts SET status = ? WHERE edit_of = ?`, status, id)
-		if it := we.item(f); it["again"] != false || it["kind"] != nil {
-			t.Fatalf("with an edit in status %d: %v", status, it)
-		}
-		again(http.StatusConflict)
-		we.change(f, 4)
-		if p := we.kolPostByFolder(k, f); p["id"] != id || p["text"] != "better" || p["status"] != 5.0 || p["edit_status"] != float64(status) {
-			t.Fatalf("online again: the KOL sees %v", p)
-		}
-		we.change(f, 0)
-	}
-	we.uploadAll(tokens, png, "")
-	again(http.StatusConflict)
-
-	// Once the new version waits it is what the reviewer is shown, so nothing here puts the old one online.
-	we.desk("PUT", "/folders/"+f+"/verdict", we.verdict(f, 4, nil), http.StatusConflict)
-	we.judge(f, 0)
-	if p := we.kolPostByFolder(k, f); p["id"] == id || p["text"] != "next" || p["status"] != 7.0 || p["edit_status"] != nil || we.rows(`kol_id = ?`, k.id) != 1 {
-		t.Fatalf("the KOL sees %v, %d rows", p, we.rows(`kol_id = ?`, k.id))
-	}
-	again(http.StatusNoContent)
-	if p := we.kolPostByFolder(k, f); we.queue(k) != f+":again" || p["reason"] != nil {
-		t.Fatalf("queue %q, the KOL sees %v", we.queue(k), p)
-	}
-
-	// A post taken down after its edit was turned down: the takedown was last. The edit cannot join it in the queue.
-	we.judge(f, 4)
-	id = we.postOf(f)
-	we.edit(k, id, "last", 0, 0)
-	we.judge(f, 0)
-	we.change(f, 0)
-	again(http.StatusNoContent)
-	if got := we.text(`SELECT GROUP_CONCAT(status ORDER BY edit_of IS NOT NULL) FROM posts WHERE ? IN (id, edit_of)`, id); got != "4,7" || we.queue(k) != f+":again" {
-		t.Fatalf("statuses %s, queue %q", got, we.queue(k))
-	}
-	if we.item(f)["again"] != false {
-		t.Fatal("the edit is still offered")
-	}
-	again(http.StatusConflict)
 }
 
-// AC92: nobody sees a new video before it has passed; then its upload time is the post's.
+// AC92: nobody sees a new video before it has passed; then the post's time is that of the click that sent it in.
 func TestAC92_VideoAddedLater(t *testing.T) {
 	e := newEnv(t)
 	k, u := e.newKol(), e.createUser()
 	e.setExpiry(u.id, e.now.Add(24*time.Hour))
-	id := e.published(k)
-	f := e.folderOfPost(id)
+	f := e.published(k)
+	id := e.postOf(f)
 	e.save(u.token, f)
-	published := e.kolPostByFolder(k, f)["published_at"]
-	e.now = e.now.Add(time.Hour)
-	uploaded := e.now
+	published := e.post(k, f)["published_at"]
+	later := func() { e.now = e.now.Add(time.Hour) }
+	later()
 	v := e.addVideo(f, "new", 5)
-	e.now = e.now.Add(time.Hour)
 	saved := func() map[string]any { t.Helper(); return e.list(u.token, "/api/v1/saves")[0] }
-	if s := saved(); s["video_count"] != 0.0 || s["has_update"] != false || len(e.list(u.token, "/api/v1/saves/"+f+"/videos")) != 0 {
-		t.Fatalf("a saver sees a video nobody has reviewed: %v", s)
+	unseen := func(queue string) {
+		t.Helper()
+		if s := saved(); s["video_count"] != 0.0 || s["has_update"] != false || len(e.list(u.token, "/api/v1/saves/"+f+"/videos")) != 0 {
+			t.Fatalf("a saver sees a video nobody has reviewed: %v", s)
+		}
+		st, out := e.play(u.token, v)
+		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+		if p := e.post(k, f); p["published_at"] != published || p["list"] != "published" || e.queue(k) != queue {
+			t.Fatalf("the KOL sees %v, queue %q", p, e.queue(k))
+		}
 	}
-	st, out := e.play(u.token, v)
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	if p := e.kolPostByFolder(k, f); p["published_at"] != published || e.queue(k) != f+":videos" {
-		t.Fatalf("published at %v, queue %q", p["published_at"], e.queue(k))
-	}
-	e.now = e.now.Add(time.Hour)
+	unseen("")
+	later()
+	e.send(k, f)
+	sent := e.now
+	unseen(f + ":videos")
+	later()
 	e.judge(f, 2)
 	if s := saved(); s["video_count"] != 1.0 || s["has_update"] != true {
 		t.Fatalf("after it passed a saver sees %v", s)
@@ -296,64 +287,89 @@ func TestAC92_VideoAddedLater(t *testing.T) {
 	if got := e.text(`SELECT grade FROM posts WHERE id = ?`, id); got != "2" { // of the post as it is now
 		t.Fatalf("grade %s", got)
 	}
-	if p := e.kolPostByFolder(k, f); p["published_at"] != rfc(uploaded) || p["id"] != id {
-		t.Fatalf("published at %v, want %s", p["published_at"], rfc(uploaded))
+	if p := e.post(k, f); p["published_at"] != rfc(sent) || e.postOf(f) != id {
+		t.Fatalf("published at %v, want %s", p["published_at"], rfc(sent))
 	}
 }
 
 // Every line of the table in "审核台的结论".
 func TestRule_VideoStatesAfterVerdict(t *testing.T) {
 	e := newEnv(t)
-	k := e.newKol()
+	k, u := e.newKol(), e.createUser()
 	for _, c := range []struct {
-		name   string
-		online bool // before the verdict; if not, it is the post of a folder that was online once
-		grade  int
-		want   string // of a playable video, a waiting one, one turned down; then the same marked
+		name          string
+		online, draft bool // when it was judged
+		grade         int
+		want          string // of a playable video (offline: one that was), a new one, one turned down, a failed one; then the first three, marked
 	}{
-		{"an online post passes", true, 3, "3 3 6old | 6own 6own 3"},
-		{"new videos of an online post are turned down", true, 0, "3 6画质差 6old | 6own 6own 3"},
-		{"a post passes", false, 3, "3 3 6old | 6own 6own 3"},
-		{"a post is turned down", false, 0, "5 5 6old | 6own 6own 5"},
+		{"an edit passes", true, true, 3, "3 3 6old 4 | 6own 6own 3"},
+		{"an edit is turned down", true, true, 0, "3 5 6old 4 | 6own 6own 6old"},
+		{"new videos of an online post pass", true, false, 3, "3 3 6old 4 | 6own 6own 3"},
+		{"new videos of an online post are turned down", true, false, 0, "3 6画质差 6old 4 | 6own 6own 6画质差"},
+		{"a post passes", false, false, 3, "3 3 6old 4 | 6own 6own 3"},
+		{"a post is turned down", false, false, 0, "5 5 6old 4 | 6own 6own 5"},
 	} {
-		f := e.folderOfPost(e.published(k))
+		f := e.published(k)
+		e.save(u.token, f)
 		var v []string
 		for range 2 {
-			v = append(v, e.addVideo(f, "playable", 3), e.addVideo(f, "waiting", 5), e.addVideo(f, "refused", 6))
+			v = append(v, e.addVideo(f, "playable", 3), e.addVideo(f, "new", 5), e.addVideo(f, "refused", 6), e.addVideo(f, "failed", 4))
 		}
 		was := e.now
-		e.exec(`UPDATE videos SET reason = 'old' WHERE folder_id = ? AND status = 6`, f)
+		// One of the refused was online before, so its folder must not read as taken down (it would leave all who saved it).
+		e.exec(`UPDATE videos SET reason = 'old', ready_at = ?, published_at = ? WHERE id IN (?, ?)`, was, was, v[2], v[6])
 		if !c.online {
-			e.repost(k, f)
+			e.change(f, 0)
+		}
+		if c.draft {
+			e.edit(k, f, "x", 0, 0)
 		}
 		e.now = e.now.Add(time.Minute)
-		e.desk("PUT", "/queue/"+f, e.verdict(f, c.grade, map[string]any{v[3]: "own", v[4]: " own ", v[5]: nil}), http.StatusNoContent)
-		// Turning down what was added to it does nothing to a post that is online.
-		if p := e.kolPostByFolder(k, f); c.online && (p["status"] != 5.0 || p["reason"] != nil || p["published_at"] == nil || !strings.Contains(e.feedIDs("?kol_id="+k.id), e.postOf(f))) {
+		sent := e.now
+		e.send(k, f)
+		for _, id := range []string{v[3], "x"} {
+			if out := e.desk("PUT", "/queue/"+f, e.verdict(f, 3, map[string]any{id: "own"}), http.StatusBadRequest); out["error"].(map[string]any)["field"] != "videos" {
+				t.Fatalf("video %s: %v", id, out)
+			}
+		}
+		e.now = e.now.Add(time.Minute)
+		e.desk("PUT", "/queue/"+f, e.verdict(f, c.grade, map[string]any{v[4]: "own", v[5]: " own ", v[6]: nil}), http.StatusNoContent)
+		if p := e.post(k, f); (p["status"] == 5.0) != (c.online || c.grade > 0) || p["sent_at"] != nil {
 			t.Errorf("%s: the post is %v", c.name, p)
 		}
-		var got [6]string
+		var got [8]string
 		for i := range v {
 			got[i] = e.videoRow(v[i])
 		}
-		if s := strings.Join(got[:3], " ") + " | " + strings.Join(got[3:], " "); s != c.want {
+		if s := strings.Join(got[:4], " ") + " | " + strings.Join(got[4:7], " "); s != c.want {
 			t.Errorf("%s: %s, want %s", c.name, s, c.want)
 		}
-		for i, want := range []any{was, e.now} { // once and for all: a video that comes back is not new
-			at := e.text(`SELECT COALESCE(MAX(DATE_FORMAT(ready_at, '%Y-%m-%dT%H:%i:%sZ')), '') FROM videos WHERE id = ?`, v[i])
-			if got[i] == "3" && at != rfc(want.(time.Time)) {
-				t.Errorf("%s: video %d became playable at %s, want %s", c.name, i, at, rfc(want.(time.Time)))
+		if saves := ids(e.list(u.token, "/api/v1/saves"), "folder_id"); slices.Contains(strings.Split(saves, ","), f) != (c.online || c.grade > 0) {
+			t.Errorf("%s: a saver has %s", c.name, saves)
+		}
+		times := func(id string) string {
+			return e.text(`SELECT CONCAT_WS(' ', DATE_FORMAT(ready_at, '%Y-%m-%dT%TZ'), DATE_FORMAT(published_at, '%Y-%m-%dT%TZ')) FROM videos WHERE id = ?`, id)
+		}
+		// Both once and for all: a video that comes back is not new.
+		for i, want := range map[int]string{0: rfc(was) + " " + rfc(was), 1: rfc(e.now) + " " + rfc(sent), 6: rfc(was) + " " + rfc(was)} {
+			if got[i] == "3" && times(v[i]) != want {
+				t.Errorf("%s: video %d has the times %s, want %s", c.name, i, times(v[i]), want)
+			}
+		}
+		// One that was turned down at once and is let through later has them too.
+		if e.post(k, f)["status"] == 5.0 {
+			e.now = e.now.Add(time.Minute)
+			e.judgeVideo(v[5], nil, http.StatusNoContent)
+			if want := rfc(e.now) + " " + rfc(sent); times(v[5]) != want {
+				t.Errorf("%s: let through later: %s, want %s", c.name, times(v[5]), want)
 			}
 		}
 	}
 	// A video of another folder.
-	f, other := e.folderOfPost(e.published(k)), e.folderOfPost(e.published(k))
-	e.addVideo(f, "v", 5)
-	for _, id := range []string{e.addVideo(other, "v", 5), "x"} {
-		out := e.desk("PUT", "/queue/"+f, e.verdict(f, 3, map[string]any{id: "own"}), http.StatusBadRequest)
-		if out["error"].(map[string]any)["field"] != "videos" {
-			t.Fatalf("video %s: %v", id, out)
-		}
+	f, _ := e.sent(k, "f")
+	_, other := e.sent(k, "g")
+	if out := e.desk("PUT", "/queue/"+f, e.verdict(f, 3, map[string]any{other: "own"}), http.StatusBadRequest); out["error"].(map[string]any)["field"] != "videos" {
+		t.Fatalf("%v", out)
 	}
 }
 
@@ -363,10 +379,10 @@ func TestAC93_VideoVerdictNeedsLivePost(t *testing.T) {
 	k, u := e.newKol(), e.createUser()
 	f := e.kolFolder(k, "f")
 	v := e.addVideo(f, "v", 5)
-	e.judgeVideo(v, "x", http.StatusConflict) // no post
-	e.kolPost(k, f, "t", 0, 0)
+	e.judgeVideo(v, "x", http.StatusConflict) // nobody has sent it in
+	e.send(k, f)
 	e.judgeVideo(v, "x", http.StatusConflict) // it waits with its post
-	e.pass(f)
+	e.judge(f, 3)
 	e.save(u.token, f)
 	count := func() any { t.Helper(); return e.list(u.token, "/api/v1/saves")[0]["video_count"] }
 	e.now = e.now.Add(time.Minute)
@@ -391,41 +407,17 @@ func TestAC93_VideoVerdictNeedsLivePost(t *testing.T) {
 	}
 }
 
-// AC94: a no takes the whole folder from everybody, whatever the KOL has done with the post, until a post of it passes.
+// AC94: a no takes the whole folder from everybody, whatever its KOL does then, until it passes or is put back.
 func TestAC94_TakedownHidesFolder(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		down func(e *env, k kolAccount, f string)
-	}{
-		{"online post", func(e *env, k kolAccount, f string) { e.change(f, 0) }},
-		{"hidden post", func(e *env, k kolAccount, f string) {
-			e.kolDo(k, "PUT", "/posts/"+e.postOf(f)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-			e.change(f, 0)
-		}},
-		{"post sent in again", func(e *env, k kolAccount, f string) {
-			e.repost(k, f)
-			e.judge(f, 0)
-		}},
-		{"no post", func(e *env, k kolAccount, f string) {
-			e.deletePost(k, f)
-			e.change(f, 0)
-		}},
-		{"post not sent in yet", func(e *env, k kolAccount, f string) {
-			e.deletePost(k, f)
-			p, _ := e.kolPost(k, f, "", 1, 1)
-			e.change(f, 0)
-			if got := e.postStatus(p["id"].(string)); got != 1 {
-				t.Fatalf("the unfinished post is %d", got)
-			}
-			// Only a no: there is no post that could have a grade.
-			e.desk("PUT", "/folders/"+f+"/verdict", e.verdict(f, 3, nil), http.StatusConflict)
-		}},
-	} {
+		name             string
+		hidden, restored bool
+	}{{"online, then passed", false, false}, {"hidden, then put back", true, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
 			k, u, other := e.newKol(), e.createUser(), e.createUser()
 			e.setExpiry(u.id, e.now.Add(24*time.Hour))
-			f := e.folderOfPost(e.published(k))
+			f := e.published(k)
 			v := e.addPlayableVideo(f, 1)
 			e.now = e.now.Add(time.Minute)
 			_, second := e.folderWithPost(5)
@@ -439,8 +431,6 @@ func TestAC94_TakedownHidesFolder(t *testing.T) {
 			list := e.playURL(u.token, v)
 			key := keyURLOf(t, expectM3u8(t, e.fetch(list), 1))
 			saves := func() string { t.Helper(); return ids(e.list(u.token, "/api/v1/saves"), "folder_id") }
-
-			c.down(e, k, f)
 			gone := func(when string) {
 				t.Helper()
 				if got := saves(); got != second {
@@ -459,33 +449,64 @@ func TestAC94_TakedownHidesFolder(t *testing.T) {
 					t.Fatalf("%s: feed %s", when, got)
 				}
 			}
+
+			if c.hidden {
+				e.hide(k, f, true)
+			}
+			e.change(f, 0)
 			gone("taken down")
-			// A saver's own doings go on: he saves it again, unpins and pins it.
+			e.tryChange(f, 0, http.StatusConflict)
+			e.judgeVideo(v, "x", http.StatusConflict)
+			// A saver's own doings go on: he saves it again.
 			if st, out := e.save(u.token, f); st != http.StatusNoContent {
 				t.Fatalf("save again = %d %v", st, out)
 			}
 			e.exec(`UPDATE user_saves SET saved_at = saved_at - INTERVAL 1 HOUR WHERE folder_id = ?`, f)
-			if e.rows(`folder_id = ?`, f) > 0 {
-				e.deletePost(k, f)
-			}
 			e.now = e.now.Add(time.Minute)
 			added := e.addVideo(f, "new", 5)
-			gone("post deleted, video added")
-			e.kolPost(k, f, "please", 0, 0)
+			gone("a video added")
+			e.send(k, f)
 			gone("sent in")
 			if got := e.queue(k); got != f+":again" {
 				t.Fatalf("queue %q", got)
 			}
-			// The new one is not what this is about, and would be an update.
-			e.desk("PUT", "/queue/"+f, e.verdict(f, 4, map[string]any{added: "x"}), http.StatusNoContent)
-			if got := saves(); got != second+","+f {
-				t.Fatalf("after it passed a saver has %s, want %s,%s", got, second, f)
+			e.judge(f, 0)
+			gone("turned down again")
+			if c.restored {
+				e.change(f, 3) // the new one, which nobody has let through, stays where it is
+			} else {
+				e.send(k, f)
+				// The new one is not what this is about, and would be an update.
+				e.desk("PUT", "/queue/"+f, e.verdict(f, 3, map[string]any{added: "x"}), http.StatusNoContent)
 			}
-			if s := e.list(u.token, "/api/v1/saves")[1]; s["pinned"] != true || s["has_update"] != false || s["video_count"] != 1.0 {
-				t.Fatalf("it came back as %v", s)
+			if got := saves(); got != second+","+f {
+				t.Fatalf("after it is back a saver has %s, want %s,%s", got, second, f)
+			}
+			for _, s := range e.list(u.token, "/api/v1/saves") {
+				if s["folder_id"] == f && (s["pinned"] != true || s["has_update"] != false || s["video_count"] != 1.0) {
+					t.Fatalf("it came back as %v", s)
+				}
 			}
 			e.playURL(u.token, v)
+			if got := e.feedIDs("?kol_id=" + k.id); got != f {
+				t.Fatalf("feed %q", got)
+			}
 		})
+	}
+	// Nothing but an online post can be taken down or graded.
+	e := newEnv(t)
+	k := e.newKol()
+	f := e.kolFolder(k, "f")
+	v := e.addVideo(f, "v", 5)
+	for _, when := range []string{"a draft", "sent in"} {
+		for grade := range 4 {
+			e.tryChange(f, grade, http.StatusConflict)
+		}
+		e.judgeVideo(v, "x", http.StatusConflict)
+		if e.verdictRows(f) != "0" {
+			t.Fatalf("%s: a verdict was written", when)
+		}
+		e.send(k, f)
 	}
 }
 
@@ -493,22 +514,20 @@ func TestAC94_TakedownHidesFolder(t *testing.T) {
 func TestRule_FolderOfNewVideosStays(t *testing.T) {
 	e := newEnv(t)
 	k, u := e.newKol(), e.createUser()
-	f := e.folderOfPost(e.published(k))
-	e.save(u.token, f)
-	e.deletePost(k, f)
-	e.desk("PUT", "/folders/"+f+"/verdict", e.verdict(f, 0, nil), http.StatusConflict) // nothing to take from anybody
-	e.addVideo(f, "new", 5)
-	if s := e.list(u.token, "/api/v1/saves"); len(s) != 1 || s[0]["video_count"] != 0.0 {
-		t.Fatalf("saves = %v", s)
-	}
-	e.desk("PUT", "/folders/"+f+"/verdict", e.verdict(f, 0, nil), http.StatusConflict)
-	// Nor is it gone when its post is taken down.
-	g := e.folderOfPost(e.published(k))
+	f, g := e.published(k), e.published(k)
 	v := e.addPlayableVideo(g, 1)
+	e.save(u.token, f)
 	e.save(u.token, g)
-	e.change(g, 0)
-	if s := e.list(u.token, "/api/v1/saves"); ids(s, "folder_id") != f {
-		t.Fatalf("taken down with its video: saves = %v", s)
+	e.addVideo(f, "new", 5)
+	for _, down := range []bool{false, true} { // nothing in it to take from anybody
+		if down {
+			e.change(f, 0)
+			e.change(g, 0)
+		}
+		want := map[bool]string{false: g + "," + f, true: f}[down]
+		if s := e.list(u.token, "/api/v1/saves"); ids(s, "folder_id") != want || s[len(s)-1]["video_count"] != 0.0 {
+			t.Fatalf("taken down %v: saves = %v", down, s)
+		}
 	}
 	e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent)
 	if s := e.list(u.token, "/api/v1/saves"); ids(s, "folder_id") != g+","+f || s[0]["video_count"] != 0.0 {
@@ -516,22 +535,20 @@ func TestRule_FolderOfNewVideosStays(t *testing.T) {
 	}
 }
 
-// AC95: the end of a takedown lets out what the reviewer had seen, at its old time.
+// AC95: the end of a takedown lets out what it took away, at its old time.
 func TestAC95_RestoreOnlySeenVideos(t *testing.T) {
 	e := newEnv(t)
 	k, u, boss := e.newKol(), e.createUser(), e.newStaff("admin")
-	f := e.kolFolder(k, "f")
-	seen := e.addVideo(f, "seen", 5)
-	e.kolPost(k, f, "t", 0, 0)
-	e.pass(f)
+	f, seen := e.sent(k, "f")
+	e.judge(f, 3)
 	e.now = e.now.Add(time.Minute)
 	e.save(u.token, f)
-	before := e.kolPostByFolder(k, f)
+	before := e.post(k, f)
 	ready := e.text(`SELECT ready_at FROM videos WHERE id = ?`, seen)
 	e.now = e.now.Add(time.Hour)
 	e.change(f, 0)
 	added := e.addVideo(f, "added", 5)
-	if p := e.kolPostByFolder(k, f); p["status"] != 7.0 || p["reason"] != "画质差" || p["published_at"] != nil {
+	if p := e.post(k, f); p["list"] != "rejected" || p["reason"] != "画质差" || p["published_at"] != nil || p["was_live"] != true {
 		t.Fatalf("taken down: %v", p)
 	}
 	stop := func(stopped bool) {
@@ -539,11 +556,12 @@ func TestAC95_RestoreOnlySeenVideos(t *testing.T) {
 		e.staffDo("admin", boss, "PUT", "/kols/"+k.id+"/stopped", map[string]bool{"stopped": stopped}, http.StatusNoContent)
 	}
 	stop(true)
-	e.desk("PUT", "/folders/"+f+"/verdict", e.verdict(f, 2, nil), http.StatusConflict)
+	e.tryChange(f, 2, http.StatusConflict)
 	stop(false)
-	e.change(f, 2)
 	e.exec(`UPDATE kols SET token_hash = UNHEX(SHA2(CONCAT('kol:', ?), 256)) WHERE id = ?`, k.token, k.id)
-	if p := e.kolPostByFolder(k, f); p["status"] != 5.0 || p["reason"] != nil || p["published_at"] != before["published_at"] || e.item(f)["live"].(map[string]any)["grade"] != 2.0 {
+	e.send(k, f) // the new video waits, and goes on waiting
+	e.change(f, 2)
+	if p := e.post(k, f); p["status"] != 5.0 || p["reason"] != nil || p["published_at"] != before["published_at"] || e.item(f)["live"].(map[string]any)["grade"] != 2.0 {
 		t.Fatalf("back: %v", p)
 	}
 	if e.videoRow(seen) != "3" || e.videoRow(added) != "5" || e.text(`SELECT ready_at FROM videos WHERE id = ?`, seen) != ready {
@@ -555,169 +573,122 @@ func TestAC95_RestoreOnlySeenVideos(t *testing.T) {
 	if got := e.queue(k); got != f+":videos" {
 		t.Fatalf("queue %q", got)
 	}
-	// What was turned down by mistake passes the same way.
-	g := e.kolFolder(k, "g")
-	v := e.addVideo(g, "v", 5)
-	e.kolPost(k, g, "t", 0, 0)
+	// What was turned down by mistake passes the same way, with the videos the reviewer had before him.
+	g, v := e.sent(k, "g")
 	sent := e.now
 	e.now = e.now.Add(time.Minute)
 	e.judge(g, 0)
-	e.change(g, 4)
-	if p := e.kolPostByFolder(k, g); p["status"] != 5.0 || p["published_at"] != rfc(sent) || e.videoRow(v) != "3" {
-		t.Fatalf("passed after all: %v, video %s", p, e.videoRow(v))
+	later := e.addVideo(g, "later", 5)
+	e.change(g, 3)
+	if p := e.post(k, g); p["status"] != 5.0 || p["published_at"] != rfc(sent) || e.videoRow(v) != "3" || e.videoRow(later) != "5" {
+		t.Fatalf("passed after all: %v, video %s, the one added later %s", p, e.videoRow(v), e.videoRow(later))
+	}
+	if got := e.text(`SELECT CONCAT(ready_at = ?, published_at = ?) FROM videos WHERE id = ?`, e.now, sent, v); got != "11" {
+		t.Fatalf("the video has other times than now and %s: %s", sent, got)
 	}
 }
 
-// Only the newest version of a post that is not online is judged. The one before has no readers: it goes with the edit when
-// that has nothing to upload, else with the verdict, because until then the files may fail to come.
-func TestRule_EditOfflineJudgesNewest(t *testing.T) {
+// AC117: the time of the click that sent in the newest video users can see, and never before that of the click after which
+// the folder passed first.
+func TestAC117_PublishedAt(t *testing.T) {
 	we := newWorkerEnv(t)
-	_, png := samples(t)
 	k := we.newKol()
 	f := we.kolFolder(k, "f")
-	id := we.livePost(k, f, 1, 3)
-	we.change(f, 0)
-	for _, from := range []float64{7, 4} {
-		if p := we.kolPostByFolder(k, f); p["status"] != from {
-			t.Fatalf("status %v, want %v", p["status"], from)
-		}
-		n := len(we.kolPostByFolder(k, f)["image_urls"].([]any)) - 1
-		p, _ := we.edit(k, id, "fewer", 1, n, []int{0, 1}[:n]...)
-		if p["id"] == id || p["status"] != 4.0 || p["edit_status"] != nil || p["reason"] != nil || we.rows(`kol_id = ?`, k.id) != 1 {
-			t.Fatalf("after the edit: %v, %d rows", p, we.rows(`kol_id = ?`, k.id))
-		}
-		we.waitNoFiles(we.postPrefix(id))
-		id = p["id"].(string)
-	}
-
-	// With files to upload the old version stays, but nobody judges what the KOL no longer wants.
-	kept := func(status, editStatus float64) {
-		t.Helper()
-		p := we.kolPostByFolder(k, f)
-		if p["id"] != id || p["text"] != "fewer" || p["status"] != status || p["edit_status"] != editStatus || we.queue(k) != "" || we.item(f)["again"] != false {
-			t.Fatalf("queue %q, the KOL sees %v", we.queue(k), p)
-		}
-		we.media(p)
-	}
-	verdict := we.verdict(f, 4, nil) // of a reviewer who has the old version before them
-	p, _ := we.edit(k, id, "more", 1, 2, 0)
-	if p["id"] != id || p["status"] != 4.0 || p["edit_status"] != 1.0 {
-		t.Fatalf("the edit answers %v", p)
-	}
-	kept(4, 1)
-	we.desk("PUT", "/queue/"+f, verdict, http.StatusConflict)
-	we.desk("PUT", "/queue/"+f, we.verdict(f, 4, nil), http.StatusConflict)
-	we.exec(`UPDATE posts SET status = 2 WHERE edit_of = ?`, id)
-	kept(4, 2)
-	// Its files never came, or were no good: the KOL edits once more.
-	we.exec(`UPDATE posts SET status = 3 WHERE edit_of = ?`, id)
-	kept(4, 3)
-	for grade, status := range []float64{7, 5} {
-		_, tokens := we.edit(k, id, "more", 1, 2, 0)
-		we.uploadAll(tokens, png, "")
-		if p := we.kolPostByFolder(k, f); p["id"] != id || p["edit_status"] != 4.0 || !strings.HasPrefix(we.queue(k), f+":") || we.item(f)["text"] != "more" {
-			t.Fatalf("queue %q for %v, the KOL sees %v", we.queue(k), we.item(f), p)
-		}
-		we.judge(f, grade)
-		p := we.kolPostByFolder(k, f)
-		if p["id"] == id || p["text"] != "more" || p["status"] != status || p["edit_status"] != nil || (p["reason"] == nil) != (grade > 0) || we.rows(`kol_id = ?`, k.id) != 1 {
-			t.Fatalf("grade %d: the KOL sees %v, %d rows", grade, p, we.rows(`kol_id = ?`, k.id))
-		}
-		we.waitNoFiles(we.postPrefix(id))
-		we.media(p)
-		id = p["id"].(string)
-	}
-
-	// It is let through after all while the edit is copying what it keeps: now there are readers.
-	we.change(f, 0)
-	we.static.PutErr = func(string) error {
-		we.static.PutErr = nil
-		we.change(f, 4)
-		return nil
-	}
-	p, _ = we.edit(k, id, "late", 1, 1, 0)
-	if p["id"] != id || p["status"] != 5.0 || p["edit_status"] != 4.0 || p["text"] != "more" || we.queue(k) != f+":edit" {
-		t.Fatalf("the edit that came too late: %v, queue %q", p, we.queue(k))
-	}
-}
-
-// AC97: the time of the newest video users can see, and not before the folder was first sent in and passed.
-func TestAC97_PublishedAt(t *testing.T) {
-	e := newEnv(t)
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	// pass lets a post through that is not online. The desk has said what its time would be.
+	hour := func() time.Time { we.now = we.now.Add(time.Hour); return we.now }
+	upload := func() string { hour(); return we.addVideo(f, "v", 5) }
+	send := func() time.Time { at := hour(); we.send(k, f); return at }
+	// The desk says before what the time of a post that is not online will be.
 	pass := func() {
 		t.Helper()
-		told := e.item(f)["publish_at"]
-		e.pass(f)
-		if p := e.kolPostByFolder(k, f); told == nil || told != p["published_at"] || e.item(f)["publish_at"] != nil {
+		hour()
+		offline, told := we.post(k, f)["published_at"] == nil, we.item(f)["publish_at"]
+		we.judge(f, 3)
+		if p := we.post(k, f); (told != nil) != offline || offline && told != p["published_at"] || we.item(f)["publish_at"] != nil {
 			t.Fatalf("published at %v, the desk said %v", p["published_at"], told)
 		}
 	}
-	hour := func() time.Time { e.now = e.now.Add(time.Hour); return e.now }
-	upload := func() (id string, at time.Time) { at = hour(); return e.addVideo(f, "v", 5), at }
 	expect := func(when string, want time.Time) {
 		t.Helper()
 		hour()
-		if p := e.kolPostByFolder(k, f); p["published_at"] != rfc(want) {
+		if p := we.post(k, f); p["published_at"] != rfc(want) {
 			t.Fatalf("%s: published at %v, want %s", when, p["published_at"], rfc(want))
 		}
 	}
-	early, _ := upload()
-	sent := hour()
-	e.kolPost(k, f, "t", 0, 0)
-	hour()
-	pass()
-	expect("first, with a video from before", sent)
-	first, at1 := upload()
-	e.pass(f)
-	expect("a video added", at1)
-	newest, at2 := upload()
-	e.pass(f)
-	expect("another", at2)
-	e.edit(k, e.postOf(f), "new words", 0, 0)
-	hour()
-	e.pass(f)
-	expect("edited", at2)
-	for _, hidden := range []bool{true, false} {
-		e.kolDo(k, "PUT", "/posts/"+e.postOf(f)+"/hidden", map[string]bool{"hidden": hidden}, http.StatusOK)
-		expect("hidden and shown", at2)
+	video := func(id string) string { return "/videos/" + id }
+	early := upload()
+	for range 2 {
+		send()
+		hour()
+		we.judge(f, 0)
 	}
-	e.judgeVideo(newest, "x", http.StatusNoContent)
-	expect("the newest video turned down", at1)
-	e.judgeVideo(newest, nil, http.StatusNoContent)
-	expect("and let through", at2)
-	e.kolDo(k, "DELETE", "/videos/"+early, nil, http.StatusNoContent)
-	expect("an old video deleted", at2)
-	e.kolDo(k, "DELETE", "/videos/"+newest, nil, http.StatusNoContent)
-	expect("the newest deleted", at1)
-	e.change(f, 0)
-	hour()
-	e.change(f, 1)
-	expect("taken down and back", at1)
-	e.repost(k, f)
-	e.exec(`UPDATE videos SET status = 6 WHERE id = ?`, e.addVideo(f, "refused", 5))
-	hour()
+	first := send()
 	pass()
-	expect("posted again", at1)
-	e.kolDo(k, "DELETE", "/videos/"+first, nil, http.StatusNoContent)
-	expect("no video left", sent)
+	expect("turned down twice, then passed", first)
+	added := upload()
+	send()
+	we.cancel(k, f)
+	second := send()
+	pass()
+	expect("a video added, sent in, called back and sent in", second)
+	newest := upload()
+	expect("another one there", second)
+	third := send()
+	expect("and sent in", second)
+	pass()
+	expect("and passed", third)
+	we.edit(k, f, "new words", 0, 0)
+	expect("a draft saved", third)
+	send()
+	pass()
+	expect("edited", third)
+	for _, hidden := range []bool{true, false} {
+		we.hide(k, f, hidden)
+		expect("hidden and shown", third)
+	}
+	we.pin(k, f, true)
+	we.kolDo(k, "PATCH", "/folders/"+f, map[string]string{"name": "g"}, http.StatusOK)
+	we.kolDo(k, "PATCH", video(newest), map[string]string{"title": "w"}, http.StatusOK)
+	we.kolDo(k, "PUT", "/folders/"+f+"/video-order", map[string][]string{"video_ids": {newest, early, added}}, http.StatusNoContent)
+	we.uploadAll([]string{we.coverToken(k, early)}, makeImage(t, "cover.png", 32, 18), "")
+	expect("pinned, renamed, in another order, with another cover", third)
 
-	// The first post to pass counts, not the first to be sent in; and a video that came after it.
-	f = e.kolFolder(k, "g")
-	e.kolPost(k, f, "t", 0, 0)
-	e.judge(f, 0)
-	sent = hour()
-	e.edit(k, e.postOf(f), "t2", 0, 0)
+	we.judgeVideo(newest, "x", http.StatusNoContent)
+	expect("the newest video turned down", second)
+	we.judgeVideo(newest, nil, http.StatusNoContent)
+	expect("and let through", third)
+	we.kolDo(k, "DELETE", video(early), nil, http.StatusNoContent)
+	expect("an old video deleted", third)
+	we.kolDo(k, "DELETE", video(newest), nil, http.StatusNoContent)
+	expect("the newest deleted", second)
+	we.change(f, 0)
 	hour()
+	we.change(f, 1)
+	expect("taken down and put back", second)
+	we.change(f, 0)
+	send()
 	pass()
-	expect("passed the second time", sent)
-	f = e.kolFolder(k, "h")
-	e.kolPost(k, f, "t", 0, 0)
-	_, at := upload()
+	expect("taken down, sent in and passed as it was", second)
+	we.change(f, 0)
+	refused := upload()
+	send()
+	hour()
+	we.desk("PUT", "/queue/"+f, we.verdict(f, 0, map[string]any{refused: "x"}), http.StatusNoContent)
+	we.kolDo(k, "DELETE", video(refused), nil, http.StatusNoContent)
+	latest := upload()
+	fourth := send()
 	pass()
-	expect("a video uploaded while the post waited", at)
+	expect("taken down, and with a new video when it passed", fourth)
+	upload()
+	send()
+	we.judge(f, 0)
+	expect("new videos turned down", fourth)
+	for _, id := range []string{latest, added} {
+		we.kolDo(k, "DELETE", video(id), nil, http.StatusNoContent)
+	}
+	expect("no video left", first)
+	we.change(f, 0)
+	we.change(f, 2)
+	expect("taken down and put back without one", first)
 }
 
 // AC96: a grade is worth hours in 推荐 and nothing anywhere else. A page further on, a changed grade loses and repeats
@@ -727,28 +698,26 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 	k := e.newKol()
 	e.published(k)                         // older than all others, for the last page
 	e.now = e.now.Add(60 * 24 * time.Hour) // later than what other tests leave behind
-	bonus := []int{0, 48, 24, 12, 0}
-	type entry struct{ id, folder string }
-	at := map[int]entry{} // by rank, in hours from now
-	for i, c := range []struct{ hour, grade int }{{0, 4}, {1, 1}, {2, 2}, {3, 3}, {5, 4}, {20, 4}, {26, 3}, {47, 4}} {
+	bonus := []int{0, 12, 6, 0}
+	at := map[int]string{} // folders by rank, in hours from now
+	for i, c := range []struct{ hour, grade int }{{0, 3}, {1, 1}, {2, 2}, {3, 3}, {6, 3}, {7, 3}, {9, 2}, {11, 3}} {
 		start := e.now
 		e.now = e.now.Add(time.Duration(c.hour) * time.Hour)
-		f := e.kolFolder(k, fmt.Sprint(i))
-		p, _ := e.kolPost(k, f, "t", 0, 0)
+		f, _ := e.sent(k, fmt.Sprint(i))
 		e.judge(f, c.grade)
-		at[c.hour+bonus[c.grade]] = entry{p["id"].(string), f}
+		at[c.hour+bonus[c.grade]] = f
 		e.now = start
 	}
 	e.now = e.now.Add(100 * time.Hour)
 	order := func(ranks ...int) string {
 		var out []string
 		for _, r := range ranks {
-			out = append(out, at[r].id)
+			out = append(out, at[r])
 		}
 		return strings.Join(out, ",")
 	}
-	want := order(49, 47, 38, 26, 20, 15, 5, 0)
-	pages := func(path string, c call, key string, after1 func()) string {
+	want := order(15, 13, 11, 8, 7, 6, 3, 0)
+	pages := func(path string, c call, key func(map[string]any) []string, after1 func()) string {
 		t.Helper()
 		var got []string
 		cursor := ""
@@ -758,9 +727,7 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 			if st != http.StatusOK || len(out["items"].([]any)) != 2 {
 				t.Fatalf("%s = %d %v", c.path, st, out)
 			}
-			for _, p := range out["items"].([]any) {
-				got = append(got, p.(map[string]any)[key].(string))
-			}
+			got = append(got, key(out)...)
 			cursor = fmt.Sprint("&cursor=", out["next_cursor"])
 			if page == 0 && after1 != nil {
 				after1()
@@ -769,22 +736,17 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 		return strings.Join(got, ",")
 	}
 	feed := call{host: findHost}
-	if got := pages("/api/v1/feed?", feed, "id", nil); got != want {
+	if got := pages("/api/v1/feed?", feed, folderIDs, nil); got != want {
 		t.Fatalf("feed %s, want %s", got, want)
 	}
-	e.desk("GET", "/queue", nil, http.StatusOK)
-	var folders []string
-	for _, r := range []int{49, 47, 38, 26, 20, 15, 5, 0} {
-		folders = append(folders, at[r].folder)
-	}
-	if got := pages("/api/v1/review/live?", call{token: e.reviewer.token}, "id", nil); got != strings.Join(folders, ",") {
-		t.Fatalf("live %s, want %v", got, folders)
+	if got := pages("/api/v1/review/live?", call{token: e.reviewer.token}, rowIDs, nil); got != want {
+		t.Fatalf("live %s, want %s", got, want)
 	}
 	u := e.createUser()
 	token := e.discoverToken(u)
 	e.follow("PUT", k.id, token)
 	for _, query := range []string{"kol_id=" + k.id, "following=1"} {
-		if got := pages("/api/v1/feed?"+query+"&", call{host: findHost, token: token}, "id", nil); got != order(47, 38, 20, 5, 15, 26, 49, 0) {
+		if got := pages("/api/v1/feed?"+query+"&", call{host: findHost, token: token}, folderIDs, nil); got != order(11, 15, 7, 6, 3, 8, 13, 0) {
 			t.Fatalf("%s: %s, want the newest first", query, got)
 		}
 	}
@@ -796,7 +758,7 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner, err := base64.RawURLEncoding.DecodeString(string(plain))
-	if err != nil || strings.Contains(string(inner), at[49].id) || strings.Contains(string(plain), "|") {
+	if err != nil || strings.Contains(string(inner), e.postOf(at[15])) || strings.Contains(string(plain), "|") {
 		t.Fatalf("the cursor tells %q", plain)
 	}
 	for _, bad := range []string{base64.RawURLEncoding.EncodeToString([]byte("2030-01-01T00:00:00Z|1")), cursor[:len(cursor)-3] + "AAA", base64.RawURLEncoding.EncodeToString([]byte("AAAA"))} {
@@ -804,99 +766,114 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
 	}
 	// One of the last page becomes the first of all.
-	got := pages("/api/v1/feed?", feed, "id", func() { e.change(at[5].folder, 1) })
-	if !strings.HasPrefix(got, order(49, 47, 38, 26, 20, 15, 0)) {
-		t.Fatalf("with a grade changed on the way: %s, want %s and then others", got, order(49, 47, 38, 26, 20, 15, 0))
+	got := pages("/api/v1/feed?", feed, folderIDs, func() { e.change(at[6], 1) })
+	if want := order(15, 13, 11, 8, 7, 3, 0); !strings.HasPrefix(got, want) {
+		t.Fatalf("with a grade changed on the way: %s, want %s and then others", got, want)
 	}
-	if got := strings.Split(pages("/api/v1/feed?", feed, "id", nil), ",")[0]; got != at[5].id {
-		t.Fatalf("the first is %s, want %s", got, at[5].id)
+	if got := strings.Split(pages("/api/v1/feed?", feed, folderIDs, nil), ",")[0]; got != at[6] {
+		t.Fatalf("the first is %s, want %s", got, at[6])
 	}
 }
 
-// AC98: who waits, why, and in which order.
+// AC98: who waits, why, and in which order: that of the clicks, however long it took to process the files since.
 func TestAC98_QueueRules(t *testing.T) {
 	e := newEnv(t)
-	k := e.newKol()
+	k, boss := e.newKol(), e.newStaff("admin")
 	next := func() { e.now = e.now.Add(time.Minute) }
-	fresh := func(name string) string {
-		next()
-		f := e.kolFolder(k, name)
-		e.kolPost(k, f, name, 0, 0)
-		return f
+	passed := func(name string) (folder, video string) {
+		folder, video = e.sent(k, name)
+		e.judge(folder, 3)
+		return folder, video
 	}
-	passed := func(name string) string { f := fresh(name); e.pass(f); return f }
-
-	edited, withVideo := passed("edited"), passed("video added")
-	first := fresh("new")
-	next()
-	e.addVideo(withVideo, "v", 5) // counts from its upload, the oldest of them
-	next()
-	e.edit(k, e.postOf(edited), "x", 0, 0)
-	next()
-	e.addVideo(withVideo, "v2", 5)
-	refused := fresh("refused")
-	e.judge(refused, 0)
-	next()
-	e.edit(k, e.postOf(refused), "x", 0, 0)
-	refusedAnew := fresh("refused, deleted, posted")
-	e.judge(refusedAnew, 0)
-	next()
-	e.repost(k, refusedAnew)
-	again := passed("deleted, posted")
-	next()
-	e.repost(k, again)
-	editRefused := passed("edit refused, deleted, posted")
-	e.edit(k, e.postOf(editRefused), "x", 0, 0)
-	e.judge(editRefused, 0)
-	next()
-	e.repost(k, editRefused)
-	down := passed("taken down, edited")
+	last := e.kolFolder(k, "made first, sent in last")
+	e.addVideo(last, "v", 5)
+	withVideo, _ := passed("video added")
+	edited, _ := passed("edited")
+	both, _ := passed("edited and video added")
+	hidden, _ := passed("hidden, video added")
+	e.hide(k, hidden, true)
+	down, _ := passed("taken down")
 	e.change(down, 0)
-	next()
-	e.edit(k, e.postOf(down), "x", 0, 0)
-	hidden := passed("hidden, video added")
-	e.kolDo(k, "PUT", "/posts/"+e.postOf(hidden)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	next()
+	refused, _ := e.sent(k, "refused")
+	e.judge(refused, 0)
+
+	var want []string
+	send := func(folder, kind string) {
+		next()
+		e.send(k, folder)
+		want = append(want, folder+":"+kind)
+	}
+	fresh := e.kolFolder(k, "new")
+	e.addVideo(fresh, "v", 5)
+	send(fresh, "new")
 	added := e.addVideo(hidden, "v", 5)
-
-	// Not in it: videos still being transcoded, a new version still being uploaded, a post that is not complete, nothing new.
-	transcoding := fresh("transcoding")
+	send(hidden, "videos")
+	e.edit(k, both, "x", 0, 0)
+	e.addVideo(both, "v", 5)
+	send(both, "edit")
+	send(refused, "again")
+	transcoding := e.kolFolder(k, "transcoding")
+	e.addVideo(transcoding, "done", 5)
 	busy := e.addVideo(transcoding, "v", 2)
-	uploading := passed("uploading")
-	e.addVideo(uploading, "v", 5)
-	e.edit(k, e.postOf(uploading), "x", 1, 1)
-	e.kolPost(k, e.kolFolder(k, "incomplete"), "", 1, 1)
-	passed("nothing new")
-	unposted := e.kolFolder(k, "no post")
-	e.addVideo(unposted, "v", 5)
-	e.desk("GET", "/queue/"+unposted, nil, http.StatusNotFound)
+	send(transcoding, "new")
+	e.addVideo(withVideo, "v", 5)
+	send(withVideo, "videos")
+	e.edit(k, edited, "x", 0, 0)
+	send(edited, "edit")
+	send(down, "again")
+	e.addVideo(last, "failed", 4)
+	send(last, "new")
 
-	want := []string{first + ":new", withVideo + ":videos", edited + ":edit", refused + ":again", refusedAnew + ":again", again + ":repost",
-		editRefused + ":repost", down + ":again", hidden + ":videos"}
-	if got := e.queue(k); got != strings.Join(want, " ") {
-		t.Fatalf("queue\n%s, want\n%s", got, strings.Join(want, " "))
+	// Not in it: what nobody has sent in, what is still being processed, and what has nothing left to judge.
+	draft := e.kolFolder(k, "draft")
+	e.addVideo(draft, "v", 5)
+	unsent, _ := passed("edited, not sent in")
+	e.edit(k, unsent, "x", 0, 0)
+	film, _ := e.sent(k, "film")
+	e.exec(`UPDATE posts SET status = 2, media_type = 2, media_count = 1 WHERE folder_id = ?`, film)
+	nothing, v := e.sent(k, "its only video failed")
+	e.exec(`UPDATE videos SET status = 4 WHERE id = ?`, v)
+	quiet, _ := passed("nothing new")
+	out := []string{draft, unsent, film, nothing, quiet}
+	expect := func(when string, want []string, absent ...string) {
+		t.Helper()
+		if got := e.queue(k); got != strings.Join(want, " ") {
+			t.Fatalf("%s: queue\n%s, want\n%s", when, got, strings.Join(want, " "))
+		}
+		for _, folder := range absent {
+			e.desk("GET", "/queue/"+folder, nil, http.StatusNotFound)
+			if it := e.item(folder); it["kind"] != nil || it["waiting_since"] != nil || it["publish_at"] != nil {
+				t.Fatalf("%s: %v does not wait", when, it)
+			}
+			e.desk("PUT", "/queue/"+folder, e.verdict(folder, 3, nil), http.StatusConflict)
+		}
 	}
+	i := slices.Index(want, transcoding+":new")
+	expect("one transcoding", slices.Concat(want[:i], want[i+1:]), append(out, transcoding)...)
+	next()
 	e.exec(`UPDATE videos SET status = 5 WHERE id = ?`, busy)
-	e.exec(`UPDATE posts SET status = 3 WHERE edit_of = ?`, e.postOf(uploading)) // failed, so the post itself counts again
-	if got := e.queue(k); got != strings.Join(append(want, transcoding+":new", uploading+":videos"), " ") {
-		t.Fatalf("queue %s", got)
+	expect("transcoded", want, out...)
+	if since := e.item(transcoding)["waiting_since"]; since == rfc(e.now) || since != e.post(k, transcoding)["sent_at"] {
+		t.Fatalf("it waits since %v", since)
 	}
+
 	// What was added to a hidden post does not bring it out.
-	e.pass(hidden)
-	if p := e.kolPostByFolder(k, hidden); p["status"] != 6.0 || e.videoRow(added) != "3" {
+	e.judge(hidden, 3)
+	if p := e.post(k, hidden); p["list"] != "hidden" || e.videoRow(added) != "3" {
 		t.Fatalf("the hidden post is %v, its video %s", p, e.videoRow(added))
 	}
-	boss := e.newStaff("admin")
+	version := e.item(fresh)["version"]
 	for _, stopped := range []bool{true, false} {
-		version := e.item(first)["version"]
 		e.staffDo("admin", boss, "PUT", "/kols/"+k.id+"/stopped", map[string]bool{"stopped": stopped}, http.StatusNoContent)
 		if got := e.queue(k); (got == "") != stopped {
 			t.Fatalf("stopped %v: queue %q", stopped, got)
 		}
 		if stopped {
-			e.desk("PUT", "/queue/"+first, map[string]any{"version": version, "grade": 4}, http.StatusNotFound)
+			e.desk("GET", "/queue/"+fresh, nil, http.StatusNotFound)
+			e.desk("PUT", "/queue/"+fresh, map[string]any{"version": version, "grade": 3}, http.StatusNotFound)
 		}
 	}
+	e.desk("PUT", "/queue/"+fresh, map[string]any{"version": version, "grade": 3}, http.StatusNoContent)
 }
 
 func TestRule_QueueSaysWhoLooks(t *testing.T) {
@@ -905,8 +882,8 @@ func TestRule_QueueSaysWhoLooks(t *testing.T) {
 	a, b := e.newStaff("review"), e.newStaff("review")
 	var f []string
 	for range 3 {
-		f = append(f, e.kolFolder(k, "f"))
-		e.kolPost(k, f[len(f)-1], "t", 0, 0)
+		folder, _ := e.sent(k, "f")
+		f = append(f, folder)
 	}
 	by := func(s staffAccount, at string) string {
 		t.Helper()
@@ -958,116 +935,147 @@ func TestRule_QueueSaysWhoLooks(t *testing.T) {
 	}
 	// It keeps nobody out.
 	by(a, f[0])
-	e.staffDo("review", b, "PUT", "/queue/"+f[0], e.verdict(f[0], 4, nil), http.StatusNoContent)
+	e.staffDo("review", b, "PUT", "/queue/"+f[0], e.verdict(f[0], 3, nil), http.StatusNoContent)
 }
 
-// How many folders were given 夯 today, in Beijing: verdicts on edits and on added videos do not count.
-func TestRule_TopOfToday(t *testing.T) {
+// AC128: how many verdicts the desk gave today, in Beijing, of each grade, by everybody.
+func TestAC128_TodayFigures(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
-	top := func(at time.Time) float64 {
+	today := func(at time.Time) (out [4]float64) {
 		t.Helper()
 		e.now = at
-		return e.desk("GET", "/queue", nil, http.StatusOK)["top"].(float64)
+		for i, n := range e.desk("GET", "/queue", nil, http.StatusOK)["today"].([]any) {
+			out[i] = n.(float64)
+		}
+		return out
 	}
 	midnight := time.Date(2026, 12, 27, 16, 0, 0, 0, time.UTC)
 	evening, tomorrow := midnight.Add(24*time.Hour-time.Second), midnight.Add(24*time.Hour)
-	others, othersTomorrow := top(evening), top(tomorrow) // the clock of other tests may be later
-	expect := func(when string, at time.Time, want float64) {
+	others, othersTomorrow := today(evening), today(tomorrow) // the clock of other tests may be later
+	expect := func(when string, want ...float64) {
 		t.Helper()
-		if got := top(at); got != want {
+		got, now := today(evening), midnight.Add(time.Hour)
+		for i := range got {
+			got[i] -= others[i]
+		}
+		if !slices.Equal(got[:], want) {
 			t.Fatalf("%s: %v, want %v", when, got, want)
 		}
+		e.now = now
 	}
-	yesterday, f, g := e.kolFolder(k, "yesterday"), e.kolFolder(k, "f"), e.kolFolder(k, "g")
-	for _, folder := range []string{yesterday, f, g} {
-		e.kolPost(k, folder, "t", 0, 0)
-	}
+	e.now = midnight.Add(-time.Minute)
+	yesterday, _ := e.sent(k, "yesterday")
+	f, v := e.sent(k, "f")
+	g, _ := e.sent(k, "g")
 	e.now = midnight.Add(-time.Second)
 	e.judge(yesterday, 1)
+	expect("a second before midnight", 0, 0, 0, 0)
 	e.now = midnight
+	e.judge(f, 0)
+	expect("at midnight", 1, 0, 0, 0)
+	e.send(k, f)
 	e.judge(f, 1)
-	expect("one", evening, others+1)
-	e.repost(k, f)
-	e.judge(f, 1)
-	expect("the same folder", evening, others+1)
-	e.judge(g, 2)
-	e.edit(k, e.postOf(g), "x", 0, 0)
-	e.judge(g, 1)
+	expect("the same folder again", 1, 1, 0, 0)
+	e.staffDo("review", e.newStaff("review"), "PUT", "/queue/"+g, e.verdict(g, 2, nil), http.StatusNoContent)
+	expect("somebody else", 1, 1, 1, 0)
+	e.edit(k, g, "x", 0, 0)
+	e.send(k, g)
+	e.judge(g, 3)
 	e.addVideo(g, "v", 5)
-	e.judge(g, 1)
-	expect("an edit and a video", evening, others+1)
-	e.change(g, 2)
+	e.send(k, g)
+	e.judge(g, 3)
+	expect("an edit and a video", 1, 1, 1, 2)
 	e.change(g, 1)
-	expect("changed to it", evening, others+2)
-	expect("the next day", tomorrow, othersTomorrow)
+	e.change(g, 0)
+	e.change(g, 2)
+	e.judgeVideo(v, "x", http.StatusNoContent)
+	e.judgeVideo(v, nil, http.StatusNoContent)
+	e.change(f, 0)
+	e.again(f, http.StatusNoContent)
+	expect("what was changed later", 1, 1, 1, 2)
+	if got := today(tomorrow); got != othersTomorrow {
+		t.Fatalf("the next day %v, want %v", got, othersTomorrow)
+	}
 }
 
-// AC99: a verdict counts for what the reviewer saw.
+// AC99 and AC115: a verdict counts for what the reviewer saw. Whether it was sent in once or twice is no part of that.
 func TestAC99_VerdictNeedsVersion(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
+	resend := func(f string, change func()) {
+		e.cancel(k, f)
+		change()
+		e.send(k, f)
+	}
+	remove := func(v string) { e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent) }
 	for _, c := range []struct {
 		name string
-		do   func(f, video string)
+		do   func(f, first, fresh string) // first is what users see when it is online
 		want int
 	}{
-		{"edited", func(f, _ string) { e.edit(k, e.postOf(f), "x", 0, 0) }, 409},
-		{"video deleted", func(_, v string) { e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent) }, 409},
-		{"another video ready", func(f, _ string) { e.addVideo(f, "v", 5) }, 409},
-		{"judged by somebody else", func(f, _ string) { e.judge(f, 0) }, 409},
-		{"posted again", func(f, _ string) { e.repost(k, f) }, 409},
-		{"post deleted", func(f, _ string) { e.deletePost(k, f) }, 404},
-		{"folder deleted", func(f, _ string) {
-			e.deletePost(k, f)
-			e.kolDo(k, "DELETE", "/folders/"+f, nil, http.StatusNoContent)
-		}, 404},
+		{"called back", func(f, _, _ string) { e.cancel(k, f) }, 409},
+		{"called back, edited, sent in", func(f, _, _ string) { resend(f, func() { e.edit(k, f, "x", 0, 0) }) }, 409},
+		{"called back, a video deleted, sent in", func(f, _, fresh string) { resend(f, func() { remove(fresh) }) }, 409},
+		{"called back, a video added, sent in", func(f, _, _ string) { resend(f, func() { e.addVideo(f, "v", 5) }) }, 409},
+		{"judged by somebody else", func(f, _, _ string) { e.judge(f, 0) }, 409},
+		{"called back, deleted", func(f, _, _ string) { e.cancel(k, f); e.kolDo(k, "DELETE", "/posts/"+f, nil, http.StatusNoContent) }, 404},
+		{"a video that users see deleted", func(_, first, _ string) { remove(first) }, 409},
+		{"called back, sent in as it was", func(f, _, _ string) { resend(f, func() {}) }, 204},
 	} {
 		for _, online := range []bool{false, true} {
-			f := e.kolFolder(k, "f")
-			video := e.addVideo(f, "v", 5)
-			e.kolPost(k, f, "t", 0, 0)
-			if online {
-				e.pass(f)
-				video = e.addVideo(f, "v2", 5)
+			if online && c.want == 404 || !online && strings.Contains(c.name, "users") {
+				continue
 			}
+			f := e.kolFolder(k, "f")
+			first := e.addVideo(f, "v", 5)
+			if online {
+				e.send(k, f)
+				e.judge(f, 3)
+				e.edit(k, f, "edit", 0, 0) // so that there still is something to judge without the new video
+			}
+			fresh := e.addVideo(f, "v2", 5)
+			e.send(k, f)
 			body := e.verdict(f, 1, nil)
-			c.do(f, video)
+			e.now = e.now.Add(time.Minute)
+			c.do(f, first, fresh)
 			state := func() string {
-				return e.text(`SELECT CONCAT(COALESCE((SELECT GROUP_CONCAT(id, ':', status, ':', COALESCE(grade, '')) FROM posts WHERE folder_id = ?), ''), '/',
-					COALESCE((SELECT GROUP_CONCAT(id, ':', status) FROM videos WHERE folder_id = ?), ''), '/', (SELECT COUNT(*) FROM verdicts WHERE folder_id = ?))`, f, f, f)
+				return e.text(`SELECT CONCAT(COALESCE((SELECT CONCAT(id, ':', status, ':', COALESCE(grade, '')) FROM posts WHERE folder_id = ?), ''), '/',
+					COALESCE((SELECT GROUP_CONCAT(id, ':', status) FROM videos WHERE folder_id = ?), ''), '/', (SELECT COUNT(*) FROM verdicts WHERE folder_id = ?), '/',
+					COALESCE((SELECT sent_at FROM folders WHERE id = ?), ''))`, f, f, f, f)
 			}
 			before := state()
 			e.desk("PUT", "/queue/"+f, body, c.want)
-			if after := state(); after != before {
+			if after := state(); (after == before) != (c.want != 204) {
 				t.Errorf("%s: %s became %s", c.name, before, after)
+			}
+			if c.want == 204 && e.post(k, f)["published_at"] != rfc(e.now) { // of the second click
+				t.Errorf("%s: published at %v, want %s", c.name, e.post(k, f)["published_at"], rfc(e.now))
 			}
 		}
 	}
 	// The same for the verdicts given later.
-	f := e.folderOfPost(e.published(k))
+	f, _ := e.sent(k, "f")
+	e.judge(f, 3)
 	body := e.verdict(f, 1, nil)
-	e.addVideo(f, "v", 5)
+	v := e.addVideo(f, "v", 5)
 	e.desk("PUT", "/folders/"+f+"/verdict", body, http.StatusConflict)
+	remove(v)
 	e.change(f, 0)
 	e.desk("POST", "/folders/"+f+"/again", map[string]any{"version": body["version"]}, http.StatusConflict)
 	e.desk("PUT", "/queue/"+f, e.verdict(f, 1, nil), http.StatusConflict) // nothing waits
-	f = e.folderOfPost(e.published(k))
-	body = e.verdict(f, 1, nil)
-	e.change(f, 0) // nothing but the status is different
-	e.desk("PUT", "/folders/"+f+"/verdict", body, http.StatusConflict)
+	e.desk("PUT", "/folders/"+f+"/verdict", body, http.StatusConflict)    // nothing but the status is different
 }
 
 func TestRule_TwoReviewersOneVerdict(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
 	for range 10 {
-		f := e.kolFolder(k, "f")
-		e.kolPost(k, f, "t", 0, 0)
+		f, _ := e.sent(k, "f")
 		var wg sync.WaitGroup
 		var codes [2]int
 		for i := range codes {
-			s, body := e.newStaff("review"), e.verdict(f, []int{0, 4}[i], nil)
+			s, body := e.newStaff("review"), e.verdict(f, []int{0, 3}[i], nil)
 			wg.Go(func() {
 				codes[i], _ = e.do(call{method: "PUT", path: "/api/v1/review/queue/" + f, token: s.token, body: body})
 			})
@@ -1079,40 +1087,13 @@ func TestRule_TwoReviewersOneVerdict(t *testing.T) {
 	}
 }
 
-// A video whose transcoding ends while a verdict is being written was not seen by the reviewer.
-func TestRule_TranscodeEndsDuringVerdict(t *testing.T) {
-	e := newEnv(t)
-	db := newFaultDB(t)
-	e.serve(db.DB)
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	seen, late := e.addVideo(f, "seen", 5), e.addVideo(f, "late", 2)
-	e.kolPost(k, f, "t", 0, 0)
-	body := e.verdict(f, 4, nil)
-	for i, before := range []string{"UPDATE posts SET status", "UPDATE posts SET published_at"} {
-		db.setFault(func(q string, _ []driver.NamedValue) (bool, error) {
-			if strings.HasPrefix(q, before) {
-				e.exec(`UPDATE videos SET status = 5 WHERE id = ? AND status = 2`, late)
-			}
-			return true, nil
-		})
-		e.desk("PUT", "/queue/"+f, body, http.StatusNoContent)
-		db.setFault(nil)
-		if e.videoRow(seen) != "3" || e.videoRow(late) != "5" || e.queue(k) != f+":videos" {
-			t.Fatalf("round %d: seen %s, late %s, queue %q", i, e.videoRow(seen), e.videoRow(late), e.queue(k))
-		}
-		seen, late = late, e.addVideo(f, "later", 2)
-		body = e.verdict(f, 4, nil)
-	}
-}
-
 // AC101: what is different from the last time somebody judged the folder.
 func TestAC101_ItemShowsChanges(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
 	f := e.kolFolder(k, "f")
 	a, b := e.addVideo(f, "a", 5), e.addVideo(f, "b", 5)
-	e.kolPost(k, f, "old words", 0, 0)
+	e.send(k, f)
 	changes := func(it map[string]any) string {
 		var out []string
 		for _, v := range it["videos"].([]any) {
@@ -1121,21 +1102,29 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 		return strings.Join(out, " ") + fmt.Sprint(" gone", it["videos_gone"])
 	}
 	it := e.item(f)
-	if it["kind"] != "new" || it["text"] != "old words" || it["text_before"] != nil || it["rejected"] != nil || it["live"] != nil || changes(it) != "a:<nil> b:<nil> gone[]" {
+	if it["kind"] != "new" || it["text"] != "text" || it["text_before"] != nil || it["rejected"] != nil || it["live"] != nil || changes(it) != "a:<nil> b:<nil> gone[]" {
 		t.Fatalf("the first time: %v", it)
 	}
-	e.pass(f)
+	e.judge(f, 3)
 	it = e.item(f)
-	if it["kind"] != nil || it["waiting_since"] != nil || it["live"].(map[string]any)["grade"] != 4.0 || changes(it) != "a:same b:same gone[]" {
+	if it["kind"] != nil || it["waiting_since"] != nil || it["live"].(map[string]any)["grade"] != 3.0 || changes(it) != "a:same b:same gone[]" {
 		t.Fatalf("nothing waits: %v", it)
 	}
 	e.kolDo(k, "DELETE", "/videos/"+b, nil, http.StatusNoContent)
 	e.addVideo(f, "c", 5)
-	e.repost(k, f) // the same comparison
-	it = e.item(f)
-	if it["kind"] != "repost" || it["text"] != "once more" || it["text_before"] != "old words" || changes(it) != "a:same c:new gone[b]" {
-		t.Fatalf("posted again: %v", it)
+	e.addVideo(f, "failed", 4) // which reviewers are not told
+	e.edit(k, f, "new words", 0, 0)
+	if it = e.item(f); it["text"] != "text" || it["text_before"] != nil {
+		t.Fatalf("not sent in: %v", it)
 	}
+	e.send(k, f)
+	it = e.item(f)
+	if it["kind"] != "edit" || it["text"] != "new words" || it["text_before"] != "text" || changes(it) != "a:same c:new gone[b]" {
+		t.Fatalf("edited: %v", it)
+	}
+	e.judge(f, 3)
+	e.change(f, 0)
+	e.send(k, f)
 	e.judge(f, 0)
 	e.kolDo(k, "PATCH", "/videos/"+a, map[string]string{"title": "renamed"}, http.StatusOK)
 	it = e.item(f)
@@ -1149,7 +1138,7 @@ func TestRule_ChangedPictures(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
 	k := we.newKol()
-	f := we.kolFolder(k, "f")
+	f := we.livePost(k, 1, 3)
 	pictures := func() string {
 		t.Helper()
 		it := we.item(f)
@@ -1164,29 +1153,34 @@ func TestRule_ChangedPictures(t *testing.T) {
 		}
 		return strings.Join(out, " ") + fmt.Sprint(" gone ", it["pictures_gone"])
 	}
-	id := we.livePost(k, f, 1, 3)
 	if got := pictures(); got != "same same same gone 0" {
 		t.Fatalf("unchanged: %s", got)
 	}
-	_, tokens := we.edit(k, id, "", 1, 3, 0, 2)
+	_, tokens := we.edit(k, f, "", 1, 3, 0, 2)
 	we.uploadAll(tokens, png, "")
+	if got := pictures(); got != "same same same gone 0" {
+		t.Fatalf("not sent in: %s", got)
+	}
+	we.send(k, f)
 	if got := pictures(); got != "same same new gone 1" {
 		t.Fatalf("edited: %s", got)
 	}
 
 	// A picture sent once more ends after the last one has completed the post and a reviewer has it before him.
-	g := we.kolFolder(k, "g")
-	_, tokens = we.kolPost(k, g, "", 1, 2)
+	post, tokens := we.kolPost(k, "g", "", 1, 2)
+	g := post["id"].(string)
+	we.addVideo(g, "v", 5)
 	we.uploadAll(tokens[:1], png, "")
 	var body map[string]any
 	we.static.OnPut = func(string) {
 		we.static.OnPut = nil
 		we.uploadAll(tokens[1:], png, "")
-		body = we.verdict(g, 4, nil)
+		we.send(k, g)
+		body = we.verdict(g, 3, nil)
 	}
 	we.uploadAll(tokens[:1], makeImage(t, "other.png", 30, 20), "")
 	we.desk("PUT", "/queue/"+g, body, http.StatusConflict)
-	we.pass(g)
+	we.judge(g, 3)
 }
 
 // AC102: the verdicts so far, and what can still be done about each.
@@ -1194,10 +1188,13 @@ func TestAC102_History(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
 	word := fmt.Sprint("w", k.id, "%") // which is no wildcard in a search
-	f := e.kolFolder(k, "folder "+word)
-	e.kolPost(k, f, "text "+word+" in it", 0, 0)
+	post, _ := e.kolPost(k, "folder "+word, "text "+word+" in it", 0, 0)
+	f := post["id"].(string)
+	e.addVideo(f, "v", 5)
+	e.send(k, f)
 	e.judge(f, 0)
-	e.edit(k, e.postOf(f), "other words", 0, 0)
+	e.edit(k, f, "other words", 0, 0)
+	e.send(k, f)
 	e.judge(f, 1)
 	find := func(query string) string {
 		t.Helper()
@@ -1220,12 +1217,12 @@ func TestAC102_History(t *testing.T) {
 			t.Errorf("%s: %q, want %q", query, got, want)
 		}
 	}
-	for _, bad := range []string{"grade=5", "grade=x", "cursor=!!", "limit=0"} {
+	for _, bad := range []string{"grade=4", "grade=x", "cursor=!!", "limit=0"} {
 		e.desk("GET", "/verdicts?"+bad, nil, http.StatusBadRequest)
 	}
 	e.change(f, 2)
 	e.change(f, 0)
-	e.desk("POST", "/folders/"+f+"/again", map[string]any{"version": e.item(f)["version"]}, http.StatusNoContent)
+	e.again(f, http.StatusNoContent)
 	if got := find("q=" + k.account); got != "change0画质差 change2<nil> "+both {
 		t.Fatalf("history %q", got)
 	}
@@ -1296,36 +1293,84 @@ func TestAC103_ReviewHls(t *testing.T) {
 	}
 }
 
-// AC104: users and KOLs never learn that there are grades.
+// AC104: users and KOLs never learn that there are grades. One of them has a badge that users see; its KOL is not told.
 func TestAC104_GradeNeverLeaves(t *testing.T) {
 	e := newEnv(t)
 	k, u := e.newKol(), e.createUser()
-	for grade := range 5 {
-		f := e.kolFolder(k, "f")
-		v := e.addVideo(f, "v", 5)
-		e.kolPost(k, f, "t", 0, 0)
+	token := e.discoverToken(u)
+	e.follow("PUT", k.id, token)
+	for grade := range 4 {
+		f, v := e.sent(k, "f")
 		e.judge(f, grade)
 		e.save(u.token, f)
+		saved := map[string]any{"from": e.post(k, f)["version"], "text": "x", "media_type": 0, "keep": []int{}}
 		for _, c := range []call{
-			{host: findHost, path: "/api/v1/feed"}, {host: findHost, path: "/api/v1/feed?kol_id=" + k.id}, {host: findHost, path: "/api/v1/kols/" + k.id},
+			{host: findHost, path: "/api/v1/feed"}, {host: findHost, path: "/api/v1/feed?kol_id=" + k.id}, {host: findHost, path: "/api/v1/feed?following=1", token: token},
+			{host: findHost, path: "/api/v1/kols/" + k.id}, {host: findHost, path: "/api/v1/follows", token: token},
 			{path: "/api/v1/saves", token: u.token}, {path: "/api/v1/folders/" + f, token: u.token}, {path: "/api/v1/saves/" + f + "/videos", token: u.token},
-			{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts", token: k.token}, {path: "/api/v1/kol/folders", token: k.token},
-			{path: "/api/v1/kol/folders/" + f + "/videos", token: k.token}, {path: "/api/v1/kol/stats?by=day", token: k.token},
-			{method: "PUT", path: "/api/v1/kol/posts/" + e.postOf(f), token: k.token, body: map[string]any{"text": "x", "media_type": 0, "media_count": 0, "keep": []int{}}},
+			{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts/" + f, token: k.token}, {path: "/api/v1/kol/posts/counts", token: k.token},
+			{path: "/api/v1/kol/posts?list=published", token: k.token}, {path: "/api/v1/kol/posts?list=rejected", token: k.token},
+			{path: "/api/v1/kol/folders/" + f + "/videos", token: k.token},
+			{method: "PUT", path: "/api/v1/kol/posts/" + f + "/pinned", token: k.token, body: map[string]bool{"pinned": true}},
+			{method: "PUT", path: "/api/v1/kol/posts/" + f, token: k.token, body: saved},
 			{method: "PATCH", path: "/api/v1/kol/videos/" + v, token: k.token, body: map[string]string{"title": "x"}},
 		} {
 			if c.method == "" {
 				c.method = "GET"
 			}
 			w := e.raw(c)
-			if w.Code >= 400 && !(grade == 0 && c.path == "/api/v1/folders/"+f || grade == 0 && strings.HasPrefix(c.path, "/api/v1/saves/")) {
+			if w.Code >= 400 && !(grade == 0 && strings.Contains(c.path, "/"+f) && c.token == u.token) {
 				t.Fatalf("%s = %d %s", c.path, w.Code, w.Body)
 			}
-			if body := w.Body.String(); strings.Contains(body, "grade") || strings.Contains(body, "rank") {
+			body := w.Body.String()
+			if strings.Contains(body, "grade") || strings.Contains(body, "rank") || c.host != findHost && strings.Contains(body, "badge") {
 				t.Fatalf("%s tells: %s", c.path, body)
 			}
 		}
 	}
+}
+
+// AC127: the highest grade has a badge wherever users see the post, and the other two look the same.
+func TestAC127_Badge(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	token := e.discoverToken(e.createUser())
+	e.follow("PUT", k.id, token)
+	var f [3]string
+	e.now = e.now.Add(120 * 24 * time.Hour) // later than what other tests leave behind
+	for i := range f {
+		f[i], _ = e.sent(k, "f")
+		e.judge(f[i], i+1)
+	}
+	expect := func(when, want string) {
+		t.Helper()
+		for _, query := range []string{"", "&following=1", "&kol_id=" + k.id} {
+			_, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?limit=3" + query, token: token})
+			badges := map[string]any{}
+			for _, p := range out["items"].([]any) {
+				p := p.(map[string]any)
+				badge, there := p["badge"]
+				if !there {
+					t.Fatalf("%v has no badge at all", p)
+				}
+				badges[p["folder"].(map[string]any)["id"].(string)] = badge
+			}
+			if got := fmt.Sprint(badges[f[0]], " ", badges[f[1]], " ", badges[f[2]]); len(badges) != 3 || got != want {
+				t.Fatalf("%s, %q: %s of %v, want %s", when, query, got, badges, want)
+			}
+		}
+	}
+	expect("judged", "top <nil> <nil>")
+	e.change(f[0], 3)
+	expect("another grade", "<nil> <nil> <nil>")
+	e.change(f[0], 1)
+	expect("and the old one", "top <nil> <nil>")
+	for i, grade := range []int{2, 1} { // an edit is judged anew
+		e.edit(k, f[i], "x", 0, 0)
+		e.send(k, f[i])
+		e.judge(f[i], grade)
+	}
+	expect("edited", "<nil> top <nil>")
 }
 
 // AC108: a dot for a post that is new to its followers, and not for anything done to an old one.
@@ -1333,7 +1378,7 @@ func TestAC108_FollowDot(t *testing.T) {
 	e := newEnv(t)
 	k, quiet, u := e.newKol(), e.newKol(), e.createUser()
 	token := e.discoverToken(u)
-	old := e.folderOfPost(e.published(k))
+	old := e.published(k)
 	for _, k := range []kolAccount{quiet, k} {
 		e.now = e.now.Add(time.Minute)
 		if st, out := e.follow("PUT", k.id, token); st != http.StatusNoContent {
@@ -1365,27 +1410,23 @@ func TestAC108_FollowDot(t *testing.T) {
 	expect("just followed", none)
 	later()
 	e.addVideo(old, "v", 5)
-	e.pass(old)
+	e.pass(k, old)
 	expect("a video added", none)
-	e.edit(k, e.postOf(old), "x", 0, 0)
-	e.pass(old)
+	e.edit(k, old, "x", 0, 0)
+	e.pass(k, old)
 	expect("edited", none)
 	e.change(old, 0)
-	e.change(old, 4)
-	expect("taken down and back", none)
-	e.repost(k, old)
-	e.pass(old)
-	expect("posted again", none)
+	e.change(old, 3)
+	expect("taken down and put back", none)
 
 	later()
-	f := e.kolFolder(quiet, "f")
-	e.kolPost(quiet, f, "t", 0, 0)
+	f, _ := e.sent(quiet, "f")
 	expect("sent in", none)
-	e.pass(f)
+	e.judge(f, 3)
 	expect("passed", "k:false quiet:true")
-	e.kolDo(quiet, "PUT", "/posts/"+e.postOf(f)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	e.hide(quiet, f, true)
 	expect("hidden", none)
-	e.kolDo(quiet, "PUT", "/posts/"+e.postOf(f)+"/hidden", map[string]bool{"hidden": false}, http.StatusOK)
+	e.hide(quiet, f, false)
 	later()
 	e.kolPage(quiet.id, "") // somebody else looks
 	stranger := e.createUser()
@@ -1397,22 +1438,20 @@ func TestAC108_FollowDot(t *testing.T) {
 	e.kolPage(quiet.id, token)
 	expect("looked", none)
 	later()
-	g := e.kolFolder(quiet, "g")
-	e.kolPost(quiet, g, "t", 0, 0)
+	g, _ := e.sent(quiet, "g")
 	e.judge(g, 0)
 	expect("turned down", none)
-	e.edit(quiet, e.postOf(g), "better", 0, 0)
-	e.pass(g)
+	e.edit(quiet, g, "better", 0, 0)
+	e.pass(quiet, g)
 	expect("passed the second time", "k:false quiet:true")
 
 	// What counts is when it passed: the publish time is from before the visit.
-	h := e.kolFolder(quiet, "h")
-	e.kolPost(quiet, h, "t", 0, 0)
+	h, _ := e.sent(quiet, "h")
 	later()
 	e.kolPage(quiet.id, token)
 	expect("looked while it waited", none)
 	later()
-	e.pass(h)
+	e.judge(h, 3)
 	expect("passed after the visit", "k:false quiet:true")
 }
 
@@ -1430,9 +1469,8 @@ func TestAC88_StopKolAndVerdict(t *testing.T) {
 	}
 	for range 10 {
 		k := e.newKol()
-		f := e.kolFolder(k, "f")
-		e.kolPost(k, f, "t", 0, 0)
-		body := e.verdict(f, 4, nil)
+		f, _ := e.sent(k, "f")
+		body := e.verdict(f, 3, nil)
 		var wg sync.WaitGroup
 		wg.Go(func() { stop(k, true, true) })
 		var st int
@@ -1446,8 +1484,10 @@ func TestAC88_StopKolAndVerdict(t *testing.T) {
 	}
 
 	k, u := e.newKol(), e.createUser()
-	shown, hidden := e.folderOfPost(e.published(k)), e.folderOfPost(e.published(k))
-	e.kolDo(k, "PUT", "/posts/"+e.postOf(hidden)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
+	shown := e.published(k)
+	hidden, _ := e.sent(k, "hidden")
+	e.judge(hidden, 3)
+	e.hide(k, hidden, true)
 	v := e.addPlayableVideo(shown, 1)
 	e.setExpiry(u.id, e.now.Add(24*time.Hour))
 	e.save(u.token, shown)
@@ -1481,12 +1521,12 @@ func TestAC88_StopKolAndVerdict(t *testing.T) {
 	e.judgeVideo(v, nil, http.StatusNoContent)
 	watches("one video judged")
 	e.change(hidden, 0)
-	e.desk("POST", "/folders/"+hidden+"/again", map[string]any{"version": e.item(hidden)["version"]}, http.StatusNoContent)
+	e.again(hidden, http.StatusNoContent)
 	if got := e.queue(k); got != "" {
 		t.Fatalf("a stopped KOL's %s waits", got)
 	}
 	stop(k, false, false)
-	if got := statuses(k); got != "5,4" || e.feedIDs("?kol_id="+k.id) != e.postOf(shown) || e.queue(k) != hidden+":again" {
+	if got := statuses(k); got != "5,7" || e.feedIDs("?kol_id="+k.id) != shown || e.queue(k) != hidden+":again" {
 		t.Fatalf("back: %s, queue %s", got, e.queue(k))
 	}
 }
