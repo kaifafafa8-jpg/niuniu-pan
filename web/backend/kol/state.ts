@@ -50,29 +50,29 @@ export function ofPost(p: KolPost): Line[] {
 
 // Of the videos: what they lack, or what the reviewers wait for.
 export function lacking(p: KolPost): Line | null {
-  const { failed, uploading, processing, refused } = p.videos
+  const { uploading, processing, failed, refused } = p.videos
   if (p.sent_at) return processing ? { text: `${processing} 个视频处理中，转好后开始审核` } : null
-  if (p.todo === 'video_failed') return { text: `${failed} 个视频处理失败。删掉它，才能提交。`, tone: 'err' }
   if (p.todo === 'video_uploading') {
     const lost = uploading - (here.get(p.id)?.videos ?? 0)
-    return lost > 0 ? { text: `${lost} 个视频没传完。`, tone: 'err' } : { text: `${uploading} 个视频还在上传，传完就能提交。` }
+    return lost > 0 ? { text: `${lost} 个视频没传完，续传或删除后才能提交。`, tone: 'err' } : { text: `${uploading} 个视频还在上传，传完就能提交。` }
   }
-  if (p.todo === 'no_video') return { text: refused ? '没有能提交的视频，至少再传 1 个。' : '还没有视频，至少传 1 个。' }
+  if (p.todo === 'no_video') return { text: refused + failed ? '没有能提交的视频，至少再传 1 个。' : '还没有视频，至少传 1 个。' }
   return null
 }
 
 // tab: where on the page of the folder these videos are.
 export function ofVideos(p: KolPost): (Line & { tab: Tab })[] {
-  const { processing, fresh, refused } = p.videos, n = processing + fresh, tab = p.sent_at ? 'waiting' : 'todo', rest = lacking(p)
+  const { processing, fresh, failed, refused } = p.videos, n = processing + fresh, tab = p.sent_at ? 'waiting' : 'todo', rest = lacking(p)
   return [
     ...(n ? [p.sent_at ? { text: `有 ${n} 个视频待审核`, tab } as const : { text: `有 ${n} 个视频待提交审核`, tone: 'todo', tab } as const] : []),
     ...(rest ? [{ ...rest, tab } as const] : []),
+    ...(failed ? [{ text: `${failed} 个视频处理失败，需要重新上传`, tone: 'err', tab: 'failed' } as const] : []),
     ...(refused ? [{ text: `有 ${refused} 个未通过视频`, tone: 'err', tab: 'refused' } as const] : []),
   ]
 }
 
 export const tabOf = (v: KolVideo, p?: KolPost): Tab =>
-  v.status === 3 ? 'live' : v.status === 6 ? 'refused' : p?.sent_at && [2, 5].includes(v.status) ? 'waiting' : 'todo'
+  v.status === 3 ? 'live' : v.status === 6 ? 'refused' : v.status === 4 ? 'failed' : p?.sent_at && [2, 5].includes(v.status) ? 'waiting' : 'todo'
 
 // Whether there is something new that the KOL may send in, now or once nothing is missing.
 export const unsent = (p: KolPost) => !p.sent_at && p.todo !== 'nothing'

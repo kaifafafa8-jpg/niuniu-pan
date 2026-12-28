@@ -55,12 +55,12 @@ const inTab = (t?: Tab) => videos.value.filter(v => tabOf(v, post.value) === t)
 const shown = computed(() => inTab(tab.value))
 watchEffect(() => {
   if (!read.value || tab.value || route.params.id !== props.id) return
-  router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused'] as const).find(t => inTab(t).length) ?? 'todo' } })
+  router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused', 'failed'] as const).find(t => inTab(t).length) ?? 'todo' } })
 })
 const go = (t: Tab) => void (inTab(t).length && router.replace({ query: { tab: t } }))
 const sendIn = (p: KolPost) => submit(p).then(() => go('waiting'))
 const takeBack = (p: KolPost) => cancel(p).then(() => go('todo'))
-const none = { live: '还没有已发布的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。' }
+const none = { live: '还没有已发布的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。', failed: '没有处理失败的视频。' }
 
 // The words of the list about the post, and why it cannot be sent in where that is about the videos.
 const state = computed(() => {
@@ -89,7 +89,7 @@ function uploaded(id: string) {
 
 const status = (v: KolVideo): { text: string | null; tone?: string } =>
   v.status === 6 ? { text: v.reason, tone: 'err' }
-    : v.status === 4 ? { text: '失败，删除后重新上传', tone: 'err' }
+    : v.status === 4 ? { text: '处理失败，需要重新上传', tone: 'err' }
       : post.value?.sent_at ? { text: v.status === 2 ? '视频处理中' : '待审核' }
         : v.status === 2 ? { text: '转码中' } : { text: '待提交审核', tone: 'todo' }
 
@@ -171,10 +171,11 @@ async function pickCover(v: KolVideo, ev: Event) {
 
 // Reordering works on a copy of the whole folder (the server takes the full order at once), so list
 // reloads while sorting cannot disturb a drag. Each drop saves at once; a refused save means the folder
-// changed elsewhere, and the copy is rebuilt from the server. Videos that were turned down are not shown
-// but keep their places: a reviewer may still let one pass.
+// changed elsewhere, and the copy is rebuilt from the server. Videos that were turned down, or could not
+// be processed, are not shown but keep their places: a reviewer may still let one pass.
 let whole: KolVideo[] = []
-const movable = computed(() => videos.value.filter(v => v.status !== 6))
+const fixed = (v: KolVideo) => v.status === 4 || v.status === 6
+const movable = computed(() => videos.value.filter(v => !fixed(v)))
 function copy() {
   whole = videos.value
   order.value = [...movable.value]
@@ -198,7 +199,7 @@ async function saveOrder() {
   error.value = ''
   const moved = order.value.values()
   try {
-    await api('PUT', `/folders/${props.id}/video-order`, { video_ids: whole.map(v => (v.status === 6 ? v : moved.next().value!).id) })
+    await api('PUT', `/folders/${props.id}/video-order`, { video_ids: whole.map(v => (fixed(v) ? v : moved.next().value!).id) })
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '文件夹里的视频有变化，已刷新，请重新调整' : errorText(e)
     await all()
@@ -264,10 +265,12 @@ const film = ref<KolVideo>() // plays in a dialog, whatever happens to the table
       <template v-if="read && tab">
         <div class="tabs">
           <RouterLink v-for="t in names" :key="t" :to="{ query: { tab: t } }" :class="{ on: t === tab }">
-            {{ tabs[t] }}<b v-if="inTab(t).length" :class="{ err: t === 'refused' }">{{ inTab(t).length }}</b>
+            {{ tabs[t] }}<b v-if="inTab(t).length" :class="{ err: t === 'refused' || t === 'failed' }">{{ inTab(t).length }}</b>
           </RouterLink>
         </div>
         <p v-if="tab === 'refused'" class="muted">未通过的视频用户看不到，也不会再次送审，不影响提交。只能播放和删除；要再发，重新上传。</p>
+        <p v-if="tab === 'failed'" class="muted">这些视频没有处理成功（超过 24 小时没传完的也在这里），不会送审，用户看不到。重新上传一个，再把这里的删掉。</p>
+        <p v-if="tab === 'failed' && post?.sent_at" class="muted">审核期间不能上传：等出结论后再传，或者先取消送审（再提交要重新排队）。</p>
         <div v-if="shown.length" class="scroll"><table>
           <tr><th>封面</th><th>标题</th><th v-if="tab !== 'live'">{{ tab === 'refused' ? '原因' : '状态' }}</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
           <tr v-for="v in shown" :key="v.id">
@@ -294,8 +297,8 @@ const film = ref<KolVideo>() // plays in a dialog, whatever happens to the table
             <td class="muted narrow">{{ time(v.created_at) }}</td>
             <td class="actions">
               <button v-if="[3, 5, 6].includes(v.status)" @click="film = v">播放</button>
-              <label v-if="tab !== 'refused'" class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
-              <button v-if="tab !== 'refused'" @click="rename(v)">改名</button>
+              <label v-if="tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
+              <button v-if="tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
               <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>
             </td>
           </tr>
