@@ -225,15 +225,14 @@ func (h *Handler) folder(w http.ResponseWriter, r *http.Request, queued bool) {
 		err = ErrNotFound
 	}
 	var saves int
-	var first *time.Time
 	if err == nil {
-		saves, first, err = h.Store.Facts(r.Context(), folderID)
+		saves, err = h.Store.Saves(r.Context(), folderID)
 	}
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, h.item(f, last, latest, saves, first))
+	httpx.WriteJSON(w, http.StatusOK, h.item(f, last, latest, saves))
 }
 
 // change says whether something was there the last time the folder was judged; nil when there was no last time.
@@ -248,7 +247,7 @@ func change(last *verdict, seen bool) *string {
 	return &word
 }
 
-func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.Time) item {
+func (h *Handler) item(f *folder, last, latest *verdict, saves int) item {
 	j := f.subject()
 	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Status: f.Post.Status, Saves: saves,
 		Again: f.again(last), Text: j.Text, Folder: f.Name, Pictures: []picture{}, Videos: []itemVideo{}, VideosGone: []string{}}
@@ -291,7 +290,7 @@ func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.
 			out.Hidden = &hidden
 		}
 	case f.ready():
-		out.PublishAt = f.publishAt(first)
+		out.PublishAt = f.publishAt()
 	}
 	for _, v := range f.Videos {
 		out.Videos = append(out.Videos, itemVideo{id(v.ID), v.Title, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(last, last.saw(v.ID)), v.Reason})

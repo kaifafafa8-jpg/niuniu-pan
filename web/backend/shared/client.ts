@@ -47,34 +47,44 @@ type Page<T> = { items: T[]; next_cursor: string | null }
 const pagePath = (path: string, cursor: string | null) =>
   `${path}${path.includes('?') ? '&' : '?'}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 
-// pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen, so polling
-// and actions refresh what is seen; again starts over, after a change of what path asks for. Loads may overlap
-// (a poll tick and an action) and answer out of order, so only the newest one is applied.
-export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>) {
-  const more = ref(false)
-  let pages = 1
+// newest makes a function that reads and shows the answer. Reads may overlap (a poll tick and an action) and answer out of
+// order: only the one begun last is shown, and whoever waits for an earlier one waits for that.
+export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: (answer: T) => void, error: Ref<string>) {
   let seq = 0
   let latest = Promise.resolve()
-  async function read(n: number) {
+  async function go(n: number): Promise<void> {
+    const overtaken = () => n !== seq
     try {
-      const out: T[] = []
-      let cursor: string | null = null
-      for (let i = 0; i < pages; i++) {
-        const page: Page<T> = await api('GET', pagePath(path(), cursor))
-        // Superseded: stop reading, and let the caller wait for the load that will be applied.
-        if (n !== seq) return latest
-        out.push(...page.items)
-        cursor = page.next_cursor
-        if (!cursor) break
-      }
-      items.value = out
-      more.value = cursor !== null
+      const answer = await read(overtaken)
+      if (overtaken()) return latest
+      show(answer)
     } catch (e) {
-      if (n !== seq) return latest
+      if (overtaken()) return latest
       error.value = errorText(e)
     }
   }
-  const load = () => (latest = read(++seq))
+  return () => (latest = go(++seq))
+}
+
+// pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen, so polling
+// and actions refresh what is seen; again starts over, after a change of what path asks for.
+export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>) {
+  const more = ref(false)
+  let pages = 1
+  const load = newest(async overtaken => {
+    const out: T[] = []
+    let cursor: string | null = null
+    for (let i = 0; i < pages; i++) {
+      const page: Page<T> = await api('GET', pagePath(path(), cursor))
+      out.push(...page.items)
+      cursor = page.next_cursor
+      if (!cursor || overtaken()) break
+    }
+    return { out, cursor }
+  }, ({ out, cursor }) => {
+    items.value = out
+    more.value = cursor !== null
+  }, error)
   // next shows one more page; all shows every page (new videos are appended at the end of a folder).
   const next = () => (pages++, load())
   const all = () => ((pages = Infinity), load())

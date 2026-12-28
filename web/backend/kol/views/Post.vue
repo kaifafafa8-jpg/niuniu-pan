@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, api, errorText, pager, poll, remove as del, type Upload } from '../../shared/client'
+import { ApiError, api, errorText, newest, pager, poll, remove as del, type Upload } from '../../shared/client'
 import { rename as askName, sure } from '../../shared/Ask.vue'
 import { bytes, duration, time } from '../../shared/format'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
@@ -29,15 +29,10 @@ const on = actions(() => load())
 const { said, error, act } = on
 // Every page of them: the numbers on the tabs and the sorting need them all.
 const { all } = pager<KolVideo>(() => `/folders/${props.id}/videos`, videos, error)
-async function readPost() {
-  try {
-    const p = await api<KolPost>('GET', `/posts/${props.id}`)
-    seen([p])
-    post.value = p
-  } catch (e) {
-    error.value = errorText(e)
-  }
-}
+const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => {
+  seen([p])
+  post.value = p
+}, error)
 const read = ref(false) // both, at least once
 async function load() {
   await Promise.all([all(), readPost()])
@@ -74,9 +69,9 @@ const hint = computed(() =>
   sorting.value ? (saving.value ? '保存中…' : '按住左侧把手拖动，松手即保存。用户看到的默认顺序就是这个顺序。')
     : post.value?.sent_at ? '审核期间不能改正文、不能加视频、不能删还没审的视频。要改，先取消送审。'
       : 'mp4、mov、mkv、webm，单个不超过 4GB，可多选。上传时不要关这个页面。')
-const editing = ref(false)
+const editing = ref<KolPost>() // as it was when the KOL opened the form: this page reads it again behind the form
 function saved(text: string) {
-  editing.value = false
+  editing.value = undefined
   act(async () => {}, text)
 }
 
@@ -229,7 +224,7 @@ const gone = () => router.replace({ path: '/posts', query: { list: post.value!.l
     <RouterLink :to="{ path: '/posts', query: { list: post?.list } }" class="back">‹ 返回帖子列表</RouterLink>
     <div class="row head">
       <h2>帖子详情</h2>
-      <span v-if="post" class="row end"><PostActions :post="post" :on="on" :gone="gone" @edit="editing = true" @sent="go($event ? 'waiting' : 'todo')" /></span>
+      <span v-if="post" class="row end"><PostActions :post="post" :on="on" :gone="gone" @edit="editing = post" @sent="go($event ? 'waiting' : 'todo')" /></span>
     </div>
     <p v-if="error" class="err" role="status">{{ error }}</p>
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
@@ -308,7 +303,7 @@ const gone = () => router.replace({ path: '/posts', query: { list: post.value!.l
   </section>
 
   <Look v-if="look" v-bind="look" @close="look = undefined" />
-  <PostForm v-if="editing" :post="post" @saved="saved" @close="editing = false, load()" />
+  <PostForm v-if="editing" :post="editing" @saved="saved" @close="editing = undefined, load()" />
 </template>
 
 <style>

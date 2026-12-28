@@ -217,7 +217,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
         <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
       </div>
       <div v-else class="verdict">
-        <button v-for="g in grades" :key="g.grade" class="grade" :class="{ was: desk && item.live?.grade === g.grade }" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused || !!item.kind)" @click="judge(g.grade)">
+        <button v-for="g in grades" :key="g.grade" class="grade" :class="{ was: desk && item.live?.grade === g.grade }" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused)" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
           <small>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>

@@ -24,7 +24,7 @@ async function act(what: () => Promise<unknown>, said: string) {
     failed.value = false
     refresh()
   } catch (e) {
-    message.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有改成：这条刚有变化，或者已经是这样了，现在是最新的；KOL 已停用的要先恢复账号' : errorText(e)
+    message.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有改成：这条刚有变化，或者已经是这样了，现在是最新的。KOL 已停用的，要先恢复账号；有新的一版在等审核的，要到【待审核】里审' : errorText(e)
     failed.value = true
   }
   await load().catch(() => {}) // what went wrong is on the screen already

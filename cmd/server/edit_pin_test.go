@@ -508,6 +508,14 @@ func TestAC45_FailedEditLeavesPost(t *testing.T) {
 	we.waitNoFiles(we.postPrefix(failed))
 	st, out := we.do(call{method: "DELETE", path: "/api/v1/kol/posts/" + f + "/draft", token: k.token})
 	expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
+	we.edit(k, f, "the same pictures", 1, 2, 0, 1)
+	kept := we.postPrefix(we.draftOf(f))
+	if n := len(we.static.Keys(kept)); n != 4 {
+		t.Fatalf("a draft that keeps 2 pictures has %d files", n)
+	}
+	we.kolDo(k, "DELETE", "/posts/"+f+"/draft", nil, http.StatusOK)
+	we.waitNoFiles(kept)
+	we.expectUntouched(k, f, before, nil)
 }
 
 // AC119: a post whose files failed stays with its KOL, who chooses only the bad one again; the others keep their places.
@@ -617,27 +625,32 @@ func TestRule_SaveDraftKeepsOldOnFailure(t *testing.T) {
 		}
 
 		// Between the copy and the end somebody has been quicker: it is not a failure, it has come too late.
-		late := func(when string, other func()) {
+		late := func(when string) {
 			t.Helper()
-			e.static.PutErr = func(string) error { e.static.PutErr = nil; other(); return nil }
 			st, out := e.tryEdit(k, f, version, "late", 1, []any{0, 1, 2})
 			expectErr(t, st, out, http.StatusConflict, "INVALID_STATE")
 			before, _ = view(f)
 			same(when)
 		}
 		v := e.addVideo(f, "v", 5)
-		late("sent in", func() { e.send(k, f) })
+		db.setFault(beforeLock(func() { e.send(k, f) }))
+		late("sent in")
 		e.cancel(k, f)
-		late("a file sent once more", func() {
+		db.setFault(beforeLock(func() {
 			e.exec(`UPDATE posts SET media_sizes = JSON_SET(media_sizes, '$[1].hash', 'other') WHERE id = ?`, version)
-		})
+		}))
+		late("a file sent once more")
 		e.exec(`DELETE FROM videos WHERE id = ?`, v)
-		late("saved in another tab, and the files to copy are gone", func() {
+		save := func() {
 			p, _ := e.edit(k, f, "sooner", 1, 3, 0, 1, 2)
 			e.waitNoFiles(e.postPrefix(version))
 			version = p["version"].(string)
 			_, files = view(f)
-		})
+		}
+		db.setFault(beforeLock(save))
+		late("saved in another tab")
+		e.static.PutErr = func(string) error { e.static.PutErr = nil; save(); return nil }
+		late("saved in another tab, and the files to copy are gone")
 
 		// The save has gone through, only its answer is lost.
 		db.setFault(failOnce(commit, true))

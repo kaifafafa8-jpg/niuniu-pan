@@ -17,6 +17,7 @@ class Api {
   at: string | null = '' // what the page said last that the reviewer has in front of him
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
   taken = '' // the folder that another reviewer tells the server of just before this one does
+  down = false // in 已审记录: taken down by a reviewer, and a new video waits
 
   told = false
   asked = 0
@@ -47,7 +48,7 @@ class Api {
       if (!waiting) return url.pathname.endsWith('/verdicts') ? answer(200, { items: [], next_cursor: null }) : answer(404, { error: { code: 'NOT_FOUND', message: '' } })
       return answer(200, {
         id, version: waiting[1], kind: 'new', kol: { id: '7', name: 'KOL', avatar_url: null }, waiting_since: '2026-01-01T00:00:00Z', publish_at: '2026-01-01T00:00:00Z',
-        ...(url.pathname.includes('/folders/') ? { kind: null, status: 5, live: { grade: 2, published_at: '2026-01-01T00:00:00Z' } } : { status: 4, live: null }), hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: [], videos_gone: [],
+        ...(this.down ? { kind: 'again', status: 7, live: null } : url.pathname.includes('/folders/') ? { kind: null, status: 5, live: { grade: 2, published_at: '2026-01-01T00:00:00Z' } } : { status: 4, live: null }), hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: [], videos_gone: [],
       })
     })
   }
@@ -289,4 +290,16 @@ test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
   api.slow[0]()
   await expect(page.getByText('已改为 顶级')).toBeVisible()
   await expect(page.getByRole('button', { name: 'NPC' })).toBeEnabled()
+})
+
+// AC121: only a new version of the post in the queue stands in the way, and that the server knows.
+test('AC121_被错下架_又有新视频在等审核_可以马上恢复', async ({ page, api }) => {
+  api.down = true
+  await page.goto('/#/folders/1')
+  await expect(words(page)).toHaveText('第 1 条')
+  await expect(page.getByText('要到【待审核】里审')).toBeVisible()
+  await page.clock.runFor(500)
+  await page.getByRole('button', { name: 'NPC' }).click()
+  await expect(page.getByText('已改为 NPC')).toBeVisible()
+  expect(api.puts).toMatchObject([{ id: '1', body: { grade: 3 } }])
 })

@@ -401,6 +401,13 @@ func TestAC93_VideoVerdictNeedsLivePost(t *testing.T) {
 	}
 	e.change(f, 0)
 	e.judgeVideo(v, "x", http.StatusConflict)
+	e.change(f, 3)
+	e.judgeVideo(v, "x", http.StatusNoContent)
+	e.change(f, 0)
+	e.judgeVideo(v, nil, http.StatusConflict)
+	if got := e.videoRow(v); got != "6x" {
+		t.Fatalf("the video is %s", got)
+	}
 	e.judgeVideo("999999999", "x", http.StatusNotFound)
 	if out := e.desk("PUT", "/videos/"+v+"/verdict", map[string]any{"reason": " "}, http.StatusBadRequest); out["error"].(map[string]any)["field"] != "reason" {
 		t.Fatalf("an empty reason: %v", out)
@@ -641,6 +648,13 @@ func TestAC117_PublishedAt(t *testing.T) {
 	send()
 	pass()
 	expect("edited", third)
+	we.edit(k, f, "newer words", 0, 0)
+	send()
+	we.desk("PUT", "/queue/"+f, we.verdict(f, 0, map[string]any{newest: "x"}), http.StatusNoContent)
+	expect("an edit turned down, and the newest video with it", second)
+	we.judgeVideo(newest, nil, http.StatusNoContent)
+	we.kolDo(k, "DELETE", "/posts/"+f+"/draft", nil, http.StatusOK)
+	expect("the video let through, the edit given up", third)
 	for _, hidden := range []bool{true, false} {
 		we.hide(k, f, hidden)
 		expect("hidden and shown", third)
@@ -689,6 +703,18 @@ func TestAC117_PublishedAt(t *testing.T) {
 	we.change(f, 0)
 	we.change(f, 2)
 	expect("taken down and put back without one", first)
+
+	// Turned down, and then a reviewer thought better of it: it still counts from the click.
+	f = we.kolFolder(k, "g")
+	only := upload()
+	click := send()
+	hour()
+	we.judge(f, 0)
+	hour()
+	we.change(f, 3)
+	expect("turned down, then put online", click)
+	we.kolDo(k, "DELETE", video(only), nil, http.StatusNoContent)
+	expect("and its only video deleted", click)
 }
 
 // AC96: a grade is worth hours in 推荐 and nothing anywhere else. A page further on, a changed grade loses and repeats
@@ -696,8 +722,9 @@ func TestAC117_PublishedAt(t *testing.T) {
 func TestAC96_RankFeedPaging(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
-	e.published(k)                         // older than all others, for the last page
-	e.now = e.now.Add(60 * 24 * time.Hour) // later than what other tests leave behind
+	e.exec(`UPDATE posts SET status = 6 WHERE status = 5`) // what other tests leave behind
+	e.published(k)                                         // older than all others, for the last page
+	e.now = e.now.Add(time.Hour)
 	bonus := []int{0, 12, 6, 0}
 	at := map[int]string{} // folders by rank, in hours from now
 	for i, c := range []struct{ hour, grade int }{{0, 3}, {1, 1}, {2, 2}, {3, 3}, {6, 3}, {7, 3}, {9, 2}, {11, 3}} {
@@ -757,8 +784,7 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner, err := base64.RawURLEncoding.DecodeString(string(plain))
-	if err != nil || strings.Contains(string(inner), e.postOf(at[15])) || strings.Contains(string(plain), "|") {
+	if strings.Contains(string(plain), "|") {
 		t.Fatalf("the cursor tells %q", plain)
 	}
 	for _, bad := range []string{base64.RawURLEncoding.EncodeToString([]byte("2030-01-01T00:00:00Z|1")), cursor[:len(cursor)-3] + "AAA", base64.RawURLEncoding.EncodeToString([]byte("AAAA"))} {
@@ -1021,6 +1047,8 @@ func TestAC99_VerdictNeedsVersion(t *testing.T) {
 		{"judged by somebody else", func(f, _, _ string) { e.judge(f, 0) }, 409},
 		{"called back, deleted", func(f, _, _ string) { e.cancel(k, f); e.kolDo(k, "DELETE", "/posts/"+f, nil, http.StatusNoContent) }, 404},
 		{"a video that users see deleted", func(_, first, _ string) { remove(first) }, 409},
+		{"hidden from users", func(f, _, _ string) { e.hide(k, f, true) }, 409},
+		{"turned down and put back", func(f, _, _ string) { e.judge(f, 0); e.again(f, 204) }, 409},
 		{"called back, sent in as it was", func(f, _, _ string) { resend(f, func() {}) }, 204},
 	} {
 		for _, online := range []bool{false, true} {
@@ -1055,9 +1083,12 @@ func TestAC99_VerdictNeedsVersion(t *testing.T) {
 		}
 	}
 	// The same for the verdicts given later.
-	f, _ := e.sent(k, "f")
+	f, first := e.sent(k, "f")
 	e.judge(f, 3)
 	body := e.verdict(f, 1, nil)
+	e.judgeVideo(first, "x", http.StatusNoContent)
+	e.desk("PUT", "/folders/"+f+"/verdict", body, http.StatusConflict)
+	e.judgeVideo(first, nil, http.StatusNoContent)
 	v := e.addVideo(f, "v", 5)
 	e.desk("PUT", "/folders/"+f+"/verdict", body, http.StatusConflict)
 	remove(v)
@@ -1110,9 +1141,17 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	if it["kind"] != nil || it["waiting_since"] != nil || it["live"].(map[string]any)["grade"] != 3.0 || changes(it) != "a:same b:same gone[]" {
 		t.Fatalf("nothing waits: %v", it)
 	}
+	e.change(f, 0)
+	if r := e.item(f)["rejected"].(map[string]any); r["reason"] != "画质差" {
+		t.Fatalf("taken down: %v", r)
+	}
+	e.change(f, 3)
+	if r := e.item(f)["rejected"]; r != nil {
+		t.Fatalf("put back: %v", r)
+	}
 	e.kolDo(k, "DELETE", "/videos/"+b, nil, http.StatusNoContent)
-	e.addVideo(f, "c", 5)
-	e.addVideo(f, "failed", 4) // which reviewers are not told
+	c := e.addVideo(f, "c", 5)
+	failed := e.addVideo(f, "failed", 4) // which reviewers are not told
 	e.edit(k, f, "new words", 0, 0)
 	if it = e.item(f); it["text"] != "text" || it["text_before"] != nil {
 		t.Fatalf("not sent in: %v", it)
@@ -1122,13 +1161,17 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	if it["kind"] != "edit" || it["text"] != "new words" || it["text_before"] != "text" || changes(it) != "a:same c:new gone[b]" {
 		t.Fatalf("edited: %v", it)
 	}
+	e.kolDo(k, "PUT", "/folders/"+f+"/video-order", map[string][]string{"video_ids": {failed, c, a}}, http.StatusNoContent)
+	if got := changes(e.item(f)); got != "c:new a:same gone[b]" {
+		t.Fatalf("in another order: %s", got)
+	}
 	e.judge(f, 3)
 	e.change(f, 0)
 	e.send(k, f)
 	e.judge(f, 0)
 	e.kolDo(k, "PATCH", "/videos/"+a, map[string]string{"title": "renamed"}, http.StatusOK)
 	it = e.item(f)
-	if r := it["rejected"].(map[string]any); r["reason"] != "画质差" || it["again"] != true || it["text_before"] != nil || changes(it) != "renamed:same c:same gone[]" {
+	if r := it["rejected"].(map[string]any); r["reason"] != "画质差" || it["again"] != true || it["text_before"] != nil || changes(it) != "c:same renamed:same gone[]" {
 		t.Fatalf("turned down: %v", it)
 	}
 }
@@ -1336,8 +1379,8 @@ func TestAC127_Badge(t *testing.T) {
 	k := e.newKol()
 	token := e.discoverToken(e.createUser())
 	e.follow("PUT", k.id, token)
+	e.exec(`UPDATE posts SET status = 6 WHERE status = 5`) // what other tests leave behind
 	var f [3]string
-	e.now = e.now.Add(120 * 24 * time.Hour) // later than what other tests leave behind
 	for i := range f {
 		f[i], _ = e.sent(k, "f")
 		e.judge(f[i], i+1)

@@ -215,15 +215,14 @@ func (v video) restores(wasLive bool, last *verdict) bool {
 }
 
 // publishAt is the publish time that a post which is not online gets if all that waits passes: what SetPublishedAt will say
-// then. first is when the post that passed first was sent in, nil when none has.
-func (f *folder) publishAt(first *time.Time) *time.Time {
-	var at *time.Time
+// then. Such a post does not wait without a video that nobody has let through.
+func (f *folder) publishAt() (at *time.Time) {
 	for _, v := range f.Videos {
 		if t := cmp.Or(v.PublishedAt, f.SentAt); v.Status == videoFresh && (at == nil || t.After(*at)) {
 			at = t
 		}
 	}
-	return cmp.Or(at, first, f.SentAt)
+	return at
 }
 
 // again tells whether what was turned down last can go back into the queue as it is: its KOL has not touched it since, and

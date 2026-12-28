@@ -17,11 +17,11 @@ const strip = ref<HTMLElement>()
 
 // What the platform says of this post. Drawn here and not an emoji: that looks different on every phone, and has colours
 // of its own. The icon is one path, or two, of which the second lies on the first.
-const badges = {
+const badges = new Map(Object.entries({
   hang: { text: '夯爆了', icon: ['M13.5.67s.74 2.65.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l.03-.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5.67z', 'M11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-.36 3.6-1.21 4.62-2.58.39 1.29.59 2.65.59 4.04 0 2.65-2.15 4.8-4.8 4.8z'] },
   top: { text: '顶级', icon: ['M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z'] },
-}
-const badge = computed(() => props.post.badge && badges[props.post.badge])
+}))
+const badge = computed(() => badges.get(props.post.badge ?? '')) // one that this page does not know yet is not shown
 const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_sizes[i].height
 </script>
 

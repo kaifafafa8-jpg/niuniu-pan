@@ -516,7 +516,8 @@ func (s *Store) DropVersion(ctx context.Context, id uint64) (bool, error) {
 	return n == 1, err
 }
 
-// held is a folder that a transaction holds with its post and the draft of that, as they are now.
+// held is a folder that a transaction holds with its post and the draft of that. The rows are as they are now, State as it
+// was once the folder was held: what the transcoder has done since makes no difference (concurrency rule 2).
 type held struct {
 	*sql.Tx
 	review.State
@@ -565,7 +566,6 @@ func (s *Store) hold(ctx context.Context, kolID, folderID uint64) (*held, error)
 		tx.Rollback()
 		return nil, err
 	}
-	f.PostStatus, f.DraftStatus = f.post.Status, f.draft.Status // the transcoder may have been there since
 	return f, nil
 }
 
@@ -708,7 +708,8 @@ func (s *Store) DeletePost(ctx context.Context, kolID, folderID uint64) (postIDs
 }
 
 // SetHidden switches a post between published (5) and hidden (6) only; published_at stays. The post's row is held, which a
-// save holds FOR SHARE while it checks the status: no save lands after a hide committed.
+// save holds FOR SHARE while it checks the status: no save lands after a hide committed. It is the row that counts and not
+// State: stopping a KOL changes posts without holding their folders.
 func (s *Store) SetHidden(ctx context.Context, kolID, folderID uint64, hidden bool) (postRow, error) {
 	to := discover.StatusPublished
 	if hidden {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, pager, poll } from '../../shared/client'
+import { api, newest, pager, poll } from '../../shared/client'
 import { time } from '../../shared/format'
 import { active } from '../../shared/upload'
 import { actions } from '../actions'
@@ -30,9 +30,7 @@ const on = actions(() => load())
 const { said, error, act } = on
 const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, error)
 const { more, next } = rows
-async function readCounts() {
-  counts.value = await api<Counts>('GET', '/posts/counts').catch(() => counts.value)
-}
+const readCounts = newest(() => api<Counts>('GET', '/posts/counts').catch(() => counts.value), n => (counts.value = n), error)
 async function load() {
   await (list.value ? Promise.all([rows.load(), readCounts()]) : first())
 }

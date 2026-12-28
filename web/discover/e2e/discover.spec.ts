@@ -483,6 +483,41 @@ test('AC57_主页_名字和粉丝数在头像右边_关注按钮在简介下面_
   await expect(app.locator('.sub')).toHaveCount(0)
 })
 
+test('AC127_标签_认识的才显示_主页上和置顶同时在_全屏里没有', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [
+    { ...images(a, '图片', [600, 400], [400, 600]), badge: 'top', pinned: true }, { ...clip(a, '视频'), badge: 'hang' },
+    words(a, '没有标签'), words(a, '不认识的', { badge: 'new' }), words(a, '也不认识', { badge: 'constructor' }),
+  ]
+  const badges = () => posts(app).evaluateAll(all => all.map(p => p.querySelector('.badge')?.textContent))
+  await open(page)
+  await expect(posts(app)).toHaveCount(5)
+  expect(await badges()).toEqual(['顶级', '夯爆了', undefined, undefined, undefined])
+  const [badge, get] = [await box(posts(app).first().locator('.badge')), await box(posts(app).first().getByRole('button', { name: '获得资源' }))]
+  expect(badge.bottom).toBeLessThanOrEqual(get.top)
+
+  await posts(app).nth(1).getByRole('button', { name: '播放视频' }).click()
+  await expect(app.locator('.viewer video')).toBeVisible()
+  await expect(app.locator('.viewer')).not.toContainText('夯爆了')
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.viewer')).toHaveCount(0)
+  await settled(page)
+  await posts(app).first().locator('.strip img').first().click()
+  await expect(app.locator('.pswp__counter')).toHaveText('1 / 2')
+  await expect(app.locator('.pswp')).not.toContainText('顶级')
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.pswp')).toHaveCount(0)
+
+  await settled(page)
+  await posts(app).first().locator('.name').click()
+  const own = app.locator('.sub .post')
+  await expect(own).toHaveCount(5)
+  await expect(own.first().locator('.pinned')).toHaveText('置顶')
+  await expect(own.locator('.badge')).toHaveText(['顶级', '夯爆了'])
+})
+
 test('AC57_粉丝数满一万写成万_只舍不入', async ({ page, app, api }) => {
   const shown: [number, string][] = [[0, '0'], [9999, '9999'], [10000, '1万'], [19999, '1.9万'], [239999, '23万']]
   api.posts = shown.map(([fans, text]) => words(kol('山野厨房', { fans }), text))

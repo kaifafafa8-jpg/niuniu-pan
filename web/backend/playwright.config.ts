@@ -1,15 +1,18 @@
 import { defineConfig } from '@playwright/test'
 
-// End-to-end test of the built review office against an in-memory API, see e2e/held.spec.ts.
+// End-to-end tests of the built review and KOL offices against an API in memory, see e2e/.
+const office = (name: string, port: number) => ({ // a build of its own: dist/ is what gets deployed
+  command: `npx vite build ${name} -c vite.config.ts --outDir ../node_modules/.e2e/${name} --emptyOutDir && npx vite preview ${name} -c vite.config.ts --outDir ../node_modules/.e2e/${name} --port ${port} --strictPort`,
+  url: `http://localhost:${port}`,
+})
 export default defineConfig({
-  testDir: 'e2e',
   outputDir: 'node_modules/.e2e/results',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  use: { baseURL: 'http://localhost:4175', viewport: { width: 1440, height: 900 } },
-  // A build of its own: dist/ is what gets deployed.
-  webServer: {
-    command: 'npx vite build review -c vite.config.ts --outDir ../node_modules/.e2e/dist --emptyOutDir && npx vite preview review -c vite.config.ts --outDir ../node_modules/.e2e/dist --port 4175 --strictPort',
-    url: 'http://localhost:4175',
-  },
+  use: { viewport: { width: 1440, height: 900 } },
+  projects: [
+    { name: 'review', testDir: 'e2e', testMatch: 'held.spec.ts', use: { baseURL: 'http://localhost:4175' } },
+    { name: 'kol', testDir: 'e2e', testMatch: 'kol.spec.ts', use: { baseURL: 'http://localhost:4176' } },
+  ],
+  webServer: [office('review', 4175), office('kol', 4176)],
 })

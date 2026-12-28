@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -582,11 +583,15 @@ func TestAC122_AgainNeedsUntouched(t *testing.T) {
 		{"a video uploading", func(f, _ string) { e.addVideo(f, "v", 1) }, 409},
 		{"a video being transcoded", func(f, _ string) { e.addVideo(f, "v", 2) }, 409},
 		{"a video added", func(f, _ string) { e.addVideo(f, "v", 5) }, 409},
-		{"one replaced", func(f, v string) { e.deleteVideo(k, v, http.StatusNoContent); e.addVideo(f, "v", 1) }, 409},
+		{"one being replaced", func(f, v string) { e.deleteVideo(k, v, http.StatusNoContent); e.addVideo(f, "v", 1) }, 409},
+		{"one replaced", func(f, v string) { e.deleteVideo(k, v, http.StatusNoContent); e.addVideo(f, "v", 5) }, 409},
 	} {
 		for _, wasLive := range []bool{false, true} {
-			f, v := e.sent(k, "f")
+			f := e.kolFolder(k, "f")
+			v := e.addVideo(f, "v", 5)
+			e.addVideo(f, "another", 5) // which is enough to have something to judge
 			e.addVideo(f, "w", 6)
+			e.send(k, f)
 			sent := e.now
 			if wasLive {
 				e.judge(f, 3)
@@ -939,34 +944,53 @@ func TestRule_VersionIgnoresUnsentDraft(t *testing.T) {
 	}
 }
 
+// beforeLock lets somebody else be quicker: it calls other just before the next statement that locks a folder for its KOL.
+func beforeLock(other func()) sqlFault {
+	var done atomic.Bool
+	return func(q string, _ []driver.NamedValue) (bool, error) {
+		if strings.Contains(q, "FROM folders WHERE id = ? AND kol_id = ? FOR UPDATE") && done.CompareAndSwap(false, true) {
+			other()
+		}
+		return true, nil
+	}
+}
+
 // Sending in and saving at once: what goes in is what the KOL had before him, or nothing.
 func TestRule_SubmitVsSave(t *testing.T) {
 	e := newEnv(t)
+	db := newFaultDB(t)
+	e.serve(db.DB)
 	k := e.newKol()
-	won := map[bool]int{}
-	for i := 0; i < 20 || len(won) < 2 && i < 200; i++ {
-		f := e.kolFolder(k, "f")
-		if i%2 == 1 {
-			f = e.published(k)
+	for _, online := range []bool{false, true} {
+		for _, saveFirst := range []bool{false, true} {
+			f := e.kolFolder(k, "f")
+			if online {
+				f = e.published(k)
+			}
+			e.addVideo(f, "v", 5)
+			version := e.post(k, f)["version"].(string)
+			var saved, sent int
+			save := func() { saved, _ = e.tryEdit(k, f, version, "later", 0, []any{}) }
+			send := func() {
+				sent, _ = e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + f + "/sent", token: k.token, body: map[string]any{"sent": true, "from": version}})
+			}
+			first, second := send, save
+			if saveFirst {
+				first, second = save, send
+			}
+			db.setFault(beforeLock(first))
+			second()
+			db.setFault(nil)
+			p := e.post(k, f)
+			text := p["text"]
+			if d, ok := p["draft"].(map[string]any); ok {
+				text = d["text"]
+			}
+			want := map[bool][2]int{false: {http.StatusConflict, http.StatusOK}, true: {http.StatusOK, http.StatusConflict}}[saveFirst]
+			if [2]int{saved, sent} != want || (p["sent_at"] == nil) != saveFirst || (text == "later") != saveFirst || (p["version"] != version) != saveFirst {
+				t.Fatalf("online %v, save first %v: save %d, send %d: %v", online, saveFirst, saved, sent, p)
+			}
 		}
-		e.addVideo(f, "v", 5)
-		version := e.post(k, f)["version"].(string)
-		var saved, sent int
-		var wg sync.WaitGroup
-		wg.Go(func() { saved, _ = e.tryEdit(k, f, version, "later", 0, []any{}) })
-		wg.Go(func() {
-			sent, _ = e.do(call{method: "PUT", path: "/api/v1/kol/posts/" + f + "/sent", token: k.token, body: map[string]any{"sent": true, "from": version}})
-		})
-		wg.Wait()
-		p := e.post(k, f)
-		text := p["text"]
-		if d, ok := p["draft"].(map[string]any); ok {
-			text = d["text"]
-		}
-		if saved+sent != http.StatusOK+http.StatusConflict || (p["sent_at"] != nil) != (sent == http.StatusOK) || (text == "later") != (saved == http.StatusOK) || p["version"] == version != (sent == http.StatusOK) {
-			t.Fatalf("save %d, send %d: %v", saved, sent, p)
-		}
-		won[sent == http.StatusOK]++
 	}
 }
 

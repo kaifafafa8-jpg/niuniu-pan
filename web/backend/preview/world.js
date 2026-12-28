@@ -418,10 +418,11 @@ window.__WORLD__ = (function () {
     if ((x = path.match(/^\/(queue|folders)\/(\d+)(\/verdict|\/again)?$/))) {
       const f = folderOf(x[2])
       if (m !== 'GET') tidy(f)
-      if (x[1] === 'queue' && !waits(f)) fail(404, 'NOT_FOUND')
+      const queued = x[1] === 'queue'
+      if (queued && (m === 'GET' ? !waits(f) : f.kol.state === 3)) fail(404, 'NOT_FOUND')
       if (m === 'GET') return item(f)
-      if (body.version !== stamp(f)) fail(409, 'INVALID_STATE')
-      if (x[1] === 'queue') return judge(f, body, me)
+      if (body.version !== stamp(f) || queued && !waits(f)) fail(409, 'INVALID_STATE')
+      if (queued) return judge(f, body, me)
       if (x[3] === '/verdict') return change(f, body, me)
       if (!again(f)) fail(409, 'INVALID_STATE')
       f.sent = last(f).sent

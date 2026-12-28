@@ -537,12 +537,9 @@ func (s *Store) Desk(ctx context.Context, staffID uint64, now time.Time) (name s
 	return name, today, err
 }
 
-// Facts are what an item shows beside the folder itself: who has saved it, and the submit time of the post that passed
-// first, nil before that.
-func (s *Store) Facts(ctx context.Context, folderID uint64) (saves int, first *time.Time, err error) {
-	err = s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM user_saves WHERE folder_id = ?),
-		(SELECT sent_at FROM verdicts WHERE folder_id = ? AND grade > 0 ORDER BY id LIMIT 1)`, folderID, folderID).Scan(&saves, &first)
-	return saves, first, err
+func (s *Store) Saves(ctx context.Context, folderID uint64) (n int, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_saves WHERE folder_id = ?`, folderID).Scan(&n)
+	return n, err
 }
 
 type historyRow struct {
