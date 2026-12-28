@@ -5,13 +5,13 @@ import { api, pager, poll } from '../../shared/client'
 import { time } from '../../shared/format'
 import { active, cancel as stop } from '../../shared/upload'
 import { actions } from '../actions'
-import { busy as sending, lines, moving, seen, unsent } from '../state'
+import { busy as sending, moving, ofPost, ofVideos, seen, unsent } from '../state'
 import { latest, lists, type Counts, type KolPost, type List } from '../types'
 import PostForm from './PostForm.vue'
 
 const words: Record<List, { hint: string; none: string; when?: string }> = {
   draft: { hint: '草稿只有你看得到。至少传 1 个视频，才能提交审核。', none: '没有草稿。点右上角“发帖”写一条。', when: '保存时间' },
-  waiting: { hint: '审核员下结论前可以取消送审。取消后再提交，要重新排队。', none: '没有在等审核的帖子。', when: '提交时间' },
+  waiting: { hint: '审核员下结论前可以取消送审。取消后再提交，要重新排队。视频处理失败的会退回原来的列表。', none: '没有在等审核的帖子。', when: '提交时间' },
   rejected: { hint: '改好后再提交审核。', none: '没有未通过的帖子。' },
   published: { hint: '置顶的帖子排在你主页的最前面，可以置顶多条，后置顶的在上面。', none: '还没有已发布的帖子。', when: '发布时间' },
   hidden: { hint: '隐藏的帖子不在发现页显示；保存过文件夹的用户照常能看。', none: '没有隐藏的帖子。', when: '发布时间' },
@@ -56,6 +56,8 @@ async function saved(text: string) {
   await act(async () => {}, text)
 }
 
+// Something in this list was turned down or could not be processed, and nobody tells the KOL.
+const alert = (n: List) => counts.value && (n === 'draft' || n === 'published' || n === 'hidden') && counts.value[`${n}_alert`]
 const setHidden = (p: KolPost, hidden: boolean) => act(() => api('PUT', `/posts/${p.id}/hidden`, { hidden }))
 const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
 const count = (p: KolPost) => Object.values(p.videos).reduce((sum, n) => sum + n)
@@ -88,7 +90,7 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
     <div class="tabs">
       <RouterLink v-for="n in names" :key="n" :to="{ query: { list: n } }" :class="{ on: n === list }">
         {{ lists[n] }}<b v-if="counts?.[n]" :class="{ err: n === 'rejected' }">{{ counts[n] }}</b>
-        <i v-if="counts && ((n === 'published' && counts.published_alert) || (n === 'hidden' && counts.hidden_alert))" title="有内容没通过" />
+        <i v-if="alert(n)" title="有内容要处理" />
       </RouterLink>
     </div>
     <template v-if="shown && shown === list">
@@ -100,10 +102,13 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
             <img v-if="content(p).image_small_urls[0]" v-picture="content(p).image_small_urls[0]" class="thumb" alt="" />
             <video v-if="content(p).video_url" :src="content(p).video_url!" class="thumb" preload="metadata" />
           </td>
-          <td class="wrap" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span>{{ short(content(p).text) }}</td>
-          <td class="narrow"><RouterLink :to="`/posts/${p.id}`">{{ p.folder_name }}</RouterLink><span class="muted">{{ count(p) ? ` · ${count(p)} 个视频` : '' }}</span></td>
+          <td class="wrap text" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span>{{ short(content(p).text) }}</td>
+          <td class="narrow folder">
+            <RouterLink :to="`/posts/${p.id}`">{{ p.folder_name }}</RouterLink><span class="muted">{{ count(p) ? ` · ${count(p)} 个视频` : '' }}</span>
+            <div v-for="line in ofVideos(p)" :key="line.text" class="note" :class="line.tone"><RouterLink :to="`/posts/${p.id}?tab=${line.tab}`">{{ line.text }}</RouterLink></div>
+          </td>
           <td class="state">
-            <div v-for="(line, i) in lines(p)" :key="i" :class="{ err: line.bad, note: i }">{{ line.text }} <RouterLink v-if="line.open" :to="`/posts/${p.id}`">打开文件夹 ›</RouterLink></div>
+            <div v-for="line in ofPost(p)" :key="line.text" :class="line.tone">{{ line.text }}</div>
           </td>
           <td v-if="words[shown].when" class="muted narrow">{{ at(p) }}</td>
           <td class="actions many">

@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch, watchEffect } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorText, pager, poll, remove as del, run, type Upload } from '../../shared/client'
 import { bytes, duration, time } from '../../shared/format'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
 import { actions } from '../actions'
 import { dragSort } from '../dragsort'
-import { busy as sending, lines, seen, unsent } from '../state'
-import { latest, lists, type KolPost, type KolVideo } from '../types'
+import { busy as sending, lacking, ofPost, seen, tabOf, unsent } from '../state'
+import { latest, tabs, type KolPost, type KolVideo, type Tab } from '../types'
 import Cover from './Cover.vue'
+import Film from './Film.vue'
 import PostForm from './PostForm.vue'
 
 // A post by its folder: the videos are managed here.
@@ -21,8 +23,8 @@ const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
 
 const { said, error, busy, act, submit, cancel } = actions(() => load())
-const rows = pager<KolVideo>(() => `/folders/${props.id}/videos`, videos, error)
-const { more, next, all } = rows
+// Every page of them: the numbers on the tabs and the sorting need them all.
+const { all } = pager<KolVideo>(() => `/folders/${props.id}/videos`, videos, error)
 async function readPost() {
   try {
     const p = await api<KolPost>('GET', `/posts/${props.id}`)
@@ -32,22 +34,39 @@ async function readPost() {
     error.value = errorText(e)
   }
 }
-const load = async () => void (await Promise.all([rows.load(), readPost()]))
+const read = ref(false) // both, at least once
+async function load() {
+  await Promise.all([all(), readPost()])
+  read.value ||= !!post.value && !error.value
+}
 
 poll(load, () => videos.value.some(v => v.status === 2) || (!!post.value && latest(post.value).status === 2))
 watch(active, load) // includes uploads started before the KOL left this page and came back
-onMounted(() => {
-  // New videos go last, so uploads still running from an earlier visit are usually on the last page.
-  if ([...uploads.keys()].some(k => k.startsWith(`video:${props.id}:`))) all()
-  load()
-})
+onMounted(load)
 
-// The same words as in the list, after the name of the list.
+// Which videos are on the screen stands in the address. Without it, the first tab with something to do, or to see. After
+// that only the KOL changes it: by a click on a tab, or by what he does (go).
+const route = useRoute()
+const router = useRouter()
+const names = Object.keys(tabs) as Tab[]
+const tab = computed(() => names.find(t => t === route.query.tab))
+const inTab = (t?: Tab) => videos.value.filter(v => tabOf(v, post.value) === t)
+const shown = computed(() => inTab(tab.value))
+watchEffect(() => {
+  if (!read.value || tab.value || route.params.id !== props.id) return
+  router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused'] as const).find(t => inTab(t).length) ?? 'todo' } })
+})
+const go = (t: Tab) => void (inTab(t).length && router.replace({ query: { tab: t } }))
+const sendIn = (p: KolPost) => submit(p).then(() => go('waiting'))
+const takeBack = (p: KolPost) => cancel(p).then(() => go('todo'))
+const none = { live: '还没有已发布的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。' }
+
+// The words of the list about the post, and why it cannot be sent in where that is about the videos.
 const state = computed(() => {
   if (!post.value) return []
-  const p = post.value, [line, ...rest] = lines(p), name = lists[p.list]
-  if (p.published_at && !p.sent_at && p.todo === 'nothing') line.text += ` · 发布时间 ${time(p.published_at)}`
-  return [line.text.startsWith(name) ? line : { ...line, text: `${name} · ${line.text}` }, ...rest]
+  const p = post.value, lines = ofPost(p), rest = lacking(p)
+  if (p.published_at && !p.sent_at && p.todo === 'nothing') lines[0].text += ` · 发布时间 ${time(p.published_at)}`
+  return rest ? [...lines, rest] : lines
 })
 const editing = ref(false)
 function saved(text: string) {
@@ -70,9 +89,11 @@ function uploaded(id: string) {
   if (v?.status === 1) v.status = 2
 }
 
-const status = (v: KolVideo) => ({
-  1: '上传中', 2: '转码中', 3: '用户可见', 4: '失败，删除后重新上传', 5: post.value?.sent_at ? '待审核' : '未审核，通过后用户可见', 6: `没通过：${v.reason}。请删除`,
-})[v.status]
+const status = (v: KolVideo): { text: string | null; tone?: string } =>
+  v.status === 6 ? { text: v.reason, tone: 'err' }
+    : v.status === 4 ? { text: '失败，删除后重新上传', tone: 'err' }
+      : post.value?.sent_at ? { text: v.status === 2 ? '视频处理中' : '待审核' }
+        : v.status === 2 ? { text: '转码中' } : { text: '待提交审核', tone: 'todo' }
 
 // Every file gets its video record first, so all of them show up at once; the files then go up one
 // after another, because parallel multi-GB uploads only compete for the same uplink.
@@ -100,7 +121,8 @@ async function pick(ev: Event) {
       if (code === 'INVALID_STATE') break
     }
   }
-  await Promise.all([all(), readPost()]) // new videos sit at the end of the list
+  await load()
+  if (queued.length) go('todo')
   for (const [id, file, up] of queued) {
     if (uploads.has(key(id)) && (await send(key(id), file, up, true))) uploaded(id) // gone: deleted while queued
   }
@@ -122,7 +144,7 @@ function rename(v: KolVideo) {
 }
 
 function remove(v: KolVideo) {
-  if (!confirm(`删除视频「${v.title}」？保存过这个文件夹的用户也将看不到。`)) return
+  if (!confirm(`删除视频「${v.title}」？${v.status === 3 ? '保存过这个文件夹的用户也将看不到。' : ''}`)) return
   act(async () => {
     await del(`/videos/${v.id}`)
     stop(key(v.id))
@@ -151,7 +173,14 @@ async function pickCover(v: KolVideo, ev: Event) {
 
 // Reordering works on a copy of the whole folder (the server takes the full order at once), so list
 // reloads while sorting cannot disturb a drag. Each drop saves at once; a refused save means the folder
-// changed elsewhere, and the copy is rebuilt from the server.
+// changed elsewhere, and the copy is rebuilt from the server. Videos that were turned down are not shown
+// but keep their places: a reviewer may still let one pass.
+let whole: KolVideo[] = []
+const movable = computed(() => videos.value.filter(v => v.status !== 6))
+function copy() {
+  whole = videos.value
+  order.value = [...movable.value]
+}
 const sorting = ref(false)
 const saving = ref(false)
 const order = ref<KolVideo[]>([])
@@ -161,20 +190,21 @@ const { dragging, grab } = dragSort(order, listEl, saveOrder)
 async function startSorting() {
   error.value = ''
   await all()
-  if (more.value || error.value) return
-  order.value = [...videos.value]
+  if (error.value) return
+  copy()
   sorting.value = true
 }
 
 async function saveOrder() {
   saving.value = true
   error.value = ''
+  const moved = order.value.values()
   try {
-    await api('PUT', `/folders/${props.id}/video-order`, { video_ids: order.value.map(v => v.id) })
+    await api('PUT', `/folders/${props.id}/video-order`, { video_ids: whole.map(v => (v.status === 6 ? v : moved.next().value!).id) })
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '文件夹里的视频有变化，已刷新，请重新调整' : errorText(e)
     await all()
-    order.value = [...videos.value]
+    copy()
   } finally {
     saving.value = false
   }
@@ -184,6 +214,8 @@ function stopSorting() {
   sorting.value = false
   load()
 }
+
+const film = ref<KolVideo>() // plays in a dialog, whatever happens to the table behind it
 </script>
 
 <template>
@@ -197,10 +229,10 @@ function stopSorting() {
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
     <div v-if="post" class="status">
       <div>
-        <div v-for="(line, i) in state" :key="i" :class="{ err: line.bad }">{{ line.text }}</div>
+        <div v-for="(line, i) in state" :key="i" :class="line.tone">{{ line.text }}</div>
       </div>
-      <button v-if="post.sent_at" :disabled="busy" @click="cancel(post)">取消送审</button>
-      <button v-if="unsent(post)" :class="{ primary: !post.todo }" :disabled="busy || !!post.todo" @click="submit(post)">提交审核</button>
+      <button v-if="post.sent_at" :disabled="busy" @click="takeBack(post)">取消送审</button>
+      <button v-if="unsent(post)" :class="{ primary: !post.todo }" :disabled="busy || !!post.todo" @click="sendIn(post)">提交审核</button>
       <button v-if="!post.sent_at" :disabled="busy || sending(post)" @click="editing = true">编辑</button>
     </div>
     <template v-if="sorting">
@@ -217,7 +249,7 @@ function stopSorting() {
           </span>
           <Cover :url="v.cover_url" small />
           <span class="title">{{ v.title }}</span>
-          <span class="muted">{{ status(v) }}</span>
+          <span class="muted">{{ tabs[tabOf(v, post)] }}</span>
         </li>
       </ol>
     </template>
@@ -226,46 +258,55 @@ function stopSorting() {
         <label class="btn" :class="{ off: post?.sent_at }">
           上传视频<input type="file" :disabled="!!post?.sent_at" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple @change="pick" />
         </label>
-        <button v-if="videos.length > 1" @click="startSorting">调整顺序</button>
+        <button v-if="movable.length > 1" @click="startSorting">调整顺序</button>
         <span class="muted">mp4、mov、mkv 或 webm，单个不超过 4GB，可多选。上传期间不要关闭页面。</span>
       </div>
       <p class="muted">封面可选：jpg、png、webp 或 heic，不超过 20MB，会居中裁成 16:9。没有封面的视频，用户看到的是占位图。</p>
-      <p class="muted">{{ post?.sent_at ? '审核期间不能改正文、不能加视频、不能删还没审的视频。要改，先取消送审。' : '新传的视频不会自动送审。传好后点“提交审核”。' }}</p>
-      <div v-if="videos.length" class="scroll"><table>
-        <tr><th>封面</th><th>标题</th><th>状态</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
-        <tr v-for="v in videos" :key="v.id">
-          <td>
-            <Cover :url="v.cover_url" />
-            <div v-if="uploads.get(coverKey(v.id))" class="muted" :class="{ err: uploads.get(coverKey(v.id))!.error }">
-              {{ uploads.get(coverKey(v.id))!.error ?? `上传中 ${uploads.get(coverKey(v.id))!.percent}%` }}
-            </div>
-          </td>
-          <td class="wrap">{{ v.title }}</td>
-          <td class="narrow">
-            <template v-if="uploads.get(key(v.id))?.error === null">
-              <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%
-            </template>
-            <template v-else-if="v.status === 1">
-              <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
-              <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
-              <div class="muted note">续传不了就删除后重新上传</div>
-            </template>
-            <span v-else :class="{ err: v.status === 4 || v.status === 6 }">{{ status(v) }}</span>
-          </td>
-          <td>{{ duration(v.duration_sec) }}</td>
-          <td>{{ bytes(v.size_bytes) }}</td>
-          <td class="muted narrow">{{ time(v.created_at) }}</td>
-          <td class="actions">
-            <label class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
-            <button @click="rename(v)">改名</button>
-            <button v-if="!(post?.sent_at && v.status === 5)" @click="remove(v)">删除</button>
-          </td>
-        </tr>
-      </table></div>
-      <p v-else class="empty">文件夹里还没有视频。</p>
-      <p v-if="more"><button @click="next">加载更多</button></p>
+      <p class="muted">{{ post?.sent_at ? '审核期间不能改正文、不能加视频、不能删还没审的视频。要改，先取消送审。' : '新传的视频不会自动送审。传完后点“提交审核”，不用等转码。' }}</p>
+      <template v-if="read && tab">
+        <div class="tabs">
+          <RouterLink v-for="t in names" :key="t" :to="{ query: { tab: t } }" :class="{ on: t === tab }">
+            {{ tabs[t] }}<b v-if="inTab(t).length" :class="{ err: t === 'refused' }">{{ inTab(t).length }}</b>
+          </RouterLink>
+        </div>
+        <p v-if="tab === 'refused'" class="muted">未通过的视频用户看不到，也不会再次送审，不影响提交。只能播放和删除；要再发，重新上传。</p>
+        <div v-if="shown.length" class="scroll"><table>
+          <tr><th>封面</th><th>标题</th><th v-if="tab !== 'live'">{{ tab === 'refused' ? '原因' : '状态' }}</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
+          <tr v-for="v in shown" :key="v.id">
+            <td>
+              <Cover :url="v.cover_url" />
+              <div v-if="uploads.get(coverKey(v.id))" class="muted" :class="{ err: uploads.get(coverKey(v.id))!.error }">
+                {{ uploads.get(coverKey(v.id))!.error ?? `上传中 ${uploads.get(coverKey(v.id))!.percent}%` }}
+              </div>
+            </td>
+            <td class="wrap">{{ v.title }}</td>
+            <td v-if="tab !== 'live'" class="narrow">
+              <template v-if="uploads.get(key(v.id))?.error === null">
+                <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%
+              </template>
+              <template v-else-if="v.status === 1">
+                <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
+                <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
+                <div class="muted note">续传不了就删除后重新上传</div>
+              </template>
+              <span v-else :class="status(v).tone">{{ status(v).text }}</span>
+            </td>
+            <td>{{ duration(v.duration_sec) }}</td>
+            <td>{{ bytes(v.size_bytes) }}</td>
+            <td class="muted narrow">{{ time(v.created_at) }}</td>
+            <td class="actions">
+              <button v-if="[3, 5, 6].includes(v.status)" @click="film = v">播放</button>
+              <label v-if="tab !== 'refused'" class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
+              <button v-if="tab !== 'refused'" @click="rename(v)">改名</button>
+              <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>
+            </td>
+          </tr>
+        </table></div>
+        <p v-else class="empty">{{ videos.length ? none[tab] : '文件夹里还没有视频。' }}</p>
+      </template>
     </template>
   </section>
 
+  <Film v-if="film" :video="film" @close="film = undefined" />
   <PostForm v-if="editing" :post="post" @saved="saved" @close="editing = false, load()" />
 </template>

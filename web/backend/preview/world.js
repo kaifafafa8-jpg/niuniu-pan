@@ -117,7 +117,7 @@ window.__WORLD__ = (function () {
     return folder.videos.at(-1)
   }
   // A folder with its post. p: what a reviewer judged last, or while nobody has, what the KOL saved last. d: what the KOL has
-  // saved since the last verdict. sent: waits for a reviewer since then.
+  // saved since the last verdict. sent: when its KOL sent it in; what that means now, see asked and ready.
   function folder(kol, name, at, p, titles = [], covers = 0) {
     const f = { id: id(), kol, name, created_at: at, p, d: null, sent: null, pinned: 0, grade: null, saves: 0, videos: [] }
     titles.forEach((title, i) => video(f, title, i < covers, at))
@@ -132,10 +132,16 @@ window.__WORLD__ = (function () {
     else f.d = Object.assign(v, { reason: f.d?.reason ?? null })
   }
 
+  // Sent in, and then a file could not be processed: back to its KOL by itself. Nobody writes that down, everybody who
+  // reads sees it; the next thing its KOL does to it takes sent away (tidy).
+  const broken = f => latest(f).state === 3 || f.videos.some(v => v.status === 4)
+  const asked = f => !!f.sent && !broken(f)
+  // Reviewers get it once every file has been processed.
+  const ready = f => asked(f) && latest(f).state !== 2 && !f.videos.some(v => v.status === 2)
   // What there is to judge: what was saved last, once it has been sent in; else the post as it was judged.
-  const subject = f => (f.sent ? latest(f) : f.p)
+  const subject = f => (ready(f) ? latest(f) : f.p)
   const done = f => f.videos.filter(v => [3, 5, 6].includes(v.status))
-  const waits = f => f.sent && f.kol.state !== 3
+  const waits = f => ready(f) && f.kol.state !== 3
   const queue = () => folders.filter(waits).sort((a, b) => a.sent - b.sent)
   const stamp = f => [f.p.id, f.p.state, subject(f).id, subject(f).state, ...done(f).map(v => v.id + ':' + v.status).sort()].join()
 
@@ -164,7 +170,7 @@ window.__WORLD__ = (function () {
 
   // What a reviewer gets of a folder, compared with its last verdict from the desk.
   function item(f) {
-    const { p, sent } = f, j = subject(f), was = last(f), record = of(f).at(-1), live = online(f), at = sent ?? was?.sent
+    const { p } = f, sent = ready(f) ? f.sent : null, j = subject(f), was = last(f), record = of(f).at(-1), live = online(f), at = sent ?? was?.sent
     const change = seen => (was ? (seen ? 'same' : 'new') : null)
     const files = j.film ? [j.film] : j.pictures
     return {
@@ -220,14 +226,14 @@ window.__WORLD__ = (function () {
       what = '下架'
       Object.assign(p, { state: 7, reason })
       f.videos.forEach(v => v.status === 3 && (v.status = 5))
-    } else if (p.state === 7 && grade && f.kol.state !== 3 && !(f.sent && f.d)) {
+    } else if (p.state === 7 && grade && f.kol.state !== 3 && !(asked(f) && f.d)) {
       what = '恢复'
       // Of a post that was online, only the videos that were: what was turned down since then is not in question here.
       const back = passed(f) ? v => v.published : v => was.videos.includes(v)
       f.videos.forEach(v => v.status === 5 && back(v) && show(v, was.sent))
       Object.assign(p, { state: 5, reason: null })
       f.grade = grade
-      if (!f.d && !f.videos.some(v => v.status === 5)) f.sent = null
+      if (!f.d && !f.videos.some(v => v.status === 2 || v.status === 5)) f.sent = null
     } else fail(409, 'INVALID_STATE')
     verdicts.push({ id: id(), folder: f, kol: f.kol, at, sent: was.sent, by: by.name, kind: 'change', grade, reason: grade ? null : reason, text: p.text })
     note(by.name, `${what}${label(f)}：${said(grade, reason)}`, at)
@@ -324,8 +330,14 @@ window.__WORLD__ = (function () {
   const sea = byKey.sea
   const mine = (folder, titles, text, images, hours) => write({ kol: 'sea', folder, titles, covers: titles.length, text, images }, now - hours * HOUR)
   mine('海獭的一天', [], '海獭睡觉的时候会牵着手，怕漂散了。', undefined, 0.3)
+  // Sent in while its second video was still being processed: that takes until 20 seconds after the demo was opened.
   const night = mine('夜潜', ['夜潜（上）', '夜潜（下）'], '晚上的海和白天是两个地方。', 'jelly13 jelly16', 0.6)
   night.videos[1].status = 2
+  night.sent = now - 60e3
+  // Sent in too, but one of its videos could not be processed.
+  const coral = mine('珊瑚白化', ['珊瑚白化（上）', '珊瑚白化（下）'], '白化不是死亡，是珊瑚在求救。', 'reef13 reef10', 3.2)
+  coral.videos[1].status = 4
+  coral.sent = now - 3 * HOUR
   const octopus = mine('章鱼的九个大脑', ['九个大脑（上）', '九个大脑（下）'], '一条手臂一个脑，剩下一个管开会。', 'reef13 jelly5 turtle17', 3)
   octopus.p.pictures[2] = null
   octopus.p.state = 1
@@ -342,6 +354,8 @@ window.__WORLD__ = (function () {
   turtle.sent = now - 50 * HOUR
   judge(turtle, { grade: 0, reason: '内容和标题不符' }, me, now - 48 * HOUR)
   Object.assign(named('往期合集 11'), { pinned: 1 }).p.state = 6
+  const sounds = send({ kol: 'sea', folder: '海底的声音', titles: ['虾打响指', '鱼在吵架', '鲸的方言', '船开过去的时候'], covers: 4, text: '海底一点也不安静。', images: 'jelly5 reef10' }, now - 45 * HOUR)
+  judge(sounds, { grade: 3, videos: { [sounds.videos[3].id]: '画面里有联系方式' } }, me, now - 44 * HOUR)
   const books = send({ kol: 'old', folder: '旧书里的信', titles: ['第一封', '第二封'], covers: 0, text: '在旧书里找到的信，念给你听。' }, now - 20 * DAY)
   judge(books, { grade: 3 }, other, now - 19.9 * DAY)
   books.old = true
@@ -481,23 +495,23 @@ window.__WORLD__ = (function () {
 
   // ---- the back office of a KOL
 
-  const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: v.status < 3 ? null : v.duration_sec, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
+  const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: [3, 5, 6].includes(v.status) ? v.duration_sec : null, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   // Why it cannot be sent in, the first that applies.
   function todo(f) {
     const has = (...states) => f.videos.some(v => states.includes(v.status))
-    if (latest(f).state <= 3) return 'media'
+    if ([1, 3].includes(latest(f).state)) return 'media'
     if (has(4)) return 'video_failed'
-    if (has(1, 2)) return 'video_busy'
-    if (online(f) && !f.d && !has(5)) return 'nothing'
-    return has(3, 5) ? null : 'no_video'
+    if (has(1)) return 'video_uploading'
+    if (online(f) && !f.d && !has(2, 5)) return 'nothing'
+    return has(2, 3, 5) ? null : 'no_video'
   }
-  const listOf = f => (f.p.state === 5 ? 'published' : f.p.state === 6 ? 'hidden' : f.sent ? 'waiting' : f.p.state === 7 ? 'rejected' : 'draft')
+  const listOf = f => (f.p.state === 5 ? 'published' : f.p.state === 6 ? 'hidden' : asked(f) ? 'waiting' : f.p.state === 7 ? 'rejected' : 'draft')
   const content = v => ({ status: v.state, reason: v.reason, text: v.text, media_type: v.type, image_small_urls: v.pictures.map(i => i?.small ?? null), video_url: v.film?.url ?? null })
   function kolPost(f) {
     const n = state => f.videos.filter(v => v.status === state).length
     return {
       ...content(f.p), id: f.id, folder_name: f.name, list: listOf(f), version: latest(f).id, draft: f.d && content(f.d),
-      sent_at: f.sent && iso(f.sent), saved_at: iso(latest(f).at), published_at: online(f) ? iso(published(f)) : null, pinned: !!f.pinned, was_live: !!passed(f),
+      sent_at: asked(f) ? iso(f.sent) : null, saved_at: iso(latest(f).at), published_at: online(f) ? iso(published(f)) : null, pinned: !!f.pinned, was_live: !!passed(f),
       videos: { uploading: n(1), processing: n(2), failed: n(4), fresh: n(5), live: n(3), refused: n(6) }, todo: todo(f),
     }
   }
@@ -511,6 +525,7 @@ window.__WORLD__ = (function () {
   const files = (f, v) => (v.type === 2 ? [v.film] : v.pictures).flatMap((file, n) => (file ? [] : upload('post', { f, v, n }, (v.type === 2 ? 50 : 20) * MB)))
   const titled = (text, field, max) => (trim(text) && [...trim(text)].length <= max ? trim(text) : fail(400, 'INVALID_ARGUMENT', field))
   const free = f => f.sent && fail(409, 'INVALID_STATE') // what waits for a verdict stays as it is
+  const tidy = f => void (broken(f) && (f.sent = null)) // before whatever a KOL changes
   let visited = false
   function kol(m, path, query, body, me) {
     const mine = folders.filter(f => f.kol === me)
@@ -521,8 +536,8 @@ window.__WORLD__ = (function () {
 
     if (path === '/posts/counts') {
       const n = Object.fromEntries(['draft', 'waiting', 'rejected', 'published', 'hidden'].map(list => [list, mine.filter(f => listOf(f) === list).length]))
-      const alert = list => mine.some(f => listOf(f) === list && ((f.d?.reason && !f.sent) || f.videos.some(v => v.status === 6)))
-      return { ...n, published_alert: alert('published'), hidden_alert: alert('hidden') }
+      const alert = list => mine.some(f => listOf(f) === list && ((f.d?.reason && !asked(f)) || broken(f) || f.videos.some(v => v.status === 6)))
+      return { ...n, draft_alert: alert('draft'), published_alert: alert('published'), hidden_alert: alert('hidden') }
     }
     if (path === '/posts' && m === 'GET') {
       if (!visited && me === sea) (visited = true), setTimeout(() => night.videos[1]?.status === 2 && (night.videos[1].status = 5), 20000)
@@ -535,6 +550,7 @@ window.__WORLD__ = (function () {
     }
     if ((x = path.match(/^\/posts\/(\d+)(\/\w+)?$/))) {
       const f = need(mine.find(f => f.id === x[1])), now = latest(f)
+      if (m !== 'GET') tidy(f)
       if (x[2] === '/sent') {
         if (body.sent && !f.sent) {
           if (body.from !== now.id || todo(f)) fail(409, 'INVALID_STATE')
@@ -572,6 +588,7 @@ window.__WORLD__ = (function () {
         return void f.videos.sort((a, b) => body.video_ids.indexOf(a.id) - body.video_ids.indexOf(b.id))
       }
       if (m === 'GET') return page(f.videos, query, kolVideo)
+      tidy(f)
       free(f)
       const v = video(f, titled(body.title, 'title', 128), false, Date.now(), { status: 1, size_bytes: body.size_bytes })
       return { video: kolVideo(v), upload: upload('video', v, body.size_bytes) }
@@ -583,7 +600,8 @@ window.__WORLD__ = (function () {
         v.title = titled(body.title, 'title', 128)
         return kolVideo(v)
       }
-      if (v.status === 5) free(f)
+      tidy(f)
+      if (v.status === 2 || v.status === 5) free(f)
       return void f.videos.splice(f.videos.indexOf(v), 1)
     }
   }
@@ -625,17 +643,21 @@ window.__WORLD__ = (function () {
     }
   }
 
-  // ---- the 发现 page: nobody is logged in there
+  // ---- the 发现 page of one user, who follows some
 
-  function find(path, query) {
-    const kol = path.match(/^\/kols\/(\d+)$/)
+  const followed = new Set(['小满在路上', '表格老王', '胶片阿远', '阿杰健身', '馆长和他的猫'].map(name => kols.find(k => k.name === name)))
+  function find(m, path, query) {
+    const kol = path.match(/^\/kols\/(\d+)(\/follow)?$/)
     if (kol) {
       const k = need(kols.find(k => k.id === kol[1]))
-      return { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: false }
+      if (kol[2]) m === 'PUT' ? followed.add(k) : followed.delete(k)
+      return kol[2] ? undefined : { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: followed.has(k) }
     }
+    if (path === '/follows') return { items: [...followed].map(k => ({ ...brief(k), has_new: false })) }
     if (path !== '/feed') fail(401, 'UNAUTHENTICATED')
     const of = query.get('kol_id')
-    const list = of ? feed().filter(f => f.kol.id === of).sort((a, b) => b.pinned - a.pinned || published(b) - published(a)) : feed()
+    const list = of ? feed().filter(f => f.kol.id === of).sort((a, b) => b.pinned - a.pinned || published(b) - published(a))
+      : query.get('following') ? feed().filter(f => followed.has(f.kol)).sort((a, b) => published(b) - published(a)) : feed()
     return page(list, query, f => {
       const { p: v, pinned } = f, urls = v.pictures.map(i => i.url)
       return {
@@ -651,7 +673,7 @@ window.__WORLD__ = (function () {
     const [route, q] = path.split('?'), query = new URLSearchParams(q)
     try {
       let out
-      if (office === 'find') out = find(route, query)
+      if (office === 'find') out = find(method, route, query)
       else if (route.startsWith('/login')) out = login(office, route, body)
       else {
         const session = sessions[token]

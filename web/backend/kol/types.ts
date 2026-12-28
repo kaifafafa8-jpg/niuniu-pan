@@ -10,7 +10,10 @@ export type KolVideo = {
 
 export const lists = { draft: '草稿', waiting: '待审核', rejected: '未通过', published: '已发布', hidden: '已隐藏' }
 export type List = keyof typeof lists
-export type Counts = Record<List, number> & { published_alert: boolean; hidden_alert: boolean }
+export type Counts = Record<List, number> & { draft_alert: boolean; published_alert: boolean; hidden_alert: boolean }
+// The videos of a folder, on its page.
+export const tabs = { live: '已发布', todo: '待提交', waiting: '待审核', refused: '未通过' }
+export type Tab = keyof typeof tabs
 
 // One content of a post. status: 1 its files are being uploaded, 2 processed, 3 failed, 4 all there, 5 online, 6 online
 // and hidden, 7 turned down, and why. null in the place of a file: it has not arrived.
@@ -25,13 +28,13 @@ export type KolPost = Content & {
   list: List
   version: string // of what was saved last. Saving and sending in name it: nobody sends in what is not on the screen.
   draft: Content | null
-  sent_at: string | null // waits for a reviewer since then
+  sent_at: string | null // waits for a reviewer since then. null again once one of its files could not be processed.
   saved_at: string
   published_at: string | null
   pinned: boolean
   was_live: boolean // online at some time, now or before
   videos: { uploading: number; processing: number; failed: number; fresh: number; live: number; refused: number }
   // Why it cannot be sent in; null: it can.
-  todo: 'media' | 'video_failed' | 'video_busy' | 'nothing' | 'no_video' | null
+  todo: 'media' | 'video_failed' | 'video_uploading' | 'nothing' | 'no_video' | null
 }
 export const latest = (p: KolPost): Content => p.draft ?? p
