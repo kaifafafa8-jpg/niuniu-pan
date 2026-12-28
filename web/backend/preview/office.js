@@ -30,6 +30,7 @@
       const d = frame.contentDocument
       d.open()
       frame.contentWindow.__DEMO_AT__ = url.split('#')[1]
+      frame.contentWindow.__DEMO_USER__ = OFFICE !== 'kol'
       d.write(FIND)
       d.close()
     }, { once: true })

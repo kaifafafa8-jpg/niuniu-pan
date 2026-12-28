@@ -1,5 +1,8 @@
 import { onMounted, onUnmounted, ref } from 'vue'
+import { sure } from '../shared/Ask.vue'
 import { ApiError, api, errorText } from '../shared/client'
+import { cancel as stop } from '../shared/upload'
+import { count } from './state'
 import type { KolPost } from './types'
 
 // What the KOL does with a post, in the list and on its page, and the line at the top that says what came of it. load:
@@ -8,8 +11,8 @@ export function actions(load: () => Promise<unknown>) {
   const said = ref('')
   const error = ref('')
   const busy = ref(false) // no second click goes through until the page shows what the first one did
-  // invalid: what to say when the post is no longer in the state that the button was for.
-  async function act(what: () => Promise<unknown>, done = '', invalid = '') {
+  // invalid: what to say when the post is no longer in the state that the button was for. after: what to do once it is done.
+  async function act(what: () => Promise<unknown>, done = '', invalid = '', after: () => unknown = load) {
     said.value = error.value = ''
     busy.value = true
     let failed = ''
@@ -19,16 +22,27 @@ export function actions(load: () => Promise<unknown>) {
     } catch (e) {
       failed = invalid && e instanceof ApiError && e.code === 'INVALID_STATE' ? invalid : errorText(e)
     }
-    await load()
+    await (failed ? load : after)()
     error.value ||= failed
     busy.value = false
   }
   const submit = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: true, from: p.version }), '已提交审核。', '没有提交：这条帖子刚有变化，请看一眼再提交。')
   const cancel = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: false }), '已取消送审。', '这条已经不在等审核了。')
+  const setHidden = (p: KolPost, hidden: boolean) => act(() => api('PUT', `/posts/${p.id}/hidden`, { hidden }))
+  const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
+  async function remove(p: KolPost, after?: () => unknown) {
+    const n = count(p)
+    if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
+    await act(async () => {
+      await api('DELETE', `/posts/${p.id}`)
+      stop(`post:${p.version}:`)
+      stop(`video:${p.id}:`)
+    }, '已删除。', '没有删除：这条帖子刚有变化。', after)
+  }
 
   // Nobody tells a KOL about a verdict: it is there when he comes back to this page.
   const back = () => document.hidden || load()
   onMounted(() => document.addEventListener('visibilitychange', back))
   onUnmounted(() => document.removeEventListener('visibilitychange', back))
-  return { said, error, busy, act, submit, cancel }
+  return { said, error, busy, act, submit, cancel, setHidden, setPinned, remove }
 }

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { sure } from '../../shared/Ask.vue'
 import { api, pager, poll } from '../../shared/client'
 import { time } from '../../shared/format'
-import { active, cancel as stop } from '../../shared/upload'
+import { active } from '../../shared/upload'
 import { actions } from '../actions'
-import { busy as sending, moving, ofPost, ofVideos, seen, unsent } from '../state'
+import { count, moving, ofPost, ofVideos, seen } from '../state'
 import { latest, lists, type Counts, type KolPost, type List } from '../types'
+import Home from './Home.vue'
+import PostActions from './PostActions.vue'
 import PostForm from './PostForm.vue'
 
 const words: Record<List, { hint: string; none: string; when?: string }> = {
@@ -25,7 +26,8 @@ const counts = ref<Counts>()
 const posts = ref<KolPost[]>([])
 const shown = ref<List>() // the list that posts are from
 
-const { said, error, busy, act, submit, cancel } = actions(() => load())
+const on = actions(() => load())
+const { said, error, act } = on
 const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, error)
 const { more, next } = rows
 async function readCounts() {
@@ -59,18 +61,7 @@ async function saved(text: string) {
 
 // Something in this list was turned down or could not be processed, and nobody tells the KOL.
 const alert = (n: List) => n !== 'rejected' && counts.value?.[`${n}_alert`]
-const setHidden = (p: KolPost, hidden: boolean) => act(() => api('PUT', `/posts/${p.id}/hidden`, { hidden }))
-const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
-const count = (p: KolPost) => Object.values(p.videos).reduce((sum, n) => sum + n)
-async function remove(p: KolPost) {
-  const n = count(p)
-  if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
-  act(async () => {
-    await api('DELETE', `/posts/${p.id}`)
-    stop(`post:${p.version}:`)
-    stop(`video:${p.id}:`)
-  }, '已删除。', '没有删除：这条帖子刚有变化。')
-}
+const home = ref(false)
 
 // Of a post that is online, what users see; of any other, what was saved last.
 const content = (p: KolPost) => (p.published_at ? p : latest(p))
@@ -95,15 +86,17 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
       </RouterLink>
     </div>
     <template v-if="shown && shown === list">
-      <p class="muted">{{ words[shown].hint }}</p>
+      <div class="row"><span class="muted">{{ words[shown].hint }}</span><button v-if="shown === 'published'" class="end" @click="home = true">看我的主页</button></div>
       <div v-if="posts.length" class="scroll"><table>
         <tr><th></th><th>正文</th><th>文件夹</th><th>状态</th><th v-if="words[shown].when">{{ words[shown].when }}</th><th></th></tr>
         <tr v-for="p in posts" :key="p.id">
           <td style="width: 64px">
-            <img v-if="content(p).image_small_urls[0]" v-picture="content(p).image_small_urls[0]" class="thumb" alt="" />
-            <video v-if="content(p).video_url" :src="content(p).video_url!" class="thumb" preload="metadata" />
+            <RouterLink :to="`/posts/${p.id}`" tabindex="-1" aria-hidden="true">
+              <img v-if="content(p).image_small_urls[0]" v-picture="content(p).image_small_urls[0]" class="thumb" alt="" />
+              <video v-if="content(p).video_url" :src="content(p).video_url!" class="thumb" preload="metadata" />
+            </RouterLink>
           </td>
-          <td class="wrap text" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span>{{ short(content(p).text) }}</td>
+          <td class="wrap text" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span><RouterLink :to="`/posts/${p.id}`" :class="{ muted: !content(p).text }">{{ short(content(p).text) || '（没有正文）' }}</RouterLink></td>
           <td class="narrow folder">
             <RouterLink :to="`/posts/${p.id}`">{{ p.folder_name }}</RouterLink><span class="muted">{{ count(p) ? ` · ${count(p)} 个视频` : '' }}</span>
             <div v-for="line in ofVideos(p)" :key="line.text" class="note" :class="line.tone"><RouterLink :to="`/posts/${p.id}?tab=${line.tab}`">{{ line.text }}</RouterLink></div>
@@ -113,14 +106,7 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
           </td>
           <td v-if="words[shown].when" class="muted narrow">{{ at(p) }}</td>
           <td class="actions many">
-            <button v-if="p.sent_at" :disabled="busy" @click="cancel(p)">取消送审</button>
-            <button v-if="unsent(p)" :class="{ primary: !p.todo }" :disabled="busy || !!p.todo" @click="submit(p)">提交审核</button>
-            <button v-if="!p.sent_at" :disabled="busy || sending(p)" @click="form = { post: p }">编辑</button>
-            <button v-if="p.pinned" :disabled="busy" @click="setPinned(p, false)">取消置顶</button>
-            <button v-else-if="p.list === 'published'" :disabled="busy" @click="setPinned(p, true)">置顶</button>
-            <button v-if="p.list === 'published'" :disabled="busy" @click="setHidden(p, true)">隐藏</button>
-            <button v-if="p.list === 'hidden'" :disabled="busy" @click="setHidden(p, false)">取消隐藏</button>
-            <button v-if="!p.was_live && !p.sent_at" :disabled="busy" @click="remove(p)">删除</button>
+            <PostActions :post="p" :on="on" @edit="form = { post: p }" />
           </td>
         </tr>
       </table></div>
@@ -130,4 +116,5 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
   </section>
 
   <PostForm v-if="form" :post="form.post" @saved="saved" @close="form = undefined, load()" />
+  <Home v-if="home" @close="home = false" />
 </template>

@@ -7,13 +7,15 @@ import { bytes, duration, time } from '../../shared/format'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
 import { actions } from '../actions'
 import { dragSort } from '../dragsort'
-import { busy as sending, lacking, ofPost, seen, tabOf, unsent } from '../state'
+import { lacking, ofPost, seen, tabOf } from '../state'
 import { latest, tabs, type KolPost, type KolVideo, type Tab } from '../types'
 import Cover from './Cover.vue'
-import Film from './Film.vue'
+import Look, { type Seen } from './Look.vue'
+import PostActions from './PostActions.vue'
+import PostCard from './PostCard.vue'
 import PostForm from './PostForm.vue'
 
-// A post by its folder: the videos are managed here.
+// A post by its folder: above what the KOL wrote, below the videos.
 const props = defineProps<{ id: string }>()
 const post = ref<KolPost>()
 const videos = ref<KolVideo[]>([])
@@ -23,7 +25,8 @@ const LOCKED = '待审核中，先取消送审。'
 const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
 
-const { said, error, busy, act, submit, cancel } = actions(() => load())
+const on = actions(() => load())
+const { said, error, act } = on
 // Every page of them: the numbers on the tabs and the sorting need them all.
 const { all } = pager<KolVideo>(() => `/folders/${props.id}/videos`, videos, error)
 async function readPost() {
@@ -58,8 +61,6 @@ watchEffect(() => {
   router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused', 'failed'] as const).find(t => inTab(t).length) ?? 'todo' } })
 })
 const go = (t: Tab) => void (inTab(t).length && router.replace({ query: { tab: t } }))
-const sendIn = (p: KolPost) => submit(p).then(() => go('waiting'))
-const takeBack = (p: KolPost) => cancel(p).then(() => go('todo'))
 const none = { live: '还没有已发布的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。', failed: '没有处理失败的视频。' }
 
 // The words of the list about the post, and why it cannot be sent in where that is about the videos.
@@ -69,6 +70,10 @@ const state = computed(() => {
   if (p.published_at && !p.sent_at && p.todo === 'nothing') lines[0].text += ` · 发布时间 ${time(p.published_at)}`
   return rest ? [...lines, rest] : lines
 })
+const hint = computed(() =>
+  sorting.value ? (saving.value ? '保存中…' : '按住左侧把手拖动，松手即保存。用户看到的默认顺序就是这个顺序。')
+    : post.value?.sent_at ? '审核期间不能改正文、不能加视频、不能删还没审的视频。要改，先取消送审。'
+      : 'mp4、mov、mkv、webm，单个不超过 4GB，可多选。上传时不要关这个页面。')
 const editing = ref(false)
 function saved(text: string) {
   editing.value = false
@@ -76,7 +81,7 @@ function saved(text: string) {
 }
 
 async function renameFolder() {
-  const name = await askName('文件夹改名', '文件夹名字', post.value!.folder_name, 64)
+  const name = await askName('改文件夹名字', '文件夹名字', post.value!.folder_name, 64)
   if (name) act(() => api('PATCH', `/folders/${props.id}`, { name }))
 }
 
@@ -90,7 +95,7 @@ function uploaded(id: string) {
 const status = (v: KolVideo): { text: string | null; tone?: string } =>
   v.status === 6 ? { text: v.reason, tone: 'err' }
     : v.status === 4 ? { text: '处理失败，需要重新上传', tone: 'err' }
-      : post.value?.sent_at ? { text: v.status === 2 ? '视频处理中' : '待审核' }
+      : post.value?.sent_at ? { text: v.status === 2 ? '视频处理中' : '待审核', tone: 'wait' }
         : v.status === 2 ? { text: '转码中' } : { text: '待提交审核', tone: 'todo' }
 
 // Every file gets its video record first, so all of them show up at once; the files then go up one
@@ -214,100 +219,100 @@ function stopSorting() {
   load()
 }
 
-const film = ref<KolVideo>() // plays in a dialog, whatever happens to the table behind it
+const look = ref<{ items: Seen[]; at: number }>() // in a dialog, whatever happens to the page behind it
+const play = (v: KolVideo) => (look.value = { items: [{ film: `/api/v1/kol/hls/${v.id}.m3u8`, poster: v.cover_url, name: v.title }], at: 0 })
+const gone = () => router.replace({ path: '/posts', query: { list: post.value!.list } }) // deleted, with its folder
 </script>
 
 <template>
   <section>
-    <RouterLink :to="{ path: '/posts', query: { list: post?.list } }" class="back">‹ 返回帖子</RouterLink>
+    <RouterLink :to="{ path: '/posts', query: { list: post?.list } }" class="back">‹ 返回帖子列表</RouterLink>
     <div class="row head">
-      <h2>{{ post?.folder_name }}</h2>
-      <button v-if="post" @click="renameFolder">改名</button>
+      <h2>帖子详情</h2>
+      <span v-if="post" class="row end"><PostActions :post="post" :on="on" :gone="gone" @edit="editing = true" @sent="go($event ? 'waiting' : 'todo')" /></span>
     </div>
     <p v-if="error" class="err" role="status">{{ error }}</p>
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
-    <div v-if="post" class="status">
-      <div>
-        <div v-for="(line, i) in state" :key="i" :class="line.tone">{{ line.text }}</div>
+    <template v-if="post">
+      <PostCard :post="post" :lines="state" @look="(items, at) => (look = { items, at })" />
+      <div class="row folder">
+        <span class="muted">文件夹</span><h3>{{ post.folder_name }}</h3>
+        <button @click="renameFolder">改文件夹名字</button>
+        <span class="row end">
+          <button v-if="sorting" class="primary" :disabled="saving || dragging !== null" @click="stopSorting">完成</button>
+          <template v-else>
+            <button v-if="movable.length > 1" @click="startSorting">调整顺序</button>
+            <label class="btn" :class="{ off: post.sent_at }">
+              上传视频<input type="file" :disabled="!!post.sent_at" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple @change="pick" />
+            </label>
+          </template>
+        </span>
       </div>
-      <button v-if="post.sent_at" :disabled="busy" @click="takeBack(post)">取消送审</button>
-      <button v-if="unsent(post)" :class="{ primary: !post.todo }" :disabled="busy || !!post.todo" @click="sendIn(post)">提交审核</button>
-      <button v-if="!post.sent_at" :disabled="busy || sending(post)" @click="editing = true">编辑</button>
-    </div>
-    <template v-if="sorting">
-      <div class="row">
-        <button class="primary" :disabled="saving || dragging !== null" @click="stopSorting">完成</button>
-        <span class="muted">{{ saving ? '保存中…' : '按住左侧把手拖动，松手即保存。用户看到的默认顺序就是这个顺序。' }}</span>
-      </div>
-      <ol ref="listEl" class="sortlist" :class="{ dragging: dragging !== null }">
-        <li v-for="v in order" :key="v.id" :data-id="v.id" :class="{ lifted: v.id === dragging }">
-          <span class="handle" :class="{ off: saving }" aria-label="拖动排序" @pointerdown="!saving && grab($event, v.id)">
-            <svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true">
-              <circle v-for="(c, i) in [[2, 3], [8, 3], [2, 8], [8, 8], [2, 13], [8, 13]]" :key="i" :cx="c[0]" :cy="c[1]" r="1.4" fill="currentColor" />
-            </svg>
-          </span>
-          <Cover :url="v.cover_url" small />
-          <span class="title">{{ v.title }}</span>
-          <span class="muted">{{ tabs[tabOf(v, post)] }}</span>
-        </li>
-      </ol>
+      <p class="muted">{{ hint }}</p>
     </template>
-    <template v-else>
-      <div class="row">
-        <label class="btn" :class="{ off: post?.sent_at }">
-          上传视频<input type="file" :disabled="!!post?.sent_at" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple @change="pick" />
-        </label>
-        <button v-if="movable.length > 1" @click="startSorting">调整顺序</button>
-        <span class="muted">mp4、mov、mkv 或 webm，单个不超过 4GB，可多选。上传期间不要关闭页面。</span>
+    <ol v-if="sorting" ref="listEl" class="sortlist" :class="{ dragging: dragging !== null }">
+      <li v-for="v in order" :key="v.id" :data-id="v.id" :class="{ lifted: v.id === dragging }">
+        <span class="handle" :class="{ off: saving }" aria-label="拖动排序" @pointerdown="!saving && grab($event, v.id)">
+          <svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true">
+            <circle v-for="(c, i) in [[2, 3], [8, 3], [2, 8], [8, 8], [2, 13], [8, 13]]" :key="i" :cx="c[0]" :cy="c[1]" r="1.4" fill="currentColor" />
+          </svg>
+        </span>
+        <Cover :url="v.cover_url" small />
+        <span class="title">{{ v.title }}</span>
+        <span class="muted">{{ tabs[tabOf(v, post)] }}</span>
+      </li>
+    </ol>
+    <template v-else-if="read && tab">
+      <div class="tabs">
+        <RouterLink v-for="t in names" :key="t" :to="{ query: { tab: t } }" :class="{ on: t === tab }">
+          {{ tabs[t] }}<b v-if="inTab(t).length" :class="{ err: t === 'refused' || t === 'failed' }">{{ inTab(t).length }}</b>
+        </RouterLink>
       </div>
-      <p class="muted">封面可选：jpg、png、webp 或 heic，不超过 20MB，会居中裁成 16:9。没有封面的视频，用户看到的是占位图。</p>
-      <p class="muted">{{ post?.sent_at ? '审核期间不能改正文、不能加视频、不能删还没审的视频。要改，先取消送审。' : '新传的视频不会自动送审。传完后点“提交审核”，不用等转码。' }}</p>
-      <template v-if="read && tab">
-        <div class="tabs">
-          <RouterLink v-for="t in names" :key="t" :to="{ query: { tab: t } }" :class="{ on: t === tab }">
-            {{ tabs[t] }}<b v-if="inTab(t).length" :class="{ err: t === 'refused' || t === 'failed' }">{{ inTab(t).length }}</b>
-          </RouterLink>
-        </div>
-        <p v-if="tab === 'refused'" class="muted">未通过的视频用户看不到，也不会再次送审，不影响提交。只能播放和删除；要再发，重新上传。</p>
-        <p v-if="tab === 'failed'" class="muted">这些视频没有处理成功（超过 24 小时没传完的也在这里），不会送审，用户看不到。重新上传一个，再把这里的删掉。</p>
-        <p v-if="tab === 'failed' && post?.sent_at" class="muted">审核期间不能上传：等出结论后再传，或者先取消送审（再提交要重新排队）。</p>
-        <div v-if="shown.length" class="scroll"><table>
-          <tr><th>封面</th><th>标题</th><th v-if="tab !== 'live'">{{ tab === 'refused' ? '原因' : '状态' }}</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
-          <tr v-for="v in shown" :key="v.id">
-            <td>
-              <Cover :url="v.cover_url" />
-              <div v-if="uploads.get(coverKey(v.id))" class="muted" :class="{ err: uploads.get(coverKey(v.id))!.error }">
-                {{ uploads.get(coverKey(v.id))!.error ?? `上传中 ${uploads.get(coverKey(v.id))!.percent}%` }}
-              </div>
-            </td>
-            <td class="wrap">{{ v.title }}</td>
-            <td v-if="tab !== 'live'" class="narrow">
-              <template v-if="uploads.get(key(v.id))?.error === null">
-                <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%
-              </template>
-              <template v-else-if="v.status === 1">
-                <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
-                <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
-                <div class="muted note">续传不了就删除后重新上传</div>
-              </template>
-              <span v-else :class="status(v).tone">{{ status(v).text }}</span>
-            </td>
-            <td>{{ duration(v.duration_sec) }}</td>
-            <td>{{ bytes(v.size_bytes) }}</td>
-            <td class="muted narrow">{{ time(v.created_at) }}</td>
-            <td class="actions">
-              <button v-if="[3, 5, 6].includes(v.status)" @click="film = v">播放</button>
-              <label v-if="tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
-              <button v-if="tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
-              <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>
-            </td>
-          </tr>
-        </table></div>
-        <p v-else class="empty">{{ videos.length ? none[tab] : '文件夹里还没有视频。' }}</p>
-      </template>
+      <p v-if="tab === 'refused'" class="muted">未通过的视频用户看不到，也不会再次送审，不影响提交。只能播放和删除；要再发，重新上传。</p>
+      <p v-if="tab === 'failed'" class="muted">这些视频没有处理成功（超过 24 小时没传完的也在这里），不会送审，用户看不到。重新上传一个，再把这里的删掉。</p>
+      <p v-if="tab === 'failed' && post?.sent_at" class="muted">审核期间不能上传：等出结论后再传，或者先取消送审（再提交要重新排队）。</p>
+      <div v-if="shown.length" class="scroll"><table>
+        <tr><th>封面</th><th>标题</th><th v-if="tab !== 'live'">{{ tab === 'refused' ? '原因' : '状态' }}</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
+        <tr v-for="v in shown" :key="v.id">
+          <td>
+            <Cover :url="v.cover_url" />
+            <div v-if="uploads.get(coverKey(v.id))" class="muted" :class="{ err: uploads.get(coverKey(v.id))!.error }">
+              {{ uploads.get(coverKey(v.id))!.error ?? `上传中 ${uploads.get(coverKey(v.id))!.percent}%` }}
+            </div>
+          </td>
+          <td class="wrap">{{ v.title }}</td>
+          <td v-if="tab !== 'live'" class="narrow">
+            <template v-if="uploads.get(key(v.id))?.error === null">
+              <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%
+            </template>
+            <template v-else-if="v.status === 1">
+              <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
+              <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
+              <div class="muted note">续传不了就删除后重新上传</div>
+            </template>
+            <span v-else :class="status(v).tone">{{ status(v).text }}</span>
+          </td>
+          <td>{{ duration(v.duration_sec) }}</td>
+          <td>{{ bytes(v.size_bytes) }}</td>
+          <td class="muted narrow">{{ time(v.created_at) }}</td>
+          <td class="actions many">
+            <button v-if="[3, 5, 6].includes(v.status)" @click="play(v)">播放</button>
+            <label v-if="tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
+            <button v-if="tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
+            <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>
+          </td>
+        </tr>
+      </table></div>
+      <p v-else class="empty">{{ videos.length ? none[tab] : '文件夹里还没有视频。' }}</p>
     </template>
   </section>
 
-  <Film v-if="film" :video="film" @close="film = undefined" />
+  <Look v-if="look" v-bind="look" @close="look = undefined" />
   <PostForm v-if="editing" :post="post" @saved="saved" @close="editing = false, load()" />
 </template>
+
+<style>
+.folder { margin-bottom: 6px; }
+.folder h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.folder + .muted { margin: 0; }
+</style>

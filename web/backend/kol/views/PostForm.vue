@@ -5,6 +5,7 @@ import { ApiError, api, errorText, type Upload } from '../../shared/client'
 import { cancel, send } from '../../shared/upload'
 import { refusals } from '../state'
 import { latest, type KolPost } from '../types'
+import Look, { type Seen } from './Look.vue'
 
 // Writes a new post, whose folder is made with it, or changes the one given. Either way it only saves: what users see
 // changes when it has been sent in and has passed.
@@ -43,6 +44,16 @@ function pick(ev: Event, at?: number) {
   if (at !== undefined) media.value.splice(at, 1, ...added)
   else if (mediaType.value === 2) video.value = added
   else images.value.push(...added)
+}
+
+// Beginning with this one, all that can be looked at.
+const look = ref<{ items: Seen[]; at: number }>()
+function view(m: Medium) {
+  const all = media.value.filter(m => m.url)
+  look.value = {
+    at: all.indexOf(m),
+    items: all.map(m => (mediaType.value === 2 ? { film: m.url } : { picture: m.url, large: m.slot === undefined ? null : from!.image_urls[m.slot] })),
+  }
 }
 
 // Checked here so that a doomed upload never starts: the worker would reject the file only after it has been saved.
@@ -133,9 +144,14 @@ async function close() {
             <input v-if="mediaType === 1" type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pick($event, i)" />
             <input v-else type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" @change="pick($event, i)" />
           </label>
-          <video v-else-if="mediaType === 2" :src="m.url" muted playsinline preload="metadata" />
-          <img v-else-if="m.file" :src="m.url" alt="" />
-          <img v-else v-picture="m.url" :alt="m.name" />
+          <button v-else type="button" class="see" :aria-label="`看${m.name}`" @click="view(m)">
+            <template v-if="mediaType === 2">
+              <video :src="m.url" muted playsinline preload="metadata" />
+              <svg class="go" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" /></svg>
+            </template>
+            <img v-else-if="m.file" :src="m.url" alt="" />
+            <img v-else v-picture="m.url" :alt="m.name" />
+          </button>
           <button type="button" :aria-label="`移除${m.name}`" @click="media.splice(i, 1)">✕</button>
           <!-- The only sign of what was picked when the browser cannot show it (heic, mkv). -->
           <figcaption v-if="m.file" class="muted">{{ m.name }}</figcaption>
@@ -160,4 +176,5 @@ async function close() {
       <p v-if="post?.was_live" class="muted">只改正文和图片，发布时间不变；加了新视频并通过才会更新。</p>
     </form>
   </dialog>
+  <Look v-if="look" v-bind="look" @close="look = undefined" />
 </template>

@@ -7,6 +7,7 @@
   --clay: #c6613f;
   --danger: #b53333;
   --todo: #3166ad;
+  --wait: #1a7a4c;
   --danger-ground: #f8ebe9;
   --good-ground: #e4eedd;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
@@ -56,10 +57,12 @@ button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row > input[type=text] { flex: 1; min-width: 200px; }
+.row .end { margin-left: auto; }
 .choice { display: inline-flex; gap: 6px; align-items: center; margin: 0 16px 0 0; color: var(--ink); font-size: 14px; }
 .muted { color: var(--muted); font-size: 13px; }
 .err { color: var(--danger); } /* after .muted: a small note that is an error stays red */
 .todo { color: var(--todo); } /* waits for the KOL to send it in */
+.wait { color: var(--wait); } /* sent in: waits for a reviewer */
 .said { margin: 12px 0; padding: 6px 12px; border-radius: 6px; background: var(--good-ground); }
 .head { margin-bottom: 20px; }
 .head h2 { margin: 0; overflow-wrap: anywhere; }
@@ -92,6 +95,10 @@ td.actions button { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
 .media figure button { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: none; border-radius: 50%; background: rgba(31, 30, 29, .7); color: #fff; font-size: 12px; line-height: 24px; }
 .media .add { display: grid; place-items: center; border-style: dashed; color: var(--muted); }
 .media .add.err { color: var(--danger); } /* was never uploaded completely */
+/* A picture of the form is a button too: it opens. The one that takes it out stays on top. */
+.media .see { position: relative; inset: auto; display: block; width: auto; height: auto; border-radius: 6px; background: none; cursor: zoom-in; }
+/* On a film: it plays. */
+.go { position: absolute; inset: 0; margin: auto; width: 32px; height: 32px; padding: 9px 8px 9px 10px; border-radius: 50%; background: rgba(31, 30, 29, .7); color: #fff; }
 dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 28px 32px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); }
 dialog.ask { width: min(440px, calc(100vw - 32px)); overflow-wrap: anywhere; }
 .ask .row { margin: 20px 0 0; }
@@ -140,8 +147,6 @@ input.digits { width: 10em; font-size: 20px; letter-spacing: .2em; font-variant-
 td.text { width: 26%; } /* beside two more columns of words */
 td.state { white-space: normal; min-width: 9em; }
 td.folder { min-width: 12em; }
-.status { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 20px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.status > div { flex: 1; min-width: 240px; }
 
 .choices { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--surface); }
 .choices button { border: none; border-radius: 0; background: none; color: var(--muted); }

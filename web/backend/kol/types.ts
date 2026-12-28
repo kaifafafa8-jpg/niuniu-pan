@@ -1,5 +1,6 @@
 export type Me = {
   id: string; account: string; name: string; bio: string; avatar_url: string | null; fans_base: number; fans: number
+  find: string // where 发现 is now, https://find.example
 }
 
 // reason: why a reviewer turned it down, only in status 6.
@@ -18,7 +19,8 @@ export type Tab = keyof typeof tabs
 // One content of a post. status: 1 its files are being uploaded, 2 processed, 3 failed, 4 all there, 5 online, 6 online
 // and hidden, 7 turned down, and why. null in the place of a file: it has not arrived.
 type Content = {
-  status: number; reason: string | null; text: string; media_type: number; image_small_urls: (string | null)[]; video_url: string | null
+  status: number; reason: string | null; text: string; media_type: number
+  image_urls: (string | null)[]; image_small_urls: (string | null)[]; video_url: string | null
 }
 // A post with its folder. What stands in Content is what a reviewer judged last, which is what users see of a post that is
 // online; draft is what the KOL has saved since.

@@ -4,8 +4,9 @@ import { latest, lists, type KolPost, type KolVideo, type Tab } from './types'
 
 // What the KOL reads about a post, in the list and on its page. One column speaks of the post, the other of its videos.
 // The server says why it cannot be sent in (todo); only this page knows whether it is sending the missing files itself.
-// Red (err): turned down or broken. Blue (todo): waits for a click on 提交审核. Black: nothing to do, or not yet.
-export type Line = { text: string; tone?: 'err' | 'todo' }
+// Red (err): turned down or broken. Blue (todo): waits for a click on 提交审核. Green (wait): sent in, waits for a reviewer.
+// Black: nothing to do, or not yet.
+export type Line = { text: string; tone?: 'err' | 'todo' | 'wait' }
 
 const sending = (prefix: string) => [...uploads].filter(([key, up]) => key.startsWith(prefix) && !up.error).map(([, up]) => up)
 // As it was when the post was read: after an upload has ended, its post looks unfinished until it is read again.
@@ -18,7 +19,7 @@ export const busy = (p: KolPost) => latest(p).status === 2 || (latest(p).status 
 
 function files(p: KolPost): Line | null {
   const { status, media_type, image_small_urls } = latest(p), film = media_type === 2
-  if (status === 2) return { text: `帖子的视频处理中，${p.sent_at ? '转好后开始审核' : '转好后才能编辑'}` }
+  if (status === 2) return p.sent_at ? { text: '帖子的视频处理中，转好后开始审核', tone: 'wait' } : { text: '帖子的视频处理中，转好后才能编辑' }
   if (p.todo !== 'media') return null
   if (busy(p)) {
     const mine = sending(`post:${p.version}:`)
@@ -41,9 +42,9 @@ export const refusals = (p: KolPost): Line[] => [
 // Of the post alone: new videos are no change of it.
 export function ofPost(p: KolPost): Line[] {
   const [no] = refusals(p), own = files(p), after = p.list === 'hidden' ? '，通过后恢复显示' : ''
-  const out: Line[] = p.list === 'rejected' ? [no] : [{ text: lists[p.list] }]
+  const out: Line[] = p.list === 'rejected' ? [no] : [{ text: lists[p.list], tone: p.list === 'waiting' ? 'wait' : undefined }]
   if (p.list === 'waiting' && p.was_live) out.push(no)
-  if (p.published_at && p.draft) out.push(p.sent_at ? { text: `修改待审核${after}` } : no ?? { text: `有未提交的修改${after}`, tone: 'todo' })
+  if (p.published_at && p.draft) out.push(p.sent_at ? { text: `修改待审核${after}`, tone: 'wait' } : no ?? { text: `有未提交的修改${after}`, tone: 'todo' })
   if (own) out.push(own)
   return out
 }
@@ -51,7 +52,7 @@ export function ofPost(p: KolPost): Line[] {
 // Of the videos: what they lack, or what the reviewers wait for.
 export function lacking(p: KolPost): Line | null {
   const { uploading, processing, failed, refused } = p.videos
-  if (p.sent_at) return processing ? { text: `${processing} 个视频处理中，转好后开始审核` } : null
+  if (p.sent_at) return processing ? { text: `${processing} 个视频处理中，转好后开始审核`, tone: 'wait' } : null
   if (p.todo === 'video_uploading') {
     const lost = uploading - (here.get(p.id)?.videos ?? 0)
     return lost > 0 ? { text: `${lost} 个视频没传完，续传或删除后才能提交。`, tone: 'err' } : { text: `${uploading} 个视频还在上传，传完就能提交。` }
@@ -64,7 +65,7 @@ export function lacking(p: KolPost): Line | null {
 export function ofVideos(p: KolPost): (Line & { tab: Tab })[] {
   const { processing, fresh, failed, refused } = p.videos, n = processing + fresh, tab = p.sent_at ? 'waiting' : 'todo', rest = lacking(p)
   return [
-    ...(n ? [p.sent_at ? { text: `有 ${n} 个视频待审核`, tab } as const : { text: `有 ${n} 个视频待提交审核`, tone: 'todo', tab } as const] : []),
+    ...(n ? [p.sent_at ? { text: `有 ${n} 个视频待审核`, tone: 'wait', tab } as const : { text: `有 ${n} 个视频待提交审核`, tone: 'todo', tab } as const] : []),
     ...(rest ? [{ ...rest, tab } as const] : []),
     ...(failed ? [{ text: `${failed} 个视频处理失败，需要重新上传`, tone: 'err', tab: 'failed' } as const] : []),
     ...(refused ? [{ text: `有 ${refused} 个未通过视频`, tone: 'err', tab: 'refused' } as const] : []),
@@ -73,6 +74,8 @@ export function ofVideos(p: KolPost): (Line & { tab: Tab })[] {
 
 export const tabOf = (v: KolVideo, p?: KolPost): Tab =>
   v.status === 3 ? 'live' : v.status === 6 ? 'refused' : v.status === 4 ? 'failed' : p?.sent_at && [2, 5].includes(v.status) ? 'waiting' : 'todo'
+
+export const count = (p: KolPost) => Object.values(p.videos).reduce((sum, n) => sum + n)
 
 // Whether there is something new that the KOL may send in, now or once nothing is missing.
 export const unsent = (p: KolPost) => !p.sent_at && p.todo !== 'nothing'

@@ -390,6 +390,7 @@ window.__WORLD__ = (function () {
     { key: 'video', now: 'bofang-1.example', spare: null },
     { key: 'mail', now: 'qiuzhu@youxiang.example', spare: ['qiuzhu2@youxiang.example'] },
   ]
+  const find_url = () => `https://${settings.find(s => s.key === 'find').now}`
   const setting_name = { drive: '网盘', find: '发现', static: '图片', video: '播放', mail: '求助邮箱' }
 
   // ---- the APIs
@@ -412,7 +413,7 @@ window.__WORLD__ = (function () {
     if (path === '/queue') {
       const today = [0, 0, 0, 0]
       for (const v of verdicts) if (v.kind !== 'change' && v.at >= midnight(Date.now())) today[v.grade]++
-      return { name: me.name, items: queue().map(f => ({ id: f.id, version: stamp(f), by: null })), today, find: `https://${settings.find(s => s.key === 'find').now}` }
+      return { name: me.name, items: queue().map(f => ({ id: f.id, version: stamp(f), by: null })), today, find: find_url() }
     }
     if ((x = path.match(/^\/(queue|folders)\/(\d+)(\/verdict|\/again)?$/))) {
       const f = folderOf(x[2])
@@ -517,7 +518,7 @@ window.__WORLD__ = (function () {
 
   const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: [3, 5, 6].includes(v.status) ? v.duration_sec : null, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   const listOf = f => (f.p.state === 5 ? 'published' : f.p.state === 6 ? 'hidden' : asked(f) ? 'waiting' : f.p.state === 7 ? 'rejected' : 'draft')
-  const content = v => ({ status: v.state, reason: v.reason, text: v.text, media_type: v.type, image_small_urls: v.pictures.map(i => i?.small ?? null), video_url: v.film?.url ?? null })
+  const content = v => ({ status: v.state, reason: v.reason, text: v.text, media_type: v.type, image_urls: v.pictures.map(i => i?.url ?? null), image_small_urls: v.pictures.map(i => i?.small ?? null), video_url: v.film?.url ?? null })
   function kolPost(f) {
     const n = state => f.videos.filter(v => v.status === state).length
     return {
@@ -541,7 +542,7 @@ window.__WORLD__ = (function () {
     const mine = folders.filter(f => f.kol === me)
     let x
     if (path === '/me' && m === 'PATCH') Object.assign(me, { name: titled(body.name, 'name', 32), bio: trim(body.bio) })
-    if (path === '/me') return { id: me.id, account: me.account, name: me.name, bio: me.bio, avatar_url: me.avatar_url, fans_base: me.fans_base, fans: me.fans_base + me.follows }
+    if (path === '/me') return { id: me.id, account: me.account, name: me.name, bio: me.bio, avatar_url: me.avatar_url, fans_base: me.fans_base, fans: me.fans_base + me.follows, find: find_url() }
     if (path === '/me/avatar-upload') return { upload: upload('avatar', { k: me }, 2 * MB) }
 
     if (path === '/posts/counts') {

@@ -31,8 +31,9 @@ const plainFilms = {
     destroy() { this.video.removeAttribute('src'), this.video.load() }
   }` : null),
 }
-// The phone of the demo has a user, so that 【关注】 can be compared with 【推荐】. At the real desk nobody is logged in there.
-const loggedIn = { name: 'preview-user', transform: (code, id) => (id.endsWith('discover/src/shell.ts') ? `${code}\nsetTimeout(() => (token.value = 'demo'))` : null) }
+// The phone of the demo has a user, so that 【关注】 can be compared with 【推荐】. At the real desk nobody is logged in there, as
+// here in the KOL's own back office.
+const loggedIn = { name: 'preview-user', transform: (code, id) => (id.endsWith('discover/src/shell.ts') ? `${code}\nsetTimeout(() => window.__DEMO_USER__ && (token.value = 'demo'))` : null) }
 
 // Builds one app and returns its page as one HTML text, with this script ahead of the app.
 async function page(root, configFile, name, before) {
