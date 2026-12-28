@@ -200,6 +200,26 @@ test('Rule_返回键逐个关掉大图和主页_列表停在原处', async ({ pa
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
 })
 
+// The phone in the back offices. Chrome holds a sandboxed frame back by itself, Firefox does not: so here without one.
+test('Rule_直接打开主页时点返回_外面的页面不动', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [words(a, '饺子')]
+  await open(page)
+  await page.evaluate(([app, id]) => {
+    location.hash = 'before'
+    location.hash = 'office'
+    const frame = document.createElement('iframe')
+    frame.src = `${app}/#/kols/${id}`
+    document.querySelector('iframe')!.replaceWith(frame)
+  }, [APP, a.id])
+  await expect(app.locator('.sub .words')).toHaveText('饺子')
+  await settled(page)
+  await app.getByRole('button', { name: '返回' }).click()
+  await settled(page)
+  expect(new URL(page.url()).hash).toBe('#office')
+  await expect(app.locator('.sub .words')).toHaveText('饺子')
+})
+
 test('Rule_连点两下返回_第二下不会落到下面的推荐上', async ({ page, app, api }) => {
   api.posts = [words(kol('山野厨房'), '饺子')]
   await open(page)
