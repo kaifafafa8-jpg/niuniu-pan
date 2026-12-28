@@ -212,8 +212,8 @@ location = /api/v1/domains { include /etc/nginx/niuniu-open.inc; }
 ```nginx
 # /etc/nginx/niuniu-find.inc
 root /srv/niuniu/find;
-# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开；后面两个是后台里的手机框。
-set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b https://review.backend https://admin.backend";
+# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开；后面三个是后台里的手机框。
+set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b https://kol.backend https://review.backend https://admin.backend";
 include /etc/nginx/niuniu-site.inc;
 ```
 
@@ -265,7 +265,7 @@ for ip in <除了 drive 自己的，每一个 IP>; do curl --resolve <drive>:443
 # 两个接口都正好一个 access-control-allow-origin: *。停掉 API 服务再各来一次，502 也要有
 curl -sD - -o /dev/null https://<drive>/api/v1/domains
 curl -sD - -o /dev/null https://<backup>/list
-# frame-ancestors 里有 DRIVE_HOSTS 的每一个，以及 review.backend 和 admin.backend
+# frame-ancestors 里有 DRIVE_HOSTS 的每一个，以及 kol.backend、review.backend 和 admin.backend
 curl -sD - -o /dev/null https://<find>/ | grep -i content-security-policy
 # 在自己的电脑上执行：管理后台从外网进不去，每一个都必须失败
 for ip in <主服务器的每一个公网 IP>; do curl --resolve admin.<backend>:443:$ip https://admin.<backend>/; done

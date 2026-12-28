@@ -219,7 +219,7 @@ window.__WORLD__ = (function () {
       else if (v.status === 5 || (v.status === 6 && v.id in videos)) {
         if (grade) show(v, sent)
         else if (was && !d) Object.assign(v, { status: 6, reason }) // nothing else was sent in
-        else Object.assign(v, { status: 5, reason: null }) // waits for the next time
+        else if (!was) Object.assign(v, { status: 5, reason: null }) // waits for the next time
       }
     }
     f.sent = null
@@ -553,7 +553,7 @@ window.__WORLD__ = (function () {
     if (path === '/posts' && m === 'GET') {
       if (!visited && me === sea) (visited = true), setTimeout(() => night.videos[1]?.status === 2 && (night.videos[1].status = 5), 20000)
       const list = query.get('list'), at = list === 'waiting' ? f => f.sent : list === 'published' || list === 'hidden' ? published : f => latest(f).at
-      return page(mine.filter(f => listOf(f) === list).sort((a, b) => b.pinned - a.pinned || at(b) - at(a)), query, kolPost)
+      return page(mine.filter(f => listOf(f) === list).sort((a, b) => at(b) - at(a)), query, kolPost)
     }
     if (path === '/posts') {
       const v = draft(body, Array(body.media_count).fill(null)), f = folder(me, titled(body.folder_name, 'folder_name', 64), v.at, v)
@@ -570,7 +570,7 @@ window.__WORLD__ = (function () {
       } else if (x[2] === '/draft') {
         free(f)
         f.d = f.d ? null : fail(409, 'INVALID_STATE')
-      } else if (x[2] === '/pinned') f.pinned = body.pinned ? (online(f) ? f.pinned || Date.now() : fail(409, 'INVALID_STATE')) : 0
+      } else if (x[2] === '/pinned') f.pinned = body.pinned ? f.pinned || Date.now() : 0
       else if (x[2] === '/hidden') online(f) ? (f.p.state = body.hidden ? 6 : 5) : fail(409, 'INVALID_STATE')
       else if (m === 'DELETE') {
         free(f)
