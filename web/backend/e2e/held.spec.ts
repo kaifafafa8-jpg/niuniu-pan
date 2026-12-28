@@ -18,6 +18,7 @@ class Api {
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
   taken = '' // the folder that another reviewer tells the server of just before this one does
   down = false // in 已审记录: taken down by a reviewer, and a new video waits
+  fresh = false // in 已审记录: never passed
   videos: object[] = []
 
   told = false
@@ -49,7 +50,7 @@ class Api {
       if (!waiting) return url.pathname.endsWith('/verdicts') ? answer(200, { items: [], next_cursor: null }) : answer(404, { error: { code: 'NOT_FOUND', message: '' } })
       return answer(200, {
         id, version: waiting[1], kind: 'new', kol: { id: '7', name: 'KOL', avatar_url: null }, waiting_since: '2026-01-01T00:00:00Z', publish_at: '2026-01-01T00:00:00Z',
-        ...(this.down ? { kind: 'again', status: 7, live: null } : url.pathname.includes('/folders/') ? { kind: null, status: 5, live: { grade: 2, published_at: '2026-01-01T00:00:00Z' } } : { status: 4, live: null }), hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: this.videos, videos_gone: [],
+        ...(this.down ? { kind: 'again', status: 7, live: null } : this.fresh ? { status: 4, live: null } : url.pathname.includes('/folders/') ? { kind: null, status: 5, live: { grade: 2, published_at: '2026-01-01T00:00:00Z' } } : { status: 4, live: null }), hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: this.videos, videos_gone: [],
       })
     })
   }
@@ -316,4 +317,17 @@ test('AC93_单个视频_还没上线过的在已审记录里没有按钮', async
   await expect(only).toBeHidden()
   await page.getByRole('button', { name: '视频 6' }).click()
   await expect(back).toBeVisible()
+})
+
+test('AC102_没上线的不能下架_从没通过的什么都不能改', async ({ page, api }) => {
+  const button = (name: string) => page.getByRole('button', { name })
+  api.down = true
+  await page.goto('/#/folders/1')
+  await expect(button('下架')).toBeDisabled()
+  await expect(button('顶级')).toBeEnabled()
+  api.down = false
+  api.fresh = true
+  await page.reload()
+  await expect(button('下架')).toBeDisabled()
+  await expect(button('顶级')).toBeDisabled()
 })

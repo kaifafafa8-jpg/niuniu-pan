@@ -26,7 +26,7 @@ const counts = ref<Counts>()
 const posts = ref<KolPost[]>([])
 const shown = ref<List>() // the list that posts are from
 
-const on = actions(() => load(), () => counts.value?.waiting)
+const on = actions(() => load(), () => [counts.value?.waiting, ...posts.value.map(p => p.sent_at)].join())
 const { said, error, act } = on
 const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, error)
 const { more, next } = rows
@@ -37,7 +37,7 @@ async function load() {
 // Without a list in the address, the first one that has something in it: they stand in the order a post goes through them.
 async function first() {
   await readCounts()
-  if (!list.value) await router.replace({ query: { list: names.find(n => counts.value?.[n]) ?? 'draft' } })
+  if (!list.value && route.path === '/posts') await router.replace({ query: { list: names.find(n => counts.value?.[n]) ?? 'draft' } })
 }
 watch(posts, read => {
   seen(read)
