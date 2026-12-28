@@ -91,7 +91,8 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
         <tr><th></th><th>正文</th><th>文件夹</th><th>状态</th><th v-if="words[shown].when">{{ words[shown].when }}</th><th></th></tr>
         <tr v-for="p in posts" :key="p.id">
           <td style="width: 64px">
-            <RouterLink :to="`/posts/${p.id}`" tabindex="-1" aria-hidden="true">
+            <!-- A block, or Safari ends the cell under the picture instead of with the row. -->
+            <RouterLink :to="`/posts/${p.id}`" style="display: block" tabindex="-1" aria-hidden="true">
               <img v-if="content(p).image_small_urls[0]" v-picture="content(p).image_small_urls[0]" class="thumb" alt="" />
               <video v-if="content(p).video_url" :src="content(p).video_url!" class="thumb" preload="metadata" />
             </RouterLink>
