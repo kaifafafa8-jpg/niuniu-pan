@@ -50,8 +50,9 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 button.quiet, .btn.quiet { border: none; background: none; padding: 0; color: var(--muted); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 button.quiet:hover, .btn.quiet:hover { color: var(--ink); }
 .btn { position: relative; margin: 0; font-size: 14px; }
-/* A file input inside a label.btn: out of sight but still reachable by keyboard. */
-.btn input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
+/* A file input inside a label.btn: out of sight but still reachable by keyboard. Safari counts the words in it, wider than
+   the input, as part of the page, which then scrolls sideways: hence the overflow. */
+.btn input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; overflow: hidden; }
 .btn.off { opacity: .4; pointer-events: none; }
 .btn:has(input:focus-visible) { outline: 2px solid var(--clay); outline-offset: 2px; }
 
