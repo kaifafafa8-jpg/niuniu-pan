@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { Post } from './api'
 import Avatar from './Avatar.vue'
 import Clamp from './Clamp.vue'
@@ -15,7 +15,13 @@ import { openImages, openVideo } from './viewer'
 const props = defineProps<{ post: Post; active: boolean; own?: boolean }>()
 const strip = ref<HTMLElement>()
 
-const badges = { top: '顶级', hang: '夯' }
+// What the platform says of this post. Drawn here and not an emoji: that looks different on every phone, and has colours
+// of its own. The icon is one path, or two, of which the second lies on the first.
+const badges = {
+  hang: { text: '夯爆了', icon: ['M13.5.67s.74 2.65.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l.03-.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5.67z', 'M11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-.36 3.6-1.21 4.62-2.58.39 1.29.59 2.65.59 4.04 0 2.65-2.15 4.8-4.8 4.8z'] },
+  top: { text: '顶级', icon: ['M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z'] },
+}
+const badge = computed(() => props.post.badge && badges[props.post.badge])
 const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_sizes[i].height
 </script>
 
@@ -26,10 +32,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
       <header class="by">
         <div class="who">
           <button class="plain name" :disabled="own" @click="openKol(post.kol)">{{ post.kol.name }}</button>
-          <p class="when muted">
-            <time>{{ when(post.published_at) }}</time>
-            <span v-if="post.badge && badges[post.badge]" class="badge" :class="post.badge">{{ badges[post.badge] }}</span>
-          </p>
+          <time class="when muted">{{ when(post.published_at) }}</time>
         </div>
         <FollowButton v-if="!own" :kol="post.kol" />
         <span v-else-if="post.pinned" class="pinned">置顶</span>
@@ -46,6 +49,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     </div>
     <FeedVideo v-else-if="post.media_type === 2" class="film" :style="{ '--ratio': ratio(0) }" :post="post" :active="active" @open="openVideo(post, $event)" />
 
+    <p v-if="badge" class="badge" :class="post.badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in badge.icon" :key="d" :d="d" /></svg>{{ badge.text }}</p>
     <button class="primary get" @click="getFolder(post.folder.id)">获得资源</button>
   </article>
 </template>
@@ -64,10 +68,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .by + * { margin-top: 10px; }
 .who { flex: 1; min-width: 0; }
 .name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 22px; text-align: left; }
-.when { display: flex; align-items: center; gap: 8px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* Filled, not outlined: 关注 and 置顶 are the outlined ones. */
-.badge { flex: none; padding: 0 7px; border-radius: 4px; background: var(--line); color: var(--ink); font-size: 12px; font-weight: 600; }
-.badge.hang { background: var(--ink); color: var(--paper); }
+.when { display: block; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pinned { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 6px; color: var(--clay); font-size: 12px; }
 .face:disabled, .name:disabled { opacity: 1; cursor: default; }
 
@@ -85,5 +86,14 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .strip.one img { height: auto; max-height: var(--height); aspect-ratio: var(--ratio); max-width: 100%; }
 
 .film { grid-column: 2; margin-top: 10px; width: calc(clamp(240px, min(100vw, 70vh), 440px) * var(--ratio)); max-width: calc(100% - var(--side)); aspect-ratio: var(--ratio); }
+/* Lower than a button and paler: nothing happens when it is tapped. */
+.badge {
+  --ground: #ebe8de; --words: var(--ink); --icon: var(--ink); --core: var(--ground);
+  grid-column: 2; justify-self: start; display: flex; align-items: center; gap: 5px; height: 28px; margin-top: 12px; padding: 0 10px 0 8px;
+  border-radius: 7px; background: var(--ground); color: var(--words); font-size: 14px; font-weight: 700; line-height: 1;
+}
+.badge svg { width: 18px; height: 18px; fill: var(--icon); }
+.badge path + path { fill: var(--core); }
+.badge.hang { --ground: #ffe5d6; --words: #a8330f; --icon: #ee4d1a; --core: #ffc53d; }
 .get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; }
 </style>
