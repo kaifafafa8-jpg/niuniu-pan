@@ -27,9 +27,9 @@ window.__WORLD__ = (function () {
     { id: 'r4', account: 'wutong', name: '吴桐', state: 3, last_login_at: iso(now - 26 * DAY) },
   ]
   const logins = { show: 'juchang', travel: 'xiaoman', cook: 'laozhou', cat: 'guanzhang', fit: 'ajie', excel: 'laowang', film: 'shenye', sea: 'chenxi', photo: 'ayuan', vinyl: 'heijiao', anime: 'fanju', long: 'jilupian' }
-  const { kols: people, posts: online } = window.__DEMO_POSTS__
+  const { kols: people, posts: samples } = window.__DEMO_POSTS__
   const kols = Object.keys(logins).map(key => {
-    const i = online.find(p => p.raw.kol === key).json.kol.id
+    const i = samples.find(p => p.raw.kol === key).json.kol.id
     const k = people.find(p => p.id === i)
     const follows = Math.floor(k.fans * (random(30) + 4) / 100)
     return { id: i, key, account: logins[key], name: k.name, bio: k.bio, avatar_url: k.avatar_url, unit: k.unit, covers: k.covers, fans_base: k.fans - follows, follows, state: 2, posts_hidden: false, last_login_at: iso(now - (1 + random(40)) * HOUR) }
@@ -102,85 +102,82 @@ window.__WORLD__ = (function () {
   const folders = [], verdicts = [], log = []
   const note = (person, what, at = Date.now()) => log.push({ id: id(), at, who: person, what })
   const photo = key => ({ small: photos[key].url, url: photos[key].url, size: photos[key].size })
-  // One content of a post. state: 1 its files are being uploaded, 2 processed, 3 failed, 4 waits for a verdict.
+  // One content of a post. state: 1 its files are being uploaded, 2 processed, 3 failed, 4 all there, 5 online, 6 online and
+  // hidden by its KOL, 7 turned down (reason), or taken down later.
   const version = (at, text, images, clip) => ({
-    id: id(), at, state: 4, text, type: clip ? 2 : images ? 1 : 0, pictures: images ? images.split(' ').map(photo) : [],
+    id: id(), at, state: 4, reason: null, text, type: clip ? 2 : images ? 1 : 0, pictures: images ? images.split(' ').map(photo) : [],
     film: clip ? { url: clips[clip].url, poster: clips[clip].poster, size: clips[clip].size } : null,
   })
   function video(folder, title, covered, at, more) {
     const { kol } = folder, film = films[kol.key] ?? films.show
     const cover = photos[kol.covers[folder.videos.length % kol.covers.length]]
-    // 1 uploading, 2 being transcoded, 3 users can see it, 4 failed, 5 waits for a verdict, 6 turned down.
-    folder.videos.push({ id: id(), title, duration_sec: film.sec, url: film.url, cover_url: covered ? cover.url : null, status: 5, reason: null, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: at, ...more })
+    // 1 uploading, 2 being transcoded, 3 users can see it, 4 failed, 5 not reviewed, 6 turned down. published: when that was
+    // sent in with which it came online first.
+    folder.videos.push({ id: id(), title, duration_sec: film.sec, url: film.url, cover_url: covered ? cover.url : null, status: 5, reason: null, published: null, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: at, ...more })
     return folder.videos.at(-1)
   }
-  function folder(kol, name, at, titles = [], covers = 0) {
-    const f = { id: id(), kol, name, created_at: at, videos: [], post: null, saves: 0 }
+  // A folder with its post. p: what a reviewer judged last, or while nobody has, what the KOL saved last. d: what the KOL has
+  // saved since the last verdict. sent: waits for a reviewer since then.
+  function folder(kol, name, at, p, titles = [], covers = 0) {
+    const f = { id: id(), kol, name, created_at: at, p, d: null, sent: null, pinned: 0, grade: null, saves: 0, videos: [] }
     titles.forEach((title, i) => video(f, title, i < covers, at))
     folders.push(f)
     return f
   }
-  // live: what users see. next: what has been sent in since, or is on its way. no: what was turned down, and why. old: what
-  // waited for its verdict when the next was begun, whose files may never come.
-  const post = (f, next) => (f.post = { id: id(), live: null, next, no: null, old: null, reason: null, grade: null, hidden: false, pinned: 0 })
   const folderOf = fid => need(folders.find(f => f.id === fid))
-
-  // What there is to judge: the new version while one waits, else the post.
-  const subject = p => p && (p.next?.state === 4 ? p.next : before(p))
-  const before = p => p.live ?? p.no ?? p.old ?? p.next
-  const done = f => f.videos.filter(v => [3, 5, 6].includes(v.status))
-  // Since when something waits. New videos do not while a new version is still on its way: that will be the one to judge.
-  function since(f) {
-    const { post: p } = f
-    if (p?.next?.state === 4) return p.next.at
-    if (!p?.live || p.next?.state < 3) return
-    const at = Math.min(...f.videos.filter(v => v.status === 5).map(v => v.created_at))
-    return Number.isFinite(at) ? at : undefined
+  const latest = f => f.d ?? f.p
+  const online = f => f.p.state === 5 || f.p.state === 6
+  function save(f, v) {
+    if (f.p.state <= 4) f.p = v
+    else f.d = Object.assign(v, { reason: f.d?.reason ?? null })
   }
-  const waits = f => since(f) !== undefined && f.kol.state !== 3 && !f.videos.some(v => v.status === 2)
-  const queue = () => folders.filter(waits).sort((a, b) => since(a) - since(b))
-  const stamp = f => [f.post?.id, f.post?.live?.id, f.post?.no?.id, f.post?.next?.id, f.post?.next?.state, ...done(f).map(v => v.id + ':' + v.status).sort()].join()
+
+  // What there is to judge: what was saved last, once it has been sent in; else the post as it was judged.
+  const subject = f => (f.sent ? latest(f) : f.p)
+  const done = f => f.videos.filter(v => [3, 5, 6].includes(v.status))
+  const waits = f => f.sent && f.kol.state !== 3
+  const queue = () => folders.filter(waits).sort((a, b) => a.sent - b.sent)
+  const stamp = f => [f.p.id, f.p.state, subject(f).id, subject(f).state, ...done(f).map(v => v.id + ':' + v.status).sort()].join()
 
   // change: somebody looked at it again later, not at the desk. An edit or videos turned down left the post as it was.
   const of = f => verdicts.filter(v => v.folder === f)
   const last = f => of(f).findLast(v => v.kind !== 'change')
   const aside = v => !v.grade && ['edit', 'videos'].includes(v.kind)
-  function kind(f) {
-    const latest = of(f).at(-1)
-    if (f.post.live) return subject(f.post) === f.post.next ? 'edit' : 'videos'
-    return !latest ? 'new' : latest.grade || aside(latest) ? 'repost' : 'again'
+  const kind = f => (online(f) ? (f.d ? 'edit' : 'videos') : of(f).length ? 'again' : 'new')
+  const passed = f => of(f).find(v => v.grade)
+  // As it was judged, and untouched by its KOL since.
+  function again(f) {
+    const was = last(f), v = latest(f)
+    return !f.sent && !!was && v.state === 7 && (v === f.p || online(f)) &&
+      f.videos.length === done(f).length && done(f).length === was.videos.length && was.videos.every(v => f.videos.includes(v))
   }
 
-  // The upload time of the newest video users can see, but not before the post that passed first was sent in: neither an edit
-  // nor deleting the post and posting the folder again brings anybody back to the top.
-  const newest = (from, videos) => Math.max(from, ...videos.map(v => v.created_at))
-  const passed = f => of(f).find(v => v.grade)?.sent
-  const published = f => newest(passed(f), f.videos.filter(v => v.status === 3))
-  const HOURS = [0, 48, 24, 12, 0]
-  const rank = f => published(f) + HOURS[f.post.grade] * HOUR
+  // When that was sent in with which the newest video that users can see came online. Without any, the first time it passed.
+  const newest = (times, from) => (times.length ? Math.max(...times) : from)
+  const published = f => newest(f.videos.filter(v => v.status === 3).map(v => v.published), passed(f)?.sent)
+  const HOURS = [0, 12, 6, 0]
+  const rank = f => published(f) + HOURS[f.grade] * HOUR
   const stopped = f => f.kol.state === 3 && f.kol.posts_hidden
-  // 5 published, 6 hidden by its KOL, 7 turned down.
-  const status = p => (p.live ? (p.hidden ? 6 : 5) : p.no ? 7 : p.old ? 4 : p.next.state)
-  const feed = () => folders.filter(f => f.post?.live && !f.post.hidden && !stopped(f)).sort((a, b) => rank(b) - rank(a))
+  const feed = () => folders.filter(f => f.p.state === 5 && !stopped(f)).sort((a, b) => rank(b) - rank(a))
 
   const brief = k => ({ id: k.id, name: k.name, avatar_url: k.avatar_url })
 
   // What a reviewer gets of a folder, compared with its last verdict from the desk.
   function item(f) {
-    const { post: p } = f, j = subject(p), was = last(f), latest = of(f).at(-1), at = since(f), waiting = at !== undefined
+    const { p, sent } = f, j = subject(f), was = last(f), record = of(f).at(-1), live = online(f), at = sent ?? was?.sent
     const change = seen => (was ? (seen ? 'same' : 'new') : null)
-    const files = j ? (j.film ? [j.film] : j.pictures) : []
+    const files = j.film ? [j.film] : j.pictures
     return {
-      id: f.id, version: stamp(f), kind: waiting ? kind(f) : null, kol: brief(f.kol), waiting_since: waiting ? iso(at) : null, folder: f.name, saves: f.saves,
-      publish_at: p && !p.live && (waiting || was) ? iso(newest(passed(f) ?? at ?? was.sent, done(f).filter(v => v.status !== 6))) : null,
-      status: p ? status(p) : null,
-      live: p?.live ? { published_at: iso(published(f)), grade: p.grade } : null,
-      hidden: !p?.live ? null : p.hidden ? 'kol' : stopped(f) ? 'stopped' : null,
-      rejected: latest && !latest.grade ? { reason: latest.reason, at: iso(latest.at), by: latest.by } : null, again: !!p?.no && !p.next,
-      text: j?.text ?? null, text_before: j && was && was.text !== j.text ? was.text : null,
-      pictures: (j?.pictures ?? []).map(i => ({ small_url: i.small, url: i.url, change: change(was?.media.includes(i.url)) })),
-      pictures_gone: j && was ? was.media.filter(url => !files.some(i => i.url === url)).length : 0,
-      film: j?.film ? { url: j.film.url, poster_url: j.film.poster, change: change(was?.media.includes(j.film.url)) } : null,
+      id: f.id, version: stamp(f), kind: sent ? kind(f) : null, kol: brief(f.kol), waiting_since: sent && iso(sent), folder: f.name, saves: f.saves,
+      publish_at: live || !at ? null : iso(newest(done(f).filter(v => v.status !== 6).map(v => v.published ?? at), passed(f)?.sent ?? at)),
+      status: p.state,
+      live: live ? { published_at: iso(published(f)), grade: f.grade } : null,
+      hidden: !live ? null : p.state === 6 ? 'kol' : stopped(f) ? 'stopped' : null,
+      rejected: record && !record.grade ? { reason: record.reason, at: iso(record.at), by: record.by } : null, again: again(f),
+      text: j.text, text_before: was && was.text !== j.text ? was.text : null,
+      pictures: j.pictures.map(i => ({ small_url: i.small, url: i.url, change: change(was?.media.includes(i.url)) })),
+      pictures_gone: was ? was.media.filter(url => !files.some(i => i.url === url)).length : 0,
+      film: j.film ? { url: j.film.url, poster_url: j.film.poster, change: change(was?.media.includes(j.film.url)) } : null,
       videos: done(f).map(v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: v.cover_url, change: change(was?.videos.includes(v)), reason: v.reason })),
       videos_gone: (was?.videos ?? []).filter(v => !f.videos.includes(v)).map(v => v.title),
     }
@@ -188,43 +185,51 @@ window.__WORLD__ = (function () {
 
   // ---- verdicts
 
-  const said = (grade, reason) => ['不通过（' + reason + '）', '夯', '顶级', '人上人', 'NPC'][grade]
+  const said = (grade, reason) => ['不通过（' + reason + '）', '顶级', '人上人', 'NPC'][grade]
   const label = f => ` ${f.kol.name} 的《${f.name}》`
+  const show = (v, sent) => Object.assign(v, { status: 3, reason: null, published: v.published ?? sent })
   // From the desk, on all that waits in a folder.
   function judge(f, { grade, reason, videos = {} }, by, at = Date.now()) {
-    const p = f.post, j = subject(p), was = !!p.live
-    verdicts.push({ id: id(), folder: f, kol: f.kol, at, sent: since(f), by: by.name, kind: kind(f), grade, reason: grade ? null : reason, text: j.text, media: (j.film ? [j.film] : j.pictures).map(i => i.url), videos: done(f) })
+    const { sent, d } = f, was = online(f), j = subject(f)
+    verdicts.push({ id: id(), folder: f, kol: f.kol, at, sent, by: by.name, kind: kind(f), grade, reason: grade ? null : reason, text: j.text, media: (j.film ? [j.film] : j.pictures).map(i => i.url), videos: done(f) })
+    // What was turned down while the post is online leaves the post alone. New videos that pass alone do not show one that
+    // its KOL has hidden.
+    if (d && (grade || !was)) Object.assign(f, { p: d, d: null })
     if (grade) {
-      if (j === p.next) Object.assign(p, { live: j, next: null, no: null, old: null, reason: null, hidden: false })
-      p.grade = grade
-    } else if (j === p.next) Object.assign(p, { no: j, next: null, old: null, reason })
+      if (d || !was) Object.assign(f.p, { state: 5, reason: null })
+      f.grade = grade
+    } else if (d || !was) Object.assign(d ?? f.p, { state: 7, reason })
     for (const v of done(f)) {
-      const mark = videos[v.id]
-      if (mark) Object.assign(v, { status: 6, reason: mark })
-      // What was added to a post that stays online. With the whole of a post that is not, its videos wait on, and what
-      // savers could see is gone for them too.
-      else if (v.status === 5 && !grade && was) Object.assign(v, { status: 6, reason })
-      else if (v.status !== 6 || v.id in videos) Object.assign(v, { status: p.live ? 3 : 5, reason: null })
+      if (videos[v.id]) Object.assign(v, { status: 6, reason: videos[v.id] })
+      else if (v.status === 5 || (v.status === 6 && v.id in videos)) {
+        if (grade) show(v, sent)
+        else if (was && !d) Object.assign(v, { status: 6, reason }) // nothing else was sent in
+        else Object.assign(v, { status: 5, reason: null }) // waits for the next time
+      }
     }
+    f.sent = null
     const single = Object.values(videos).filter(Boolean).length
     note(by.name, `审核${label(f)}：${said(grade, reason)}${single ? `，其中 ${single} 个视频不通过` : ''}`, at)
   }
-  // Later, on the post as it stands, or on a folder whose post is not online and that users have saved.
-  function change(f, { grade, reason }, by) {
-    const p = f.post, seen = f.videos.filter(v => v.status === 3), was = last(f)
+  // Later, on the post as it was judged.
+  function change(f, { grade, reason }, by, at = Date.now()) {
+    const { p } = f, was = last(f)
     let what = '改等级'
-    if (p?.live && grade) p.grade = grade
-    else if (!grade && (p?.live || seen.length)) {
+    if (online(f) && grade) f.grade = grade
+    else if (online(f)) {
       what = '下架'
-      if (p?.live) Object.assign(p, { no: p.live, live: null, reason })
-      seen.forEach(v => (v.status = 5))
-    } else if (p?.no && subject(p) === p.no && grade && f.kol.state !== 3) {
+      Object.assign(p, { state: 7, reason })
+      f.videos.forEach(v => v.status === 3 && (v.status = 5))
+    } else if (p.state === 7 && grade && f.kol.state !== 3 && !(f.sent && f.d)) {
       what = '恢复'
-      Object.assign(p, { live: p.no, no: null, reason: null, hidden: false, grade })
-      f.videos.forEach(v => v.status === 5 && was.videos.includes(v) && (v.status = 3))
+      // Of a post that was online, only the videos that were: what was turned down since then is not in question here.
+      const back = passed(f) ? v => v.published : v => was.videos.includes(v)
+      f.videos.forEach(v => v.status === 5 && back(v) && show(v, was.sent))
+      Object.assign(p, { state: 5, reason: null })
+      f.grade = grade
+      if (!f.d && !f.videos.some(v => v.status === 5)) f.sent = null
     } else fail(409, 'INVALID_STATE')
-    const at = Date.now()
-    verdicts.push({ id: id(), folder: f, kol: f.kol, at, sent: was.sent, by: by.name, kind: 'change', grade, reason: grade ? null : reason, text: subject(p)?.text ?? '' })
+    verdicts.push({ id: id(), folder: f, kol: f.kol, at, sent: was.sent, by: by.name, kind: 'change', grade, reason: grade ? null : reason, text: p.text })
     note(by.name, `${what}${label(f)}：${said(grade, reason)}`, at)
   }
 
@@ -232,7 +237,6 @@ window.__WORLD__ = (function () {
 
   // Days before today are made up: no post of the demo is that old. Today and the posts of the demo are counted.
   const START = 200, OUT = { long: 2, vinyl: 2, excel: 3 }
-  const tops = Array(START).fill(0)
   const past = {}
   for (const k of kols) {
     if (k.state === 1) continue
@@ -240,16 +244,13 @@ window.__WORLD__ = (function () {
       if (k.state === 3 && d < 19) return null
       const n = Math.max(0, (OUT[k.key] ?? 4) + random(3) - 1)
       const rejected = random(3) === 0 ? 1 : 0
-      const grades = [0, 0, 0, 0]
-      for (let i = 0; i < n - Math.min(n, rejected); i++) {
-        const g = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3][random(12)]
-        grades[g === 0 && tops[d]++ >= 3 ? 1 : g]++ // three 夯 a day, from all of them
-      }
+      const grades = [0, 0, 0]
+      for (let i = 0; i < n - Math.min(n, rejected); i++) grades[[0, 1, 1, 1, 2, 2, 2, 2, 2, 2][random(10)]]++
       const size = 3 + Math.log10(k.follows + 10) * 6
       return { posts: n, rejected: Math.min(n, rejected), grades, fans: Math.floor(size * (random(80) + 30) / 60), saves: n * Math.floor(size * (random(60) + 40) / 30) }
     })
   }
-  const none = () => ({ posts: 0, passed: 0, rejected: 0, grades: [0, 0, 0, 0], fans: 0, saves: 0 })
+  const none = () => ({ posts: 0, passed: 0, rejected: 0, grades: [0, 0, 0], fans: 0, saves: 0 })
   function figures(kol, from, to) {
     const f = none()
     for (let d = Math.max(from, midnight(now) - START * DAY); d < Math.min(to, now); d = midnight(d + 1.5 * DAY)) {
@@ -259,7 +260,7 @@ window.__WORLD__ = (function () {
       f.posts += p.posts, f.rejected += p.rejected, f.passed += p.posts - p.rejected, f.fans += p.fans, f.saves += p.saves
       p.grades.forEach((n, i) => (f.grades[i] += n))
     }
-    // By folder: the day it was sent in first, and what has become of it by now. Deleting it changes nothing.
+    // By folder: the day it was sent in first, and what has become of it by now. What was not sent in does not count.
     const all = verdicts.filter(v => v.kol === kol && !v.folder.old)
     const counts = at => at >= from && at < to
     for (const { folder } of all.filter(v => v.kind === 'new' && counts(v.sent))) {
@@ -267,7 +268,7 @@ window.__WORLD__ = (function () {
       f.posts++
       grade ? (f.passed++, f.grades[grade - 1]++) : f.rejected++
     }
-    f.posts += folders.filter(g => g.kol === kol && !of(g).length && g.post?.next.state === 4 && counts(g.post.next.at)).length
+    f.posts += folders.filter(g => g.kol === kol && !of(g).length && g.sent && counts(g.sent)).length
     return f
   }
   function period(by, back) {
@@ -288,48 +289,62 @@ window.__WORLD__ = (function () {
   // ---- how it all stands when the demo is opened
 
   const [me, other] = reviewers
-  const GRADES = [2, 1, 3, 4, 2, 3, 4, 3, 2, 4, 3, 1, 4, 4, 3, 2, 4, 3]
-  online.filter(p => p.raw.kol !== 'demo').forEach(({ raw, json }, i) => {
+  const GRADES = [1, 2, 3, 3, 2, 3, 3, 2, 3, 1, 3, 2, 3, 3, 2, 3, 3, 2]
+  samples.filter(p => p.raw.kol !== 'demo').forEach(({ raw, json }, i) => {
     // Nobody edits a post before it is out.
     const kol = byKey[raw.kol], at = Math.min(Date.parse(json.published_at), changed.some(c => c.folder === raw.folder.title) ? now - 26 * HOUR : now)
     const { title: name, n, covered } = raw.folder
-    const f = folder(kol, name, at - HOUR, Array.from({ length: n }, (_, v) => `${name.replace(/ 第.季$|（.*）/, '')} 第${v + 1}${kol.unit}`), covered ? n : 0)
-    Object.assign(f, { saves: 40 + random(900), old: at < midnight(now) })
-    post(f, version(at, raw.text, raw.images?.join(' '), raw.clip))
+    const f = folder(kol, name, at - HOUR, version(at, raw.text, raw.images?.join(' '), raw.clip), Array.from({ length: n }, (_, v) => `${name.replace(/ 第.季$|（.*）/, '')} 第${v + 1}${kol.unit}`), covered ? n : 0)
+    Object.assign(f, { saves: 40 + random(900), old: at < midnight(now), sent: at })
     judge(f, { grade: name === '一百张必听的唱片' || name === '馆长的猫 第一年' ? 1 : GRADES[i % GRADES.length] }, i % 3 ? me : other, Math.min(at + (20 + random(70)) * 60e3, now - 60e3 * (i + 1)))
-    f.post.pinned = raw.pinned ?? 0
+    f.pinned = raw.pinned ?? 0
   })
   const named = name => folders.find(f => f.name === name)
-  const send = (s, at) => {
-    const f = folder(byKey[s.kol], s.folder, at - HOUR, s.titles, s.covers)
-    post(f, version(at, s.text, s.images, s.clip))
-    return f
-  }
+  const write = (s, at) => folder(byKey[s.kol], s.folder, at - HOUR, version(at, s.text, s.images, s.clip), s.titles, s.covers)
+  const send = (s, at) => Object.assign(write(s, at), { sent: at })
   for (const s of fresh) send(s, now - s.hours * HOUR)
   for (const s of changed) {
     const f = named(s.folder), at = now - s.hours * HOUR
-    if (s.text !== undefined) f.post.next = s.images ? version(at, s.text, s.images) : { ...f.post.live, id: id(), at, text: s.text }
+    if (s.text !== undefined) save(f, s.images ? version(at, s.text, s.images) : { ...f.p, id: id(), at, state: 4, text: s.text })
     s.titles?.forEach(t => video(f, t, true, at))
+    f.sent = at
   }
-  // Judged once, and here again: turned down and changed, or passed, deleted and posted once more.
+  // Judged once, and here again: turned down, or passed and taken down later, then changed and sent in once more.
   for (const s of back) {
     const at = now - s.hours * HOUR, sent = at - 21 * HOUR
     const f = send({ ...s, text: s.before }, sent), added = f.videos.splice(f.videos.length - (s.added ?? 0))
-    judge(f, s.reason ? { grade: 0, reason: s.reason } : { grade: 3 }, other, sent + 2 * HOUR)
+    judge(f, { grade: s.saves ? 2 : 0, reason: s.reason }, other, sent + 2 * HOUR)
+    if (s.saves) change(f, { grade: 0, reason: s.reason }, me, sent + 9 * HOUR)
     f.videos.push(...added)
     f.saves = s.saves ?? 0
-    post(f, version(at, s.text, s.images, s.clip))
+    save(f, version(at, s.text, s.images, s.clip))
+    f.sent = at
   }
-  // The KOL whose back office the demo opens: one post in every state.
+  // The KOL whose back office the demo opens: every list has something in it, and every state stands somewhere.
   const sea = byKey.sea
+  const mine = (folder, titles, text, images, hours) => write({ kol: 'sea', folder, titles, covers: titles.length, text, images }, now - hours * HOUR)
+  mine('海獭的一天', [], '海獭睡觉的时候会牵着手，怕漂散了。', undefined, 0.3)
+  const night = mine('夜潜', ['夜潜（上）', '夜潜（下）'], '晚上的海和白天是两个地方。', 'jelly13 jelly16', 0.6)
+  night.videos[1].status = 2
+  const octopus = mine('章鱼的九个大脑', ['九个大脑（上）', '九个大脑（下）'], '一条手臂一个脑，剩下一个管开会。', 'reef13 jelly5 turtle17', 3)
+  octopus.p.pictures[2] = null
+  octopus.p.state = 1
+  mine('潮间带', ['退潮之后', '石头底下'], '退潮以后的四个小时，石头底下比海里还热闹。', 'reef10 turtle17', 26)
   judge(send({ kol: 'sea', folder: '高原徒步全记录', titles: ['徒步 Day1', '徒步 Day2'], covers: 2, text: '海拔 4700 米的垭口，风大到站不住。\n想一起走的，加群 88231907。', images: 'snow9 mountain7' }, now - 30 * HOUR), { grade: 0, reason: '有广告或联系方式' }, me, now - 27 * HOUR)
+  change(named('往期合集 3'), { grade: 0, reason: '侵权' }, other, now - 3 * DAY)
+  const edited = named('往期合集 27')
+  save(edited, { ...edited.p, id: id(), at: now - 1.5 * HOUR, state: 4, text: `${edited.p.text}\n第二集换了清楚的版本。` })
+  const added = named('往期合集 19')
+  video(added, '往期合集 19 番外：水母', true, now - 2.2 * HOUR)
+  added.sent = now - 2 * HOUR
   const turtle = named('海龟的一生')
-  turtle.post.next = version(now - 50 * HOUR, '一千只小海龟，只有一只能长大。\n全网最全海龟资料，独家首发！', 'turtle11 reef10 reef13')
+  save(turtle, version(now - 50 * HOUR, '一千只小海龟，只有一只能长大。\n全网最全海龟资料，独家首发！', 'turtle11 reef10 reef13'))
+  turtle.sent = now - 50 * HOUR
   judge(turtle, { grade: 0, reason: '内容和标题不符' }, me, now - 48 * HOUR)
+  Object.assign(named('往期合集 11'), { pinned: 1 }).p.state = 6
   const books = send({ kol: 'old', folder: '旧书里的信', titles: ['第一封', '第二封'], covers: 0, text: '在旧书里找到的信，念给你听。' }, now - 20 * DAY)
-  judge(books, { grade: 4 }, other, now - 19.9 * DAY)
+  judge(books, { grade: 3 }, other, now - 19.9 * DAY)
   books.old = true
-  folder(sea, '城市夜航', now - 2 * DAY)
   for (const [days, by, what] of [
     [0.02, '方舟', '创建 KOL 街头食堂（jietou）'], [0.9, '方舟', `修改 KOL ${sea.name} 的资料，冷启动粉丝 ${sea.fans_base}`], [1.2, '方舟', '创建审核员 周宁（zhouning）'],
     [6, '方舟', '重置审核员 陈默 的密码和二步验证'], [11, '方舟', '换域名：图片换成 tupian-1.example'], [19, '方舟', '停用 KOL 旧书摊（同时隐藏帖子）'], [26, '方舟', '停用审核员 吴桐'],
@@ -362,8 +377,9 @@ window.__WORLD__ = (function () {
   function review(m, path, query, body, me) {
     let x
     if (path === '/queue') {
-      const today = new Set(verdicts.filter(v => v.grade === 1 && !['edit', 'videos'].includes(v.kind) && v.at >= midnight(Date.now())).map(v => v.folder))
-      return { name: me.name, items: queue().map(f => ({ id: f.id, version: stamp(f), by: null })), top: today.size, find: `https://${settings.find(s => s.key === 'find').now}` }
+      const today = [0, 0, 0, 0]
+      for (const v of verdicts) if (v.kind !== 'change' && v.at >= midnight(Date.now())) today[v.grade]++
+      return { name: me.name, items: queue().map(f => ({ id: f.id, version: stamp(f), by: null })), today, find: `https://${settings.find(s => s.key === 'find').now}` }
     }
     if ((x = path.match(/^\/(queue|folders)\/(\d+)(\/verdict|\/again)?$/))) {
       const f = folderOf(x[2])
@@ -372,18 +388,17 @@ window.__WORLD__ = (function () {
       if (body.version !== stamp(f)) fail(409, 'INVALID_STATE')
       if (x[1] === 'queue') return judge(f, body, me)
       if (x[3] === '/verdict') return change(f, body, me)
-      const { post: p } = f
-      if (!p?.no || (p.next && p.next.state !== 3)) fail(409, 'INVALID_STATE')
-      Object.assign(p, { next: { ...p.no, state: 4 }, no: null, reason: null })
+      if (!again(f)) fail(409, 'INVALID_STATE')
+      f.sent = last(f).sent
       return note(me.name, `放回待审核${label(f)}`)
     }
     if ((x = path.match(/^\/videos\/(\d+)\/verdict$/))) {
       const f = need(folders.find(f => f.videos.some(v => v.id === x[1]))), v = f.videos.find(v => v.id === x[1])
-      if (!f.post?.live || v.status !== (body.reason ? 3 : 6)) fail(409, 'INVALID_STATE')
-      Object.assign(v, { status: body.reason ? 6 : 3, reason: body.reason })
+      if (!online(f) || v.status !== (body.reason ? 3 : 6)) fail(409, 'INVALID_STATE')
+      body.reason ? Object.assign(v, { status: 6, reason: body.reason }) : show(v, last(f).sent)
       return note(me.name, `单个视频${label(f)}里的《${v.title}》：${body.reason ? said(0, body.reason) : '恢复'}`)
     }
-    if (path === '/live') return page(feed(), query, f => ({ id: f.id, kol: f.kol.name, text: f.post.live.text, folder: f.name, published_at: iso(published(f)), grade: f.post.grade, saves: f.saves }))
+    if (path === '/live') return page(feed(), query, f => ({ id: f.id, kol: f.kol.name, text: f.p.text, folder: f.name, published_at: iso(published(f)), grade: f.grade, saves: f.saves }))
     if (path === '/verdicts') {
       const q = trim(query.get('q')), grade = query.get('grade')
       const rows = verdicts.map(v => ({ ...v, kol: v.kol.name, ...(folders.includes(v.folder) ? { folder_id: v.folder.id, folder: v.folder.name } : { folder_id: null, folder: null }) }))
@@ -401,7 +416,7 @@ window.__WORLD__ = (function () {
     return person
   }
   function admin(m, path, query, body, me) {
-    const kol = k => ({ ...account(k), avatar_url: k.avatar_url, bio: k.bio, fans_base: k.fans_base, follows: k.follows, posts: folders.filter(f => f.kol === k && f.post).length, posts_hidden: k.state === 3 && k.posts_hidden })
+    const kol = k => ({ ...account(k), avatar_url: k.avatar_url, bio: k.bio, fans_base: k.fans_base, follows: k.follows, posts: folders.filter(f => f.kol === k).length, posts_hidden: k.state === 3 && k.posts_hidden })
     let x
     if (path === '/kols' && m === 'GET') {
       const q = trim(query.get('q'))
@@ -467,50 +482,88 @@ window.__WORLD__ = (function () {
   // ---- the back office of a KOL
 
   const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: v.status < 3 ? null : v.duration_sec, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
+  // Why it cannot be sent in, the first that applies.
+  function todo(f) {
+    const has = (...states) => f.videos.some(v => states.includes(v.status))
+    if (latest(f).state <= 3) return 'media'
+    if (has(4)) return 'video_failed'
+    if (has(1, 2)) return 'video_busy'
+    if (online(f) && !f.d && !has(5)) return 'nothing'
+    return has(3, 5) ? null : 'no_video'
+  }
+  const listOf = f => (f.p.state === 5 ? 'published' : f.p.state === 6 ? 'hidden' : f.sent ? 'waiting' : f.p.state === 7 ? 'rejected' : 'draft')
+  const content = v => ({ status: v.state, reason: v.reason, text: v.text, media_type: v.type, image_small_urls: v.pictures.map(i => i?.small ?? null), video_url: v.film?.url ?? null })
   function kolPost(f) {
-    const { post: p } = f, v = before(p)
+    const n = state => f.videos.filter(v => v.status === state).length
     return {
-      id: p.id, text: v.text, media_type: v.type, image_small_urls: v.pictures.map(i => i?.small ?? ''), video_url: v.film?.url ?? null, folder: { id: f.id, name: f.name },
-      published_at: p.live ? iso(published(f)) : null, pinned: !!p.pinned, status: status(p), edit_status: v === p.next ? null : p.next?.state ?? (p.live && p.no ? 7 : null), reason: p.reason,
+      ...content(f.p), id: f.id, folder_name: f.name, list: listOf(f), version: latest(f).id, draft: f.d && content(f.d),
+      sent_at: f.sent && iso(f.sent), saved_at: iso(latest(f).at), published_at: online(f) ? iso(published(f)) : null, pinned: !!f.pinned, was_live: !!passed(f),
+      videos: { uploading: n(1), processing: n(2), failed: n(4), fresh: n(5), live: n(3), refused: n(6) }, todo: todo(f),
     }
   }
-  // A new content, whose missing files (null) are on their way.
+  // A new content. kept has one entry for each of its files, null for one that is on its way.
   function draft(body, kept) {
-    const { media_type: type, media_count: count } = body
+    const { media_type: type } = body
     if (!type && !trim(body.text)) fail(400, 'INVALID_ARGUMENT', 'text')
-    if (count < [0, 1, 1][type] || count > [0, 9, 1][type]) fail(400, 'INVALID_ARGUMENT', 'media_count')
-    const media = [...kept, ...Array(count - kept.length).fill(null)]
-    return { id: id(), at: Date.now(), state: count === kept.length ? 4 : 1, text: trim(body.text), type, pictures: type === 1 ? media : [], film: type === 2 ? media[0] : null }
+    if (kept.length < [0, 1, 1][type] || kept.length > [0, 9, 1][type]) fail(400, 'INVALID_ARGUMENT', 'media_count')
+    return { id: id(), at: Date.now(), state: kept.includes(null) ? 1 : 4, reason: null, text: trim(body.text), type, pictures: type === 1 ? kept : [], film: type === 2 ? kept[0] : null }
   }
   const files = (f, v) => (v.type === 2 ? [v.film] : v.pictures).flatMap((file, n) => (file ? [] : upload('post', { f, v, n }, (v.type === 2 ? 50 : 20) * MB)))
+  const titled = (text, field, max) => (trim(text) && [...trim(text)].length <= max ? trim(text) : fail(400, 'INVALID_ARGUMENT', field))
+  const free = f => f.sent && fail(409, 'INVALID_STATE') // what waits for a verdict stays as it is
+  let visited = false
   function kol(m, path, query, body, me) {
     const mine = folders.filter(f => f.kol === me)
     let x
-    if (path === '/me' && m === 'PATCH') {
-      if (!trim(body.name)) fail(400, 'INVALID_ARGUMENT', 'name')
-      Object.assign(me, { name: trim(body.name), bio: trim(body.bio) })
-    }
+    if (path === '/me' && m === 'PATCH') Object.assign(me, { name: titled(body.name, 'name', 32), bio: trim(body.bio) })
     if (path === '/me') return { id: me.id, account: me.account, name: me.name, bio: me.bio, avatar_url: me.avatar_url, fans_base: me.fans_base, fans: me.fans_base + me.follows }
     if (path === '/me/avatar-upload') return { upload: upload('avatar', { k: me }, 2 * MB) }
-    if (path === '/stats') {
-      const t = trend(me, query.get('by'))
-      return { ...t, items: t.items.map(({ grades, ...f }) => f) } // a KOL is not told
+
+    if (path === '/posts/counts') {
+      const n = Object.fromEntries(['draft', 'waiting', 'rejected', 'published', 'hidden'].map(list => [list, mine.filter(f => listOf(f) === list).length]))
+      const alert = list => mine.some(f => listOf(f) === list && ((f.d?.reason && !f.sent) || f.videos.some(v => v.status === 6)))
+      return { ...n, published_alert: alert('published'), hidden_alert: alert('hidden') }
     }
-    if (path === '/folders' && m === 'GET') return page([...mine].sort((a, b) => b.created_at - a.created_at), query, f => ({ id: f.id, name: f.name, post_id: f.post?.id ?? null, created_at: iso(f.created_at) }))
-    if (path === '/folders') {
-      if (!trim(body.name)) fail(400, 'INVALID_ARGUMENT', 'name')
-      const f = folder(me, trim(body.name), Date.now())
-      return { id: f.id, name: f.name }
+    if (path === '/posts' && m === 'GET') {
+      if (!visited && me === sea) (visited = true), setTimeout(() => night.videos[1]?.status === 2 && (night.videos[1].status = 5), 20000)
+      const list = query.get('list'), at = list === 'waiting' ? f => f.sent : list === 'published' || list === 'hidden' ? published : f => latest(f).at
+      return page(mine.filter(f => listOf(f) === list).sort((a, b) => b.pinned - a.pinned || at(b) - at(a)), query, kolPost)
     }
+    if (path === '/posts') {
+      const v = draft(body, Array(body.media_count).fill(null)), f = folder(me, titled(body.folder_name, 'folder_name', 64), v.at, v)
+      return { post: kolPost(f), uploads: files(f, v) }
+    }
+    if ((x = path.match(/^\/posts\/(\d+)(\/\w+)?$/))) {
+      const f = need(mine.find(f => f.id === x[1])), now = latest(f)
+      if (x[2] === '/sent') {
+        if (body.sent && !f.sent) {
+          if (body.from !== now.id || todo(f)) fail(409, 'INVALID_STATE')
+          f.sent = Date.now()
+        } else if (!body.sent) f.sent = f.sent ? null : fail(409, 'INVALID_STATE')
+      } else if (x[2] === '/draft') {
+        free(f)
+        f.d = f.d ? null : fail(409, 'INVALID_STATE')
+      } else if (x[2] === '/pinned') f.pinned = body.pinned ? (online(f) ? f.pinned || Date.now() : fail(409, 'INVALID_STATE')) : 0
+      else if (x[2] === '/hidden') online(f) ? (f.p.state = body.hidden ? 6 : 5) : fail(409, 'INVALID_STATE')
+      else if (m === 'DELETE') {
+        free(f)
+        return passed(f) ? fail(409, 'INVALID_STATE') : void folders.splice(folders.indexOf(f), 1)
+      } else if (m === 'PUT') {
+        free(f)
+        if (body.from !== now.id) fail(409, 'INVALID_STATE')
+        // keep: for each file of the new version its place in the last one, or null: a new file comes there.
+        const had = now.type === 2 ? [now.film] : now.pictures
+        const v = draft(body, body.keep.map(k => (k === null ? null : had[k] ?? fail(400, 'INVALID_ARGUMENT', 'keep'))))
+        save(f, v)
+        return { post: kolPost(f), uploads: files(f, v) }
+      }
+      return kolPost(f)
+    }
+
     if ((x = path.match(/^\/folders\/(\d+)$/))) {
       const f = need(mine.find(f => f.id === x[1]))
-      if (m === 'PATCH') {
-        if (!trim(body.name)) fail(400, 'INVALID_ARGUMENT', 'name')
-        f.name = trim(body.name)
-        return { id: f.id, name: f.name }
-      }
-      if (f.post) fail(409, 'FOLDER_HAS_POST')
-      return void folders.splice(folders.indexOf(f), 1)
+      f.name = titled(body.name, 'name', 64)
+      return { id: f.id, name: f.name }
     }
     if ((x = path.match(/^\/folders\/(\d+)\/(videos|video-order)$/))) {
       const f = need(mine.find(f => f.id === x[1]))
@@ -519,40 +572,19 @@ window.__WORLD__ = (function () {
         return void f.videos.sort((a, b) => body.video_ids.indexOf(a.id) - body.video_ids.indexOf(b.id))
       }
       if (m === 'GET') return page(f.videos, query, kolVideo)
-      if (!trim(body.title)) fail(400, 'INVALID_ARGUMENT', 'title')
-      const v = video(f, trim(body.title), false, Date.now(), { status: 1, size_bytes: body.size_bytes })
+      free(f)
+      const v = video(f, titled(body.title, 'title', 128), false, Date.now(), { status: 1, size_bytes: body.size_bytes })
       return { video: kolVideo(v), upload: upload('video', v, body.size_bytes) }
     }
     if ((x = path.match(/^\/videos\/(\d+)(\/cover-upload)?$/))) {
       const f = need(mine.find(f => f.videos.some(v => v.id === x[1]))), v = f.videos.find(v => v.id === x[1])
       if (x[2]) return { upload: upload('cover', v, 20 * MB) }
       if (m === 'PATCH') {
-        if (!trim(body.title)) fail(400, 'INVALID_ARGUMENT', 'title')
-        v.title = trim(body.title)
+        v.title = titled(body.title, 'title', 128)
         return kolVideo(v)
       }
+      if (v.status === 5) free(f)
       return void f.videos.splice(f.videos.indexOf(v), 1)
-    }
-    if (path === '/posts' && m === 'GET') return page(mine.filter(f => f.post).sort((a, b) => subject(b.post).at - subject(a.post).at), query, kolPost)
-    if (path === '/posts') {
-      const f = need(mine.find(f => f.id === body.folder_id))
-      if (f.post) fail(409, 'FOLDER_HAS_POST')
-      const v = draft(body, [])
-      post(f, v)
-      return { post: kolPost(f), uploads: files(f, v) }
-    }
-    if ((x = path.match(/^\/posts\/(\d+)(\/hidden|\/pinned)?$/))) {
-      const f = need(mine.find(f => f.post?.id === x[1])), p = f.post
-      if (x[2] === '/pinned') return (p.pinned = body.pinned ? p.pinned || Date.now() : 0), kolPost(f)
-      if (x[2] === '/hidden') return p.live ? ((p.hidden = body.hidden), kolPost(f)) : fail(409, 'INVALID_STATE')
-      if (m === 'DELETE') return void (f.post = null)
-      const from = before(p)
-      const v = draft(body, body.keep.map(k => (from.type === 2 ? from.film : from.pictures[k])))
-      // The new version takes the place of a post that is online when it has passed, and of another when all of it is there.
-      if (p.live) Object.assign(p, { next: v, no: null, reason: null })
-      else if (v.state === 4) Object.assign(p, { next: v, no: null, old: null, reason: null, id: id() })
-      else Object.assign(p, { next: v, old: p.no ? null : from })
-      return { post: kolPost(f), uploads: files(f, v) }
     }
   }
 
@@ -568,8 +600,9 @@ window.__WORLD__ = (function () {
       return void setTimeout(() => (target.status = 5), 8000)
     }
     const picture = kind !== 'post' || target.v.type === 1
-    if (picture && !(await isImage(blob))) {
-      if (kind === 'post') target.v.state = 3
+    const bitmap = picture && (await isImage(blob)) && (await createImageBitmap(blob).catch(() => null))
+    if (picture && !bitmap) {
+      if (kind === 'post' && target.v.state === 1) target.v.state = 3
       return 415
     }
     const url = URL.createObjectURL(blob)
@@ -579,15 +612,16 @@ window.__WORLD__ = (function () {
     }
     if (kind === 'cover') return void (target.cover_url = url)
     const { f, v, n } = target
-    if (f.post?.next !== v) return 404 // a newer edit has taken its place, or the post is gone
+    if (latest(f) !== v || v.state !== 1 || !folders.includes(f)) return 404 // a newer version has taken its place, or it is gone
     if (picture) {
-      const { width, height } = await createImageBitmap(blob)
-      v.pictures[n] = { small: url, url, size: [width, height] }
+      v.pictures[n] = { small: url, url, size: [bitmap.width, bitmap.height] }
       if (!v.pictures.includes(null)) v.state = 4
     } else {
       v.state = 2
-      v.film = { url, poster: null, size: [640, 360] }
-      setTimeout(() => (v.state = 4), 5000)
+      setTimeout(() => {
+        v.film = { url, poster: null, size: [640, 360] }
+        v.state = 4
+      }, 5000)
     }
   }
 
@@ -601,12 +635,13 @@ window.__WORLD__ = (function () {
     }
     if (path !== '/feed') fail(401, 'UNAUTHENTICATED')
     const of = query.get('kol_id')
-    const list = of ? feed().filter(f => f.kol.id === of).sort((a, b) => b.post.pinned - a.post.pinned || published(b) - published(a)) : feed()
+    const list = of ? feed().filter(f => f.kol.id === of).sort((a, b) => b.pinned - a.pinned || published(b) - published(a)) : feed()
     return page(list, query, f => {
-      const { live: v, pinned, id } = f.post, urls = v.pictures.map(i => i.url)
+      const { p: v, pinned } = f, urls = v.pictures.map(i => i.url)
       return {
-        id, kol: brief(f.kol), text: v.text, media_type: v.type, image_urls: urls, image_small_urls: urls, video_url: v.film?.url ?? null, video_poster_url: v.film?.poster ?? null,
+        id: v.id, kol: brief(f.kol), text: v.text, media_type: v.type, image_urls: urls, image_small_urls: urls, video_url: v.film?.url ?? null, video_poster_url: v.film?.poster ?? null,
         media_sizes: (v.film ? [v.film] : v.pictures).map(({ size: [width, height] }) => ({ width, height })), folder: { id: f.id, name: f.name }, pinned: !!pinned, published_at: iso(published(f)),
+        badge: f.name === '海上钢琴师 完整解说' ? 'hang' : f.grade === 1 ? 'top' : null, // nobody can give a 夯 yet: this one is here to be looked at
       }
     })
   }
@@ -640,16 +675,17 @@ window.__WORLD__ = (function () {
       return `${byKey[s.kol].name} 刚发了一条，排在待审核的最后面。`
     },
     edit(fid) {
-      const p = folderOf(fid).post, from = p.next ?? p.live
-      p.next = { ...from, id: id(), text: `${from.text}\n（刚刚补充：第三集的声音已经修好了）`.trim(), at: Date.now() }
-      return 'KOL 改了正文。最多 5 秒，审核台会自己换成新的内容；在那之前按 1–5，结果不会生效。'
+      const f = folderOf(fid), from = subject(f)
+      save(f, { ...from, id: id(), at: Date.now(), state: 4, text: `${from.text}\n（刚刚补充：第三集的声音已经修好了）`.trim() })
+      f.sent = Date.now()
+      return 'KOL 取消送审，改了正文，又提交了。最多 5 秒，审核台会换成新的内容；在那之前按 1–4，结果不会生效。'
     },
-    remove(fid) {
-      folderOf(fid).post = null
-      return 'KOL 删了这条。最多 5 秒，审核台会自己换下一条。'
+    cancel(fid) {
+      folderOf(fid).sent = null
+      return 'KOL 取消了送审。最多 5 秒，审核台会自己换下一条。'
     },
     other(fid) {
-      judge(folderOf(fid), { grade: 3 }, other)
+      judge(folderOf(fid), { grade: 2 }, other)
       return '陈默 先审完了这条，定为人上人。先提交的算数，你这边会自己换下一条。'
     },
   }

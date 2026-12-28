@@ -19,6 +19,7 @@ export type Post = {
   folder: { id: string; name: string }
   published_at: string
   pinned: boolean // only the KOL's own page puts these first
+  badge: 'top' | 'hang' | null // what the platform says of it. The server sends no 'hang' yet.
 }
 export type Page<T> = { items: T[]; next_cursor: string | null }
 

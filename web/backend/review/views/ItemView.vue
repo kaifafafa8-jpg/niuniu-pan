@@ -4,7 +4,6 @@ import { duration, when } from '../../shared/format'
 import { grades } from '../../shared/grades'
 import { diff } from '../diff'
 import { keys } from '../keys'
-import { TOP, top } from '../queue'
 import { kinds, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
 import Player from './Player.vue'
 
@@ -95,7 +94,7 @@ const toggle = (v: Video) => early() || (why(v) ? mark(v, null) : ask(v))
 
 function digit(n: number) {
   if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
-  if (desk && n < 6) n === 5 ? ask() : judge(n)
+  if (desk && n < 5) n === 4 ? ask() : judge(n)
 }
 keys({
   ...Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`Digit${n}`, () => digit(n)])),
@@ -110,7 +109,7 @@ function waited(iso: string) {
   const min = Math.max(1, Math.floor((Date.now() - Date.parse(iso)) / 60000))
   return min < 60 ? `${min} 分钟` : min < 1440 ? `${Math.floor(min / 60)} 小时` : `${Math.floor(min / 1440)} 天`
 }
-const parts = computed(() => (since(item.text_before) === null ? [{ text: item.text ?? '', change: null }] : diff(item.text_before!, item.text!)))
+const parts = computed(() => (since(item.text_before) === null ? [{ text: item.text, change: null }] : diff(item.text_before!, item.text)))
 const changes = computed(() => {
   if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null && !item.pictures_gone && !item.videos_gone.length) return ''
   const count = (list: { change: string | null }[], gone: number) => {
@@ -124,24 +123,23 @@ const changes = computed(() => {
 })
 const time = computed(() => item.live?.published_at ?? item.publish_at)
 const everybody = computed(() => `谁都看不到${item.saves ? `，存过的 ${item.saves} 人也一样` : ''}`)
-// What 5 does, for this one. At the desk only what was sent in is turned down, and what is online stays.
+// What 4 does, for this one. At the desk only what was sent in is turned down, and what is online stays.
 const no = computed(() =>
-  !desk || item.kind === 'repost' ? everybody.value
+  !desk ? everybody.value
     : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.hidden ? '帖子照旧隐藏' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
 
 // Elsewhere than at the desk, a verdict is about the post itself and not about what waits: a post that is online gets
-// another grade or is taken down, one that was turned down is put online, and the folder of one that is neither is closed
-// to those who have saved it.
+// another grade or is taken down, and one that was turned down is put online.
 const refused = computed(() => item.status === 7)
 const state = computed(() => (item.live ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']
-  : refused.value ? '不通过，用户看不到' : item.status === null ? '帖子已删除' : '帖子还没通过'))
+  : refused.value ? '不通过，用户看不到' : '帖子还没通过'))
 const note = computed(() => {
   if (desk) return item.rejected && `上次不通过：${blame.value}`
   if (item.kind === 'edit') return '下面是等审核的新版，要到【待审核】里审。这里改的是线上的那版'
   if (item.kind) return item.live ? '有新视频等审核，要到【待审核】里审' : '正在等审核，要到【待审核】里审'
   if (item.live) return item.rejected ? `后来送审的没通过：${blame.value}。下面是线上的那版` : item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
   const newer = item.status === 4 || (refused.value && !item.again)
-  return [item.rejected && `不通过：${blame.value}`, newer && 'KOL 在改新的一版，传好之前不审'].filter(Boolean).join('。')
+  return [item.rejected && `不通过：${blame.value}`, newer && 'KOL 改过了，等他提交审核'].filter(Boolean).join('。')
 })
 const blame = computed(() => item.rejected && `${item.rejected.reason}（${when(item.rejected.at)} ${item.rejected.by}）`)
 // One that is new since the last verdict waits for the desk.
@@ -164,7 +162,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <p v-if="time" class="muted">{{ item.live ? '发布时间' : '通过后的发布时间' }} {{ when(time) }}</p>
       <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
         <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
-        <span v-if="!item.text" class="muted">{{ item.status === null ? '（KOL 删掉了帖子，文件夹还在）' : '（没有正文）' }}</span>
+        <span v-if="!item.text" class="muted">（没有正文）</span>
       </div>
       <p v-if="below" class="more">正文还没完，按 ↓</p>
       <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos', tight }">
@@ -219,13 +217,12 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
         <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
       </div>
       <div v-else class="verdict">
-        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused || !!item.kind)" @click="judge(g.grade)">
+        <button v-for="g in grades" :key="g.grade" class="grade" :class="{ was: desk && item.live?.grade === g.grade }" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused || !!item.kind)" @click="judge(g.grade)">
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
-          <small v-if="desk && g.grade === 1 && top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ top }} 个</small>
-          <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
+          <small>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>
         <button class="grade no" :disabled="locked || !desk && refused" @click="ask()">
-          <b><kbd v-if="desk" class="lead">5</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
+          <b><kbd v-if="desk" class="lead">4</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
         </button>
       </div>
       <div class="right"><slot v-if="!asking" name="right" /></div>
@@ -291,7 +288,8 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
 .item .grade { min-width: 116px; padding: 5px 12px; line-height: 1.35; }
 .item .grade b, .item .grade small { display: block; }
 .item .grade b { font-size: 16px; }
-.item .grade small:not(.err) { color: var(--muted); }
+.item .grade small { color: var(--muted); }
+.item .grade.was { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); } /* pressing its key leaves the grade as it is */
 .item .grade.no { margin-left: 16px; border-color: var(--danger); color: var(--danger); }
 kbd { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--muted); font: 12px/16px inherit; text-align: center; }
 kbd.lead { margin: 0 6px 0 0; }

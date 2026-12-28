@@ -1,15 +1,11 @@
 import { start } from '../shared/start'
 import App from './App.vue'
-import FolderVideos from './views/FolderVideos.vue'
-import Folders from './views/Folders.vue'
+import Post from './views/Post.vue'
 import Posts from './views/Posts.vue'
 import Profile from './views/Profile.vue'
-import Stats from './views/Stats.vue'
 
 start('kol', ' KOL 后台', App, [
   { path: '/', component: Profile },
-  { path: '/folders', component: Folders },
-  { path: '/folders/:id', component: FolderVideos, props: true },
   { path: '/posts', component: Posts },
-  { path: '/stats', component: Stats },
+  { path: '/posts/:id', component: Post, props: true },
 ])

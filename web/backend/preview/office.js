@@ -11,6 +11,8 @@
       { ownKeys: () => Object.keys(store), getOwnPropertyDescriptor: (_, k) => (k in store ? { value: store[k], enumerable: true, configurable: true } : undefined) }),
   })
 
+  if (OFFICE === 'kol' && !location.hash) history.replaceState(null, '', '#/posts') // what the demo is about
+
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {
     const prefix = `/api/v1/${OFFICE}`

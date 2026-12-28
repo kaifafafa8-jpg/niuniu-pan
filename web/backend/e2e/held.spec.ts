@@ -12,7 +12,7 @@ class Api {
   refuse?: string // the code of the answer to a verdict
   offline = false
   slow?: (() => void)[] // verdicts that get no answer until these are called
-  top = 2
+  today = [12, 8, 21, 45] // verdicts, by grade
   out = false // the login has ended
   at: string | null = '' // what the page said last that the reviewer has in front of him
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
@@ -34,13 +34,13 @@ class Api {
         if (this.refuse) return answer(409, { error: { code: this.refuse, message: '' } })
         if (url.pathname.includes('/folders/')) return answer(204)
         this.queue = this.queue.filter(q => q[0] !== id)
-        this.top += Number(body.grade === 1)
+        this.today[body.grade]++
         return answer(204)
       }
       if (!id && url.pathname.endsWith('/queue')) {
         this.at = url.searchParams.get('at')
         this.told ||= !!this.at?.split(',').includes(this.taken)
-        return answer(200, { name: '小红', top: this.top, find: 'https://find.test', items: this.queue.map(([id, version]) => ({ id, version, by: this.told && id === this.taken ? '小李' : null })) })
+        return answer(200, { name: '小红', today: this.today, find: 'https://find.test', items: this.queue.map(([id, version]) => ({ id, version, by: this.told && id === this.taken ? '小李' : null })) })
       }
       if (id && id === this.gone && ++this.asked === 2) this.queue = this.queue.filter(q => q[0] !== id)
       const waiting = id !== this.gone && this.queue.find(q => q[0] === id)
@@ -95,7 +95,7 @@ test('Rule_HeldVerdict_十秒后才发出', async ({ page, api }) => {
 })
 
 test('Rule_HeldVerdict_撤销就一个请求都不发', async ({ page, api }) => {
-  await judge(page, '1', '5')
+  await judge(page, '1', '4')
   await page.clock.runFor(500)
   await page.keyboard.press('1') // the reason
   await expect(words(page)).toHaveText('第 2 条')
@@ -178,7 +178,7 @@ test('Rule_HeldVerdict_断网时没发出去的也回到面前', async ({ page, 
 test('Rule_HeldVerdict_页面自己换上来的一条_确认看到了才收结论', async ({ page, api }) => {
   await expect(words(page)).toHaveText('第 1 条')
   await page.clock.runFor(500)
-  await page.keyboard.press('5')
+  await page.keyboard.press('4')
   await page.clock.runFor(500)
   await page.keyboard.press('6')
   await page.keyboard.type('画面')
@@ -187,14 +187,14 @@ test('Rule_HeldVerdict_页面自己换上来的一条_确认看到了才收结�
   await expect(words(page)).toHaveText('第 2 条')
   await expect(page.getByRole('status')).toContainText('刚才那条不用审了')
   await page.clock.runFor(1000)
-  for (const key of ['1', '5', 's', 'z']) await page.keyboard.press(key)
-  await expect(page.getByRole('button', { name: '夯' })).toBeDisabled()
+  for (const key of ['1', '4', 's', 'z']) await page.keyboard.press(key)
+  await expect(page.getByRole('button', { name: '顶级' })).toBeDisabled()
   await expect(words(page)).toHaveText('第 2 条')
   await expect(page.getByText('不通过，为什么？')).toBeHidden()
   // The rest of the word: it may have been for the first one, and so may the key after it.
   await page.clock.pauseAt('2026-01-01T02:00:00Z')
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('button', { name: '夯' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '顶级' })).toBeEnabled()
   await page.keyboard.press('1')
   await expect(words(page)).toHaveText('第 2 条')
   await judge(page, '2', '1')
@@ -214,7 +214,7 @@ test('Rule_DoubleClick_审核台只算一条', async ({ page, api }) => {
   await page.getByRole('button', { name: '侵权' }).dblclick()
   await expect(words(page)).toHaveText('第 3 条')
   await page.clock.runFor(10000)
-  await expect.poll(() => api.puts.map(p => p.id + p.body.grade)).toEqual(['12', '20'])
+  await expect.poll(() => api.puts.map(p => p.id + p.body.grade)).toEqual(['11', '20'])
 })
 
 test('Rule_HeldVerdict_登录失效时留着的不发出_重新登录后也不说没生效', async ({ page, api }) => {
@@ -248,31 +248,33 @@ test('Rule_NextItem_别人刚拿走的_让给他_已经审完的_马上换下一
   await expect(words(page)).toHaveText('第 5 条')
 })
 
-test('Rule_HeldVerdict_留着的和路上的夯也算进提醒', async ({ page, api }) => {
-  await expect(page.getByText('今天的夯 2 / 3')).toBeVisible()
-  await expect(page.getByText('今天已经')).toBeHidden()
+test('Rule_HeldVerdict_留着的和路上的结论也算进今天的数字', async ({ page, api }) => {
+  const bar = page.locator('.today')
+  await expect(bar).toHaveText('今天已审 86 · 顶级 8（9%）· 人上人 21（24%）· NPC 45（52%）· 不通过 12（14%）')
   await judge(page, '1', '1')
-  await expect(page.getByText('今天的夯 3 / 3')).toBeVisible()
-  await expect(page.getByText('今天已经 3 个')).toBeVisible()
+  await expect(bar).toContainText('今天已审 87 · 顶级 9（10%）')
   await page.keyboard.press('z')
-  await expect(page.getByText('今天的夯 2 / 3')).toBeVisible()
+  await expect(bar).toContainText('今天已审 86 · 顶级 8（9%）')
   api.slow = []
   await judge(page, '1', '1')
   await judge(page, '2', '1')
   await expect.poll(() => api.puts.length).toBe(1)
-  await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
+  await expect(bar).toContainText('今天已审 88 · 顶级 10')
   await page.clock.runFor(5000) // and the queue has been read again
-  await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
+  await expect(bar).toContainText('今天已审 88 · 顶级 10')
   api.slow[0]() // the server counts it now, and the page no longer
   await expect.poll(() => api.queue.length).toBe(3)
   await page.clock.runFor(1000)
-  await expect(page.getByText('今天的夯 4 / 3')).toBeVisible()
+  await expect(bar).toContainText('今天已审 88 · 顶级 10')
   api.refuse = 'INVALID_STATE'
   await page.clock.runFor(10000)
   await expect.poll(() => api.slow!.length).toBe(2)
   api.slow[1]()
   await expect(page.getByRole('status')).toContainText('没有生效')
-  await expect(page.getByText('今天的夯 3 / 3')).toBeVisible()
+  await expect(bar).toContainText('今天已审 87 · 顶级 9')
+  api.today = [0, 0, 0, 0]
+  await page.clock.runFor(5000)
+  await expect(bar).toHaveText('今天已审 0')
 })
 
 test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
@@ -280,11 +282,11 @@ test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
   await page.goto('/#/folders/1')
   await expect(words(page)).toHaveText('第 1 条')
   await page.clock.runFor(500)
-  await page.getByRole('button', { name: '夯' }).dblclick()
-  await expect(page.getByRole('button', { name: '夯' })).toBeDisabled() // until there is an answer
+  await page.getByRole('button', { name: '顶级' }).dblclick()
+  await expect(page.getByRole('button', { name: '顶级' })).toBeDisabled() // until there is an answer
   await page.clock.runFor(1000)
   expect(api.puts).toHaveLength(1)
   api.slow[0]()
-  await expect(page.getByText('已改为 夯')).toBeVisible()
+  await expect(page.getByText('已改为 顶级')).toBeVisible()
   await expect(page.getByRole('button', { name: 'NPC' })).toBeEnabled()
 })

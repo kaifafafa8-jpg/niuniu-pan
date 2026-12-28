@@ -3,19 +3,19 @@
 export type Item = {
   id: string // of the folder: an edit gives the post another one
   version: string // of the content. A verdict names it, and is refused when the KOL has changed something meanwhile.
-  // Nothing waits for a verdict: null. new; new again: deleted and posted once more with the same folder; an edit of a post
-  // that is online; nothing but new videos in the folder of one; turned down or taken down before, and sent in again.
-  kind: 'new' | 'repost' | 'edit' | 'videos' | 'again' | null
+  // Nothing waits for a verdict: null. new; an edit of a post that is online; nothing but new videos in the folder of one;
+  // turned down or taken down before, and sent in again.
+  kind: 'new' | 'edit' | 'videos' | 'again' | null
   kol: { id: string; name: string; avatar_url: string | null }
   waiting_since: string | null
   publish_at: string | null // not online: the publish time it has once all of it passes
-  status: number | null // of the post that has this folder, as in the table posts; 7: turned down, null: there is none
+  status: number // of the post, as in the table posts; 7: turned down
   live: { published_at: string; grade: number } | null // what users see now
   hidden: 'kol' | 'stopped' | null // online and yet not shown: by the KOL, or because the KOL was stopped with all posts
   saves: number // users who have the folder in their drive
   rejected: { reason: string; at: string; by: string } | null // the last verdict, if it was a no
   again: boolean // what was turned down last can be put back into the queue as it is
-  text: string | null // null as status is
+  text: string
   text_before: string | null // only if it is different
   pictures: Picture[]
   pictures_gone: number // of the last time, no longer there
@@ -32,7 +32,7 @@ export type Video = {
   reason: string | null // turned down, and why
 }
 
-export const kinds = { new: '新帖', repost: '删掉重发', edit: '编辑', videos: '加视频', again: '重新提交' }
+export const kinds = { new: '新帖', edit: '编辑', videos: '加视频', again: '重新提交' }
 
 // grade 0 turns it down. videos: those turned down on their own, or (null) allowed again.
 export type Verdict = { grade: number; reason?: string; videos: Record<string, string | null> }

@@ -72,13 +72,13 @@ window.__SAMPLES__ = (function () {
     { folder: '30 天在家练肩背', hours: 1.4, titles: ['第 31 天：练完之后'] },
   ]
 
-  // Judged before, and back: turned down (reason) and changed, or passed, deleted and posted once more. added: how many of the
-  // videos are new since then.
+  // Judged before, changed and back: turned down for this reason, or (saves) taken down later. added: how many of the videos
+  // are new since then.
   const back = [
     { kol: 'cook', hours: 6.6, folder: '十分钟快手菜', titles: ['番茄炒蛋', '青椒肉丝', '蒜蓉西兰花', '葱油拌面', '麻婆豆腐', '可乐鸡翅'], covers: 6, images: 'noodle13 barbecue7',
       reason: '内容和标题不符', before: '十分钟快手菜，一共十二道，全是家里有的调料。', text: '十分钟快手菜，先放六道，全是家里有的调料。\n剩下六道拍好了再加。', added: 1 },
-    { kol: 'anime', hours: 5.8, folder: '新番第一集合集', titles: numbered('新番导视', 8), covers: 8, clip: 'sintel', saves: 126,
-      before: '本季新翻看什么？八部，每部三分钟讲清楚。', text: '本季新番看什么？八部，每部三分钟讲清楚。' },
+    { kol: 'anime', hours: 5.8, folder: '新番第一集合集', titles: numbered('新番导视', 8), covers: 8, clip: 'sintel', saves: 126, reason: '内容和标题不符',
+      before: '本季新番看什么？十二部，每部三分钟讲清楚。', text: '本季新番看什么？八部，每部三分钟讲清楚。' },
   ]
 
   // For the button of the demo that sends in another one.

@@ -93,7 +93,7 @@ function check() {
   if (!shown.value) return void open()
   const now = waiting.value.find(q => q.id === shown.value)
   if (now?.version === version) return
-  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，或者 KOL 正在改、已经删掉。已换下一条。')
+  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，或者 KOL 取消了送审。已换下一条。')
   locked.value = true
   open(now)
 }

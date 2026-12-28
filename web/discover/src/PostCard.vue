@@ -15,6 +15,7 @@ import { openImages, openVideo } from './viewer'
 const props = defineProps<{ post: Post; active: boolean; own?: boolean }>()
 const strip = ref<HTMLElement>()
 
+const badges = { top: '顶级', hang: '夯' }
 const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_sizes[i].height
 </script>
 
@@ -25,7 +26,10 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
       <header class="by">
         <div class="who">
           <button class="plain name" :disabled="own" @click="openKol(post.kol)">{{ post.kol.name }}</button>
-          <time class="muted">{{ when(post.published_at) }}</time>
+          <p class="when muted">
+            <time>{{ when(post.published_at) }}</time>
+            <span v-if="post.badge && badges[post.badge]" class="badge" :class="post.badge">{{ badges[post.badge] }}</span>
+          </p>
         </div>
         <FollowButton v-if="!own" :kol="post.kol" />
         <span v-else-if="post.pinned" class="pinned">置顶</span>
@@ -60,7 +64,10 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .by + * { margin-top: 10px; }
 .who { flex: 1; min-width: 0; }
 .name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 22px; text-align: left; }
-.by time { display: block; line-height: 18px; font-variant-numeric: tabular-nums; }
+.when { display: flex; align-items: center; gap: 8px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Filled, not outlined: 关注 and 置顶 are the outlined ones. */
+.badge { flex: none; padding: 0 7px; border-radius: 4px; background: var(--line); color: var(--ink); font-size: 12px; font-weight: 600; }
+.badge.hang { background: var(--ink); color: var(--paper); }
 .pinned { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 6px; color: var(--clay); font-size: 12px; }
 .face:disabled, .name:disabled { opacity: 1; cursor: default; }
 
