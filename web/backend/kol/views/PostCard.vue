@@ -35,7 +35,7 @@ watch([() => post.version, live, () => c.value.text], () => {
     <div v-for="(line, i) in lines" :key="i" :class="line.tone">{{ line.text }}</div>
     <div v-if="both" class="choices" role="group" aria-label="看哪一版">
       <button :class="{ on: !live }" @click="live = false">修改版（未上线）</button>
-      <button :class="{ on: live }" @click="live = true">{{ post.list === 'hidden' ? '线上版（已隐藏）' : '线上版（用户看到的）' }}</button>
+      <button :class="{ on: live }" @click="live = true">{{ post.list === 'hidden' ? '隐藏前的版本' : '线上版（用户看到的）' }}</button>
     </div>
     <div class="body">
       <div v-if="c.media_type" class="shots" :class="{ one }">
