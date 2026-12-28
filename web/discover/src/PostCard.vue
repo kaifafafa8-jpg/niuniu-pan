@@ -88,12 +88,12 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .film { grid-column: 2; margin-top: 10px; width: calc(clamp(240px, min(100vw, 70vh), 440px) * var(--ratio)); max-width: calc(100% - var(--side)); aspect-ratio: var(--ratio); }
 /* Lower than a button and paler: nothing happens when it is tapped. */
 .badge {
-  --ground: #ebe8de; --words: var(--ink); --icon: var(--ink); --core: var(--ground);
   grid-column: 2; justify-self: start; display: flex; align-items: center; gap: 5px; height: 28px; margin-top: 12px; padding: 0 10px 0 8px;
   border-radius: 7px; background: var(--ground); color: var(--words); font-size: 14px; font-weight: 700; line-height: 1;
 }
 .badge svg { width: 18px; height: 18px; fill: var(--icon); }
-.badge path + path { fill: var(--core); }
-.badge.hang { --ground: #ffe5d6; --words: #a8330f; --icon: #ee4d1a; --core: #ffc53d; }
+.badge.hang { --ground: #ffe5d6; --words: #a8330f; --icon: #ee4d1a; }
+.badge.hang path + path { fill: #ffc53d; }
+.badge.top { --ground: #e6effb; --words: #1757ac; --icon: #2b74d8; }
 .get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; }
 </style>
