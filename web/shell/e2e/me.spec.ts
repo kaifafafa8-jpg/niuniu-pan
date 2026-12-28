@@ -59,6 +59,19 @@ test('AC3_账号信息是用户ID和本地存的恢复码_可以复制', async (
   await expect(page.getByRole('heading', { name: '我的' })).toBeVisible()
 })
 
+// The system WebView of an Android phone, from our floor of 90 up to 117.
+test('AC3_浏览器不给用新的复制方法_照样可以复制', async ({ page, api, context }) => {
+  await context.grantPermissions(['clipboard-read'])
+  await page.addInitScript(() => {
+    Clipboard.prototype.writeText = () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'))
+  })
+  await openMe(page)
+  await page.getByRole('button', { name: '查看账号信息' }).click()
+  await sheet(page).getByRole('button', { name: '复制' }).nth(1).click()
+  await expect(sheet(page).getByRole('button', { name: '已复制' })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(api.recovery)
+})
+
 test('AC59_每次启动后第一次进我的_弹出一次账号信息', async ({ page, api }) => {
   const visit = async () => {
     await tab(page, '网盘')

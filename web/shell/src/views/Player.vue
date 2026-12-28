@@ -198,11 +198,12 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="frame" @click="tapPicture">
+        <!-- An error event with no error in the element is about a poster: the one a WebView puts here itself. -->
         <video
           ref="video" playsinline preload="auto" :muted="muted"
           @play="read(); wake()" @pause="read" @emptied="read" @timeupdate="read" @durationchange="read"
           @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false"
-          @error="fail"
+          @error="video!.error && fail()"
         />
         <div v-if="failed" class="failed" @click.stop>
           <p>播放失败</p>

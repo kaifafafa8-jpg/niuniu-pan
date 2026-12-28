@@ -69,10 +69,11 @@ async function get() {
 
 <template>
   <section class="viewer" @click="toggle">
+    <!-- An error event with no error in the element is about a poster: a WebView puts one of its own here first. -->
     <video
       ref="video" playsinline loop preload="auto" :src="post.video_url!" v-picture="post.video_poster_url" :muted="muted"
       @loadedmetadata="loaded" @timeupdate="moved" @play="paused = false" @pause="paused = true"
-      @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false" @error="failed = true"
+      @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false" @error="failed = !!video!.error"
     />
     <button class="plain shut" aria-label="关闭" @click.stop="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
     <div v-if="failed" class="broken" @click.stop><p>播放失败</p><button @click="retry">重试</button></div>

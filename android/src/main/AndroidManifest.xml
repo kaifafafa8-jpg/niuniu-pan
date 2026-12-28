@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Without it navigator.onLine is always true, and a phone without a network is sent off to install the app again. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- allowBackup: the address and the recovery code come and go together. A backup would bring an address back
+         after an uninstall, which is the user's only way out when that address no longer opens. -->
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/icon"
+        android:label="牛牛网盘"
+        android:theme="@style/App">
+        <!-- singleTask: opened from the installer first and from its icon later, the app would run twice.
+             configChanges: a turned phone must not load the page anew, in the middle of a film.
+             taskAffinity: up to Android 10 another app can wait in a task of our name, and come up in our place. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode|locale|layoutDirection"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

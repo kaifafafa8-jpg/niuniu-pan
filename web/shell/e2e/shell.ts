@@ -273,6 +273,13 @@ export async function playing(page: Page) {
   await expect.poll(() => time(page)).toBeGreaterThan(from + 0.2)
 }
 
+// What a player does when it gives up: the error event, and the reason in the element.
+export const broken = (page: Page) => page.locator('video').evaluate((v: HTMLVideoElement) => {
+  Object.defineProperty(v, 'error', { value: {}, configurable: true })
+  v.dispatchEvent(new Event('error'))
+  delete (v as { error?: unknown }).error
+})
+
 // A promise to give to hold, and the function that lets it go.
 export function gate(): [Promise<void>, () => void] {
   let open = () => {}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The certificate trial.sh has made for localhost. It vouches for no other name. -->
+<network-security-config>
+    <base-config>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/localhost" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -400,6 +400,18 @@ test('AC50_点视频全屏播放_有声音_从刚才的位置继续', async ({ p
   await playing(inFeed)
 })
 
+// A WebView before 128 reports a poster that the page may not load as an error event of the <video> itself.
+test('AC50_全屏视频的封面图没加载出来_不算播放失败', async ({ page, app, api }) => {
+  api.posts = [clip(kol('山野厨房'), '视频')]
+  await open(page)
+  await posts(app).getByRole('button', { name: '播放视频' }).click()
+  const full = app.locator('.viewer video')
+  await playing(full)
+  await full.dispatchEvent('error')
+  await playing(full)
+  await expect(app.getByText('播放失败')).toHaveCount(0)
+})
+
 test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播', async ({ page, app, api }) => {
   api.posts = [clip(kol('山野厨房'), '视频')]
   await open(page)

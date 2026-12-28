@@ -1,0 +1,65 @@
+name: android
+on:
+  push:
+    branches: [main]
+    paths: [android/**, web/shell/**, web/picture.ts, .github/workflows/android.yml]
+  pull_request:
+    paths: [android/**, web/shell/**, web/picture.ts, .github/workflows/android.yml]
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # an emulator that hangs would run for six hours
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor of the WebView is 90 (docs/contract.md: 外壳网页). The image of 31 has 91, the oldest that is not below it.
+        api: [31, 36]
+    defaults:
+      run:
+        working-directory: android
+    env:
+      TERM: dumb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/shell/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle # Maven Central turns a runner away that asks too much
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: ./trial.sh
+      # Two packages, as before and after a move of the drive.
+      - run: |
+          ./gradlew assembleDebug -Pdrive=https://localhost:8441
+          cp build/outputs/apk/debug/*.apk build/trial/old.apk
+          ./gradlew assembleDebug -Pdrive=https://localhost:8442
+          cp build/outputs/apk/debug/*.apk build/trial/new.apk
+      - run: ./gradlew assembleRelease lintRelease -Pdrive=https://drive.example.com
+      - name: emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$PATH" | tr ':' '\n' | head -3 >> "$GITHUB_PATH"
+          image='system-images;android-${{ matrix.api }};google_apis;x86_64'
+          export ANDROID_AVD_HOME="$HOME/.android/avd" # avdmanager and emulator look for it in different places on this runner
+          mkdir -p "$ANDROID_AVD_HOME"
+          yes | sdkmanager --install "$image" emulator platform-tools > /dev/null
+          echo no | avdmanager create avd -n phone -k "$image" -d pixel_5
+          emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done' || { cat emulator.log; exit 1; }
+          adb shell dumpsys webviewupdate | grep -i 'current webview'
+      - run: node --test --test-concurrency=1 e2e/*.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial-${{ matrix.api }}
+          path: |
+            android/build/trial/shots
+            android/build/reports/lint-results-release.txt
+            android/emulator.log

@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { expect, folder, gate, openFolder, openPlayer, playing, sortBy, test, time, video } from './shell'
+import { broken, expect, folder, gate, openFolder, openPlayer, playing, sortBy, test, time, video } from './shell'
 
 const series = () => folder('古装剧', video('第1集.mp4'), video('第2集.mp4'), video('第10集.mp4'))
 const seconds = 720
@@ -43,6 +43,16 @@ test('AC34_看的时候会员到期_换视频时弹窗_当前视频继续', asyn
   await playing(page)
 })
 
+// A WebView has a poster of its own for a film without one, and the policy of this page refuses it.
+// Before 128 it reported that as an error event of the <video> itself.
+test('AC36_封面图没加载出来_不算播放失败', async ({ page, api }) => {
+  api.folders = [series()]
+  await openPlayer(page, api.folders[0])
+  await page.locator('video').dispatchEvent('error')
+  await playing(page)
+  await expect(page.getByText('播放失败')).toHaveCount(0)
+})
+
 test('AC36_播放出错可以重试_从出错的位置继续', async ({ page, api }) => {
   test.slow() // hls.js keeps trying for about 30 s before it gives up
   api.folders = [series()]
@@ -67,7 +77,7 @@ test('AC36_重试过之后又回到开头_再出错从开头继续', async ({ pa
   api.folders = [series()]
   await openPlayer(page, api.folders[0])
   const retry = async () => {
-    await page.locator('video').dispatchEvent('error')
+    await broken(page)
     await page.getByRole('button', { name: '重试' }).click()
     await playing(page)
   }
@@ -88,7 +98,7 @@ test('AC36_重试过之后又回到开头_再出错从开头继续', async ({ pa
 test('AC36_点了重试_等的时候换了别的视频_不打断它', async ({ page, api }) => {
   api.folders = [series()]
   await openPlayer(page, api.folders[0])
-  await page.locator('video').dispatchEvent('error')
+  await broken(page)
   const [late, answer] = gate()
   api.hold = call => (call === 'GET /domains' ? late : undefined)
   await page.getByRole('button', { name: '重试' }).click()
@@ -105,7 +115,7 @@ test('AC34_看到一半会员到期_重试时弹窗并退回列表', async ({ pa
   api.folders = [series()]
   await openPlayer(page, api.folders[0])
   api.member = false
-  await page.locator('video').dispatchEvent('error')
+  await broken(page)
   await page.getByRole('button', { name: '重试' }).click()
   await expect(page.getByRole('dialog')).toContainText('开通大会员')
   await expect(page.locator('.player')).toHaveCount(0)
@@ -115,7 +125,7 @@ test('AC35_看到一半视频被删_重试时提示并退回列表', async ({ pa
   api.folders = [series()]
   await openPlayer(page, api.folders[0])
   api.folders[0].videos.shift()
-  await page.locator('video').dispatchEvent('error')
+  await broken(page)
   await page.getByRole('button', { name: '重试' }).click()
   await expect(page.getByRole('status')).toHaveText('视频已被作者删除')
   await expect(page.locator('.player')).toHaveCount(0)
@@ -127,7 +137,7 @@ test('AC36_出错后发现被踢下线_重新登录后从出错的位置继续',
   await openPlayer(page, api.folders[0])
   await jump(page, '前进 10m').click()
   await at(page, 600)
-  await page.locator('video').dispatchEvent('error')
+  await broken(page)
   api.session = 'taken by another device'
   await page.getByRole('button', { name: '重试' }).click()
   await page.getByRole('button', { name: '重新登录' }).click()
@@ -331,7 +341,7 @@ test('AC40_拖到一半出错_重试后进度照常走', async ({ page, api }) =
   await page.mouse.move(b.x + 20, b.y)
   await page.mouse.down()
   await page.mouse.move(b.x + 200, b.y)
-  await page.locator('video').dispatchEvent('error') // takes the bar away from under the pointer
+  await broken(page) // takes the bar away from under the pointer
   await page.mouse.up()
   await page.getByRole('button', { name: '重试' }).click()
   await playing(page)

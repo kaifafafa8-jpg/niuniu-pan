@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:name=".Trial"
+        android:label="牛牛网盘试用"
+        android:networkSecurityConfig="@xml/trial"
+        tools:replace="android:label">
+        <activity android:name=".Switches" android:exported="true" android:label="试用开关" android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
