@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { sure } from '../../shared/Ask.vue'
 import { ApiError, api, errorText, type Upload } from '../../shared/client'
 import { cancel, send } from '../../shared/upload'
 import { refusals } from '../state'
@@ -89,7 +90,7 @@ async function save() {
 }
 
 async function discard() {
-  if (!confirm(online ? '放弃修改？草稿会删除，用户看到的内容不变。' : '放弃修改？草稿会删除，回到上次没通过的那一版。')) return
+  if (!(await sure('放弃修改？', online ? '草稿会删除，用户看到的内容不变。' : '草稿会删除，回到上次没通过的那一版。', '放弃修改', true))) return
   busy.value = true
   try {
     await api('DELETE', `/posts/${post!.id}/draft`)
@@ -106,8 +107,8 @@ const dirty = computed(() => text.value !== (from?.text ?? '') || !!folderName.v
   media.value.some(m => m.file) || media.value.length !== [0, from?.image_small_urls.length, 1][mediaType.value])
 const dialog = useTemplateRef('dialog')
 onMounted(() => dialog.value!.showModal())
-function close() {
-  if (!dirty.value || confirm('放弃这次没保存的改动？')) dialog.value!.close()
+async function close() {
+  if (!dirty.value || (await sure('放弃这次没保存的改动？', '', '放弃改动', true))) dialog.value!.close()
 }
 </script>
 

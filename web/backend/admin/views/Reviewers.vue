@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { sure } from '../../shared/Ask.vue'
 import { api, pager, run } from '../../shared/client'
 import { when } from '../../shared/format'
 import { accountState, type Account, type Login } from '../types'
@@ -16,11 +17,11 @@ const create = () => run(error, load, async () => {
   login.value = await api<Login>('POST', '/reviewers', fresh.value)
   fresh.value = { account: '', name: '' }
 })
-const reset = (r: Account) =>
-  confirm(`重置「${r.name}」的密码和二步验证？\n\n他会马上被退出登录，要用新的临时密码重新设密码、重新绑定手机。`) &&
+const reset = async (r: Account) =>
+  (await sure(`重置「${r.name}」的密码和二步验证？`, '他会马上被退出登录，要用新的临时密码重新设密码、重新绑定手机。', '重置')) &&
   run(error, load, async () => (login.value = await api<Login>('POST', `/reviewers/${r.id}/reset`)))
-const stop = (r: Account, stopped: boolean) =>
-  (!stopped || confirm(`停用「${r.name}」？\n\n他马上被退出，不能再登录。审过的内容和记录都保留。`)) &&
+const stop = async (r: Account, stopped: boolean) =>
+  (!stopped || (await sure(`停用「${r.name}」？`, '他马上被退出，不能再登录。审过的内容和记录都保留。', '停用'))) &&
   run(error, load, () => api('PUT', `/reviewers/${r.id}/stopped`, { stopped }))
 </script>
 
@@ -28,7 +29,7 @@ const stop = (r: Account, stopped: boolean) =>
   <section>
     <h2>审核员</h2>
     <form class="row" @submit.prevent="create">
-      <input v-model="fresh.account" type="text" placeholder="账号" pattern="[a-z0-9_]{3,32}" title="3 到 32 个小写字母、数字或下划线" required />
+      <input v-model="fresh.account" type="text" placeholder="账号" pattern="[a-z0-9_]{3,32}" data-rule="3 到 32 个小写字母、数字或下划线" required />
       <input v-model="fresh.name" type="text" placeholder="名字（审核记录里显示）" maxlength="32" required />
       <button class="primary">创建审核员</button>
     </form>

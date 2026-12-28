@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, api, errorText, pager, poll, remove as del, run, type Upload } from '../../shared/client'
+import { ApiError, api, errorText, pager, poll, remove as del, type Upload } from '../../shared/client'
+import { rename as askName, sure } from '../../shared/Ask.vue'
 import { bytes, duration, time } from '../../shared/format'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
 import { actions } from '../actions'
@@ -74,12 +75,9 @@ function saved(text: string) {
   act(async () => {}, text)
 }
 
-function renameFolder() {
-  const name = prompt('新的文件夹名字', post.value!.folder_name)?.trim()
-  if (name === undefined || name === post.value!.folder_name) return
-  said.value = ''
-  if (!name || [...name].length > 64) error.value = name ? '文件夹名字不超过 64 个字' : '名字不能为空'
-  else act(() => api('PATCH', `/folders/${props.id}`, { name }))
+async function renameFolder() {
+  const name = await askName('文件夹改名', '文件夹名字', post.value!.folder_name, 64)
+  if (name) act(() => api('PATCH', `/folders/${props.id}`, { name }))
 }
 
 // A finished upload leaves its video transcoding; show that at once rather than "上传未完成" until the
@@ -138,13 +136,13 @@ async function resume(v: KolVideo, ev: Event) {
   else if (await send(key(v.id), file, null, true)) uploaded(v.id)
 }
 
-function rename(v: KolVideo) {
-  const title = prompt('新的视频标题', v.title)
-  if (title !== null && title !== v.title) run(error, load, () => api('PATCH', `/videos/${v.id}`, { title }))
+async function rename(v: KolVideo) {
+  const title = await askName('视频改名', '视频标题', v.title, 128)
+  if (title) act(() => api('PATCH', `/videos/${v.id}`, { title }))
 }
 
-function remove(v: KolVideo) {
-  if (!confirm(`删除视频「${v.title}」？${v.status === 3 ? '保存过这个文件夹的用户也将看不到。' : ''}`)) return
+async function remove(v: KolVideo) {
+  if (!(await sure(`删除视频「${v.title}」？`, `${v.status === 3 ? '保存过这个文件夹的用户也将看不到。' : ''}删了不能恢复。`, '删除', true))) return
   act(async () => {
     await del(`/videos/${v.id}`)
     stop(key(v.id))

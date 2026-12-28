@@ -61,11 +61,11 @@ async function create() {
     <h3>创建 KOL</h3>
     <form @submit.prevent="create">
       <label for="account">账号（登录用，建好后不能改）</label>
-      <input id="account" v-model="fresh.account" type="text" pattern="[a-z0-9_]{3,32}" title="3 到 32 个小写字母、数字或下划线" required />
+      <input id="account" v-model="fresh.account" type="text" pattern="[a-z0-9_]{3,32}" data-rule="3 到 32 个小写字母、数字或下划线" required />
       <label for="name">名字（用户看到的）</label>
       <input id="name" v-model="fresh.name" type="text" maxlength="32" required />
       <label for="base">冷启动粉丝数</label>
-      <input id="base" v-model.number="fresh.fans_base" type="number" min="0" max="100000000" required />
+      <input id="base" v-model.number="fresh.fans_base" type="number" min="0" max="100000000" required data-rule="0 到 1 亿之间的整数" />
       <p class="muted">密码由系统生成。头像和简介可以建好后再填，也可以让 KOL 自己填。</p>
       <p v-if="refused" class="err">{{ refused }}</p>
       <p class="row"><button class="primary">创建</button><button type="button" @click="dialog!.close()">取消</button></p>

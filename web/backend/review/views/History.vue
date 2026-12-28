@@ -15,6 +15,7 @@ const error = ref('')
 const { query } = useRoute()
 const router = useRouter()
 const q = ref(String(query.q ?? ''))
+const results = [['', '全部结果'], ...grades.map(g => [String(g.grade), g.name]), ['0', '不通过']]
 const grade = ref(String(query.grade ?? ''))
 const { load, more, next, again } = pager(() => `/verdicts?${new URLSearchParams({ q: q.value, ...(grade.value && { grade: grade.value }) })}`, rows, error)
 onMounted(() => sent.then(load)) // the one just given at the desk is what somebody comes here to look for
@@ -29,11 +30,7 @@ watch([q, grade], () => {
     <h2>已审记录</h2>
     <div class="row">
       <input v-model="q" type="text" placeholder="搜 KOL、正文、文件夹或审核员" style="max-width: 360px" />
-      <select v-model="grade" style="width: auto">
-        <option value="">全部结果</option>
-        <option v-for="g in grades" :key="g.grade" :value="g.grade">{{ g.name }}</option>
-        <option value="0">不通过</option>
-      </select>
+      <div class="choices"><button v-for="[key, name] in results" :key="key" :class="{ on: grade === key }" @click="grade = key">{{ name }}</button></div>
     </div>
     <p v-if="error" class="err">{{ error }}</p>
     <div v-if="rows.length" class="scroll"><table>

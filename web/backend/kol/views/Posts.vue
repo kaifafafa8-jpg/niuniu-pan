@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { sure } from '../../shared/Ask.vue'
 import { api, pager, poll } from '../../shared/client'
 import { time } from '../../shared/format'
 import { active, cancel as stop } from '../../shared/upload'
@@ -61,9 +62,9 @@ const alert = (n: List) => counts.value && (n === 'draft' || n === 'published' |
 const setHidden = (p: KolPost, hidden: boolean) => act(() => api('PUT', `/posts/${p.id}/hidden`, { hidden }))
 const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
 const count = (p: KolPost) => Object.values(p.videos).reduce((sum, n) => sum + n)
-function remove(p: KolPost) {
+async function remove(p: KolPost) {
   const n = count(p)
-  if (!confirm(`删除这条帖子？文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`)) return
+  if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
   act(async () => {
     await api('DELETE', `/posts/${p.id}`)
     stop(`post:${p.version}:`)

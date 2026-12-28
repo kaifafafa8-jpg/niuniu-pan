@@ -72,7 +72,7 @@ async function change() {
       <h3>切换{{ texts[chosen.key].name }}{{ chosen.key === 'mail' ? '' : '域名' }}</h3>
       <p>现在是 <b>{{ chosen.now }}</b>，换成：</p>
       <p v-if="chosen.spare"><template v-for="d in chosen.spare" :key="d"><label class="choice"><input v-model="to" type="radio" :value="d" />{{ d }}</label><br /></template></p>
-      <input v-else v-model.trim="to" type="text" placeholder="例如 tupian-2.example" pattern="[a-z0-9\-]+(\.[a-z0-9\-]+)+" title="只填域名，小写，不带 https://" required />
+      <input v-else v-model.trim="to" type="text" placeholder="例如 tupian-2.example" pattern="[a-z0-9\-]+(\.[a-z0-9\-]+)+" data-rule="只填域名，小写，不带 https://" required />
       <p>{{ texts[chosen.key].after }}</p>
       <p v-if="refused" class="err">{{ refused }}</p>
       <p class="row"><button class="primary" :disabled="busy || to === chosen.now">{{ busy ? '正在检查新地址' : '切换' }}</button><button type="button" @click="dialog!.close()">取消</button></p>

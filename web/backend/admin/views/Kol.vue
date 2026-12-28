@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from 'vue'
+import { sure } from '../../shared/Ask.vue'
 import { api, errorText, type Upload } from '../../shared/client'
 import { when } from '../../shared/format'
 import Phone from '../../shared/Phone.vue'
@@ -45,8 +46,8 @@ async function pickAvatar(ev: Event) {
     await send(`avatar:${id}`, file, upload) // a failure stays beside the button
   })
 }
-function reset() {
-  if (confirm(`重置「${kol.value!.name}」的密码和二步验证？\n\n他会马上被退出登录，要用新的临时密码重新设密码、重新绑定手机。帖子和粉丝不受影响。`))
+async function reset() {
+  if (await sure(`重置「${kol.value!.name}」的密码和二步验证？`, '他会马上被退出登录，要用新的临时密码重新设密码、重新绑定手机。帖子和粉丝不受影响。', '重置'))
     act(async () => (login.value = await api<Login>('POST', `/kols/${id}/reset`)))
 }
 
@@ -75,7 +76,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
           <textarea id="bio" v-model="form.bio" maxlength="500" />
           <label for="base">冷启动粉丝数</label>
           <div class="row">
-            <input id="base" v-model.number="form.fans_base" type="number" min="0" max="100000000" style="width: 160px" required />
+            <input id="base" v-model.number="form.fans_base" type="number" min="0" max="100000000" style="width: 160px" required data-rule="0 到 1 亿之间的整数" />
             <span>+ 真实关注 {{ kol.follows.toLocaleString() }} = 用户看到 <b>{{ ((form.fans_base || 0) + kol.follows).toLocaleString() }}</b></span>
           </div>
           <p class="row" style="margin-top: 20px"><button class="primary">保存</button><span :class="failed ? 'err' : 'muted'">{{ said }}</span></p>
