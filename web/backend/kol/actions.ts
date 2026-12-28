@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { sure } from '../shared/Ask.vue'
 import { ApiError, api, errorText } from '../shared/client'
 import { cancel as stop } from '../shared/upload'
@@ -6,10 +6,12 @@ import { count } from './state'
 import type { KolPost } from './types'
 
 // What the KOL does with a post, in the list and on its page, and the line at the top that says what came of it. load:
-// reads the page again, also after a failure, which often means that what is on the screen is out of date.
-export function actions(load: () => Promise<unknown>) {
+// reads the page again, also after a failure, which often means that what is on the screen is out of date. sent: once this is
+// different, by a verdict or because the only new video could not be processed, 已提交审核 is no longer so.
+export function actions(load: () => Promise<unknown>, sent: () => unknown) {
   const said = ref('')
   const error = ref('')
+  watch(sent, () => (said.value = ''), { flush: 'sync' })
   const busy = ref(false) // no second click goes through until the page shows what the first one did
   // invalid: what to say when the post is no longer in the state that the button was for. after: what to do once it is done.
   async function act(what: () => Promise<unknown>, done = '', invalid = '', after: () => unknown = load) {
@@ -18,11 +20,11 @@ export function actions(load: () => Promise<unknown>) {
     let failed = ''
     try {
       await what()
-      said.value = done
     } catch (e) {
       failed = invalid && e instanceof ApiError && e.code === 'INVALID_STATE' ? invalid : errorText(e)
     }
     await (failed ? load : after)()
+    if (!failed) said.value = done // now that the page shows it, see sent
     error.value ||= failed
     busy.value = false
   }

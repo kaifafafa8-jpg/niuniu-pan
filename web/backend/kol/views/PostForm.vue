@@ -119,6 +119,7 @@ const dirty = computed(() => text.value !== (from?.text ?? '') || !!folderName.v
 const dialog = useTemplateRef('dialog')
 onMounted(() => dialog.value!.showModal())
 async function close() {
+  if (busy.value) return // or it is saved, and nobody says so
   if (!dirty.value || (await sure('放弃这次没保存的改动？', '', '放弃改动', true))) dialog.value!.close()
 }
 </script>
@@ -170,7 +171,7 @@ async function close() {
       <p v-if="error" class="err">{{ error }}</p>
       <p class="row" style="margin-top: 20px">
         <button class="primary" :disabled="busy || (post && !dirty)">保存草稿</button>
-        <button type="button" @click="close">取消</button>
+        <button type="button" :disabled="busy" @click="close">取消</button>
         <button v-if="post?.draft" type="button" class="last" :disabled="busy" @click="discard">放弃修改</button>
       </p>
       <p v-if="post?.was_live" class="muted">只改正文和图片，发布时间不变；加了新视频并通过才会更新。</p>

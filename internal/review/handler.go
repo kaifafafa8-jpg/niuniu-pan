@@ -204,6 +204,7 @@ type film struct {
 type itemVideo struct {
 	ID          string  `json:"id"`
 	Title       string  `json:"title"`
+	Status      int     `json:"status"`
 	DurationSec *uint32 `json:"duration_sec"`
 	CoverURL    *string `json:"cover_url"`
 	Change      *string `json:"change"`
@@ -293,7 +294,7 @@ func (h *Handler) item(f *folder, last, latest *verdict, saves int) item {
 		out.PublishAt = f.publishAt()
 	}
 	for _, v := range f.Videos {
-		out.Videos = append(out.Videos, itemVideo{id(v.ID), v.Title, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(last, last.saw(v.ID)), v.Reason})
+		out.Videos = append(out.Videos, itemVideo{id(v.ID), v.Title, v.Status, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(last, last.saw(v.ID)), v.Reason})
 	}
 	return out
 }

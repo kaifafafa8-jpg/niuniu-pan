@@ -1128,17 +1128,18 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	changes := func(it map[string]any) string {
 		var out []string
 		for _, v := range it["videos"].([]any) {
-			out = append(out, fmt.Sprint(v.(map[string]any)["title"], ":", v.(map[string]any)["change"]))
+			v := v.(map[string]any)
+			out = append(out, fmt.Sprint(v["title"], v["status"], ":", v["change"]))
 		}
 		return strings.Join(out, " ") + fmt.Sprint(" gone", it["videos_gone"])
 	}
 	it := e.item(f)
-	if it["kind"] != "new" || it["text"] != "text" || it["text_before"] != nil || it["rejected"] != nil || it["live"] != nil || changes(it) != "a:<nil> b:<nil> gone[]" {
+	if it["kind"] != "new" || it["text"] != "text" || it["text_before"] != nil || it["rejected"] != nil || it["live"] != nil || changes(it) != "a5:<nil> b5:<nil> gone[]" {
 		t.Fatalf("the first time: %v", it)
 	}
 	e.judge(f, 3)
 	it = e.item(f)
-	if it["kind"] != nil || it["waiting_since"] != nil || it["live"].(map[string]any)["grade"] != 3.0 || changes(it) != "a:same b:same gone[]" {
+	if it["kind"] != nil || it["waiting_since"] != nil || it["live"].(map[string]any)["grade"] != 3.0 || changes(it) != "a3:same b3:same gone[]" {
 		t.Fatalf("nothing waits: %v", it)
 	}
 	e.change(f, 0)
@@ -1158,20 +1159,25 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	}
 	e.send(k, f)
 	it = e.item(f)
-	if it["kind"] != "edit" || it["text"] != "new words" || it["text_before"] != "text" || changes(it) != "a:same c:new gone[b]" {
+	if it["kind"] != "edit" || it["text"] != "new words" || it["text_before"] != "text" || changes(it) != "a3:same c5:new gone[b]" {
 		t.Fatalf("edited: %v", it)
 	}
 	e.kolDo(k, "PUT", "/folders/"+f+"/video-order", map[string][]string{"video_ids": {failed, c, a}}, http.StatusNoContent)
-	if got := changes(e.item(f)); got != "c:new a:same gone[b]" {
+	if got := changes(e.item(f)); got != "c5:new a3:same gone[b]" {
 		t.Fatalf("in another order: %s", got)
 	}
+	e.judge(f, 0) // the edit, and c on its own was all right
+	if got := changes(e.item(f)); got != "c5:same a3:same gone[]" {
+		t.Fatalf("the edit turned down: %s", got)
+	}
+	e.send(k, f)
 	e.judge(f, 3)
 	e.change(f, 0)
 	e.send(k, f)
 	e.judge(f, 0)
 	e.kolDo(k, "PATCH", "/videos/"+a, map[string]string{"title": "renamed"}, http.StatusOK)
 	it = e.item(f)
-	if r := it["rejected"].(map[string]any); r["reason"] != "画质差" || it["again"] != true || it["text_before"] != nil || changes(it) != "c:same renamed:same gone[]" {
+	if r := it["rejected"].(map[string]any); r["reason"] != "画质差" || it["again"] != true || it["text_before"] != nil || changes(it) != "c5:same renamed5:same gone[]" {
 		t.Fatalf("turned down: %v", it)
 	}
 }

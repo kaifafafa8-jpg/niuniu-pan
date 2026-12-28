@@ -28,7 +28,7 @@ type Change = 'new' | 'same' | null
 export type Picture = { small_url: string; url: string; change: Change }
 type Film = { url: string; poster_url: string | null; change: Change }
 export type Video = {
-  id: string; title: string; duration_sec: number; cover_url: string | null; change: Change
+  id: string; title: string; status: number; duration_sec: number; cover_url: string | null; change: Change
   reason: string | null // turned down, and why
 }
 

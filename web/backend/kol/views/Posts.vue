@@ -26,7 +26,7 @@ const counts = ref<Counts>()
 const posts = ref<KolPost[]>([])
 const shown = ref<List>() // the list that posts are from
 
-const on = actions(() => load())
+const on = actions(() => load(), () => counts.value?.waiting)
 const { said, error, act } = on
 const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, error)
 const { more, next } = rows
@@ -39,12 +39,15 @@ async function first() {
   await readCounts()
   if (!list.value) await router.replace({ query: { list: names.find(n => counts.value?.[n]) ?? 'draft' } })
 }
-watch(posts, seen)
-watch(list, async (now, before) => {
+watch(posts, read => {
+  seen(read)
+  shown.value = list.value
+})
+watch(list, (now, before) => {
   if (!now) return first()
   if (before) said.value = ''
-  await Promise.all([rows.again(), readCounts()])
-  if (now === list.value) shown.value = now
+  rows.again()
+  readCounts()
 }, { immediate: true })
 poll(load, () => posts.value.some(moving))
 watch(active, load) // includes uploads started before the KOL left this page and came back

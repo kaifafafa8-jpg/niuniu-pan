@@ -179,12 +179,12 @@ window.__WORLD__ = (function () {
 
   // What a reviewer gets of a folder, compared with its last verdict from the desk.
   function item(f) {
-    const { p } = f, sent = ready(f) ? f.sent : null, j = subject(f), was = last(f), record = of(f).at(-1), live = online(f), at = sent ?? was?.sent
+    const { p } = f, sent = ready(f) ? f.sent : null, j = subject(f), was = last(f), record = of(f).at(-1), live = online(f)
     const change = seen => (was ? (seen ? 'same' : 'new') : null)
     const files = j.film ? [j.film] : j.pictures
     return {
       id: f.id, version: stamp(f), kind: sent ? kind(f) : null, kol: brief(f.kol), waiting_since: sent && iso(sent), folder: f.name, saves: f.saves,
-      publish_at: live || !at ? null : iso(newest(done(f).filter(v => v.status !== 6).map(v => v.published ?? at), passed(f)?.sent ?? at)),
+      publish_at: live || !sent ? null : iso(Math.max(...f.videos.filter(v => v.status === 5).map(v => v.published ?? sent))),
       status: p.state,
       live: live ? { published_at: iso(published(f)), grade: f.grade } : null,
       hidden: !live ? null : p.state === 6 ? 'kol' : stopped(f) ? 'stopped' : null,
@@ -193,7 +193,7 @@ window.__WORLD__ = (function () {
       pictures: j.pictures.map(i => ({ small_url: i.small, url: i.url, change: change(was?.media.includes(i.url)) })),
       pictures_gone: was ? was.media.filter(url => !files.some(i => i.url === url)).length : 0,
       film: j.film ? { url: j.film.url, poster_url: j.film.poster, change: change(was?.media.includes(j.film.url)) } : null,
-      videos: done(f).map(v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: v.cover_url, change: change(was?.videos.includes(v)), reason: v.reason })),
+      videos: done(f).map(v => ({ id: v.id, title: v.title, status: v.status, duration_sec: v.duration_sec, cover_url: v.cover_url, change: change(was?.videos.includes(v)), reason: v.reason })),
       videos_gone: (was?.videos ?? []).filter(v => !f.videos.includes(v)).map(v => v.title),
     }
   }

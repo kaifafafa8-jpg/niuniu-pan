@@ -138,12 +138,11 @@ const note = computed(() => {
   if (item.kind === 'edit') return '下面是等审核的新版，要到【待审核】里审。这里改的是线上的那版'
   if (item.kind) return item.live ? '有新视频等审核，要到【待审核】里审' : '正在等审核，要到【待审核】里审'
   if (item.live) return item.rejected ? `后来送审的没通过：${blame.value}。下面是线上的那版` : item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
-  const newer = item.status === 4 || (refused.value && !item.again)
-  return [item.rejected && `不通过：${blame.value}`, newer && 'KOL 有新的一版，还没到审核这一步'].filter(Boolean).join('。')
+  return item.rejected && `不通过：${blame.value}`
 })
 const blame = computed(() => item.rejected && `${item.rejected.reason}（${when(item.rejected.at)} ${item.rejected.by}）`)
-// One that is new since the last verdict waits for the desk.
-const markable = (v: Video) => desk || (item.live && v.change !== 'new')
+// One that has not passed yet (5) is for the desk.
+const markable = (v: Video) => desk || (item.live && v.status !== 5)
 </script>
 
 <template>
@@ -221,7 +220,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
           <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
           <small>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
         </button>
-        <button class="grade no" :disabled="locked || !desk && refused" @click="ask()">
+        <button class="grade no" :disabled="locked || !desk && !item.live" @click="ask()">
           <b><kbd v-if="desk" class="lead">4</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
         </button>
       </div>

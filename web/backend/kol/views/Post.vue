@@ -25,7 +25,7 @@ const LOCKED = '待审核中，先取消送审。'
 const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
 
-const on = actions(() => load())
+const on = actions(() => load(), () => post.value?.sent_at)
 const { said, error, act } = on
 // Every page of them: the numbers on the tabs and the sorting need them all.
 const { all } = pager<KolVideo>(() => `/folders/${props.id}/videos`, videos, error)
@@ -51,11 +51,12 @@ const names = Object.keys(tabs) as Tab[]
 const tab = computed(() => names.find(t => t === route.query.tab))
 const inTab = (t?: Tab) => videos.value.filter(v => tabOf(v, post.value) === t)
 const shown = computed(() => inTab(tab.value))
+const here = () => route.params.id === props.id // the KOL may have left while something was on its way
 watchEffect(() => {
-  if (!read.value || tab.value || route.params.id !== props.id) return
+  if (!read.value || tab.value || !here()) return
   router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused', 'failed'] as const).find(t => inTab(t).length) ?? 'todo' } })
 })
-const go = (t: Tab) => void (inTab(t).length && router.replace({ query: { tab: t } }))
+const go = (t: Tab) => void (here() && inTab(t).length && router.replace({ query: { tab: t } }))
 const none = { live: '还没有已发布的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。', failed: '没有处理失败的视频。' }
 
 // The words of the list about the post, and why it cannot be sent in where that is about the videos.
@@ -216,7 +217,7 @@ function stopSorting() {
 
 const look = ref<{ items: Seen[]; at: number }>() // in a dialog, whatever happens to the page behind it
 const play = (v: KolVideo) => (look.value = { items: [{ film: `/api/v1/kol/hls/${v.id}.m3u8`, poster: v.cover_url, name: v.title }], at: 0 })
-const gone = () => router.replace({ path: '/posts', query: { list: post.value!.list } }) // deleted, with its folder
+const gone = () => here() && router.replace({ path: '/posts', query: { list: post.value!.list } }) // deleted, with its folder
 </script>
 
 <template>

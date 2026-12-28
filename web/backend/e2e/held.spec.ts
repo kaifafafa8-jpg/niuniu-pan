@@ -18,6 +18,7 @@ class Api {
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
   taken = '' // the folder that another reviewer tells the server of just before this one does
   down = false // in 已审记录: taken down by a reviewer, and a new video waits
+  videos: object[] = []
 
   told = false
   asked = 0
@@ -48,7 +49,7 @@ class Api {
       if (!waiting) return url.pathname.endsWith('/verdicts') ? answer(200, { items: [], next_cursor: null }) : answer(404, { error: { code: 'NOT_FOUND', message: '' } })
       return answer(200, {
         id, version: waiting[1], kind: 'new', kol: { id: '7', name: 'KOL', avatar_url: null }, waiting_since: '2026-01-01T00:00:00Z', publish_at: '2026-01-01T00:00:00Z',
-        ...(this.down ? { kind: 'again', status: 7, live: null } : url.pathname.includes('/folders/') ? { kind: null, status: 5, live: { grade: 2, published_at: '2026-01-01T00:00:00Z' } } : { status: 4, live: null }), hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: [], videos_gone: [],
+        ...(this.down ? { kind: 'again', status: 7, live: null } : url.pathname.includes('/folders/') ? { kind: null, status: 5, live: { grade: 2, published_at: '2026-01-01T00:00:00Z' } } : { status: 4, live: null }), hidden: null, saves: 0, rejected: null, again: false, text: `第 ${id} 条`, text_before: null, pictures: [], pictures_gone: 0, film: null, folder: 'f', videos: this.videos, videos_gone: [],
       })
     })
   }
@@ -302,4 +303,17 @@ test('AC121_被错下架_又有新视频在等审核_可以马上恢复', async 
   await page.getByRole('button', { name: 'NPC' }).click()
   await expect(page.getByText('已改为 NPC')).toBeVisible()
   expect(api.puts).toMatchObject([{ id: '1', body: { grade: 3 } }])
+})
+
+// AC93: a new video stays 未审核 when an edit is turned down. It is known from the last time, and yet it was never online.
+test('AC93_单个视频_还没上线过的在已审记录里没有按钮', async ({ page, api }) => {
+  api.videos = [3, 5, 6].map(status => ({ id: `9${status}`, title: `视频 ${status}`, status, duration_sec: 1, cover_url: null, change: 'same', reason: status === 6 ? '侵权' : null }))
+  await page.goto('/#/folders/1')
+  const only = page.getByRole('button', { name: '只是这个视频不通过' }), back = page.getByRole('button', { name: '撤回，这个视频可以' })
+  await page.getByRole('button', { name: '视频 3' }).click()
+  await expect(only).toBeVisible()
+  await page.getByRole('button', { name: '视频 5' }).click()
+  await expect(only).toBeHidden()
+  await page.getByRole('button', { name: '视频 6' }).click()
+  await expect(back).toBeVisible()
 })
