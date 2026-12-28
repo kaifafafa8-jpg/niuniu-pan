@@ -103,17 +103,19 @@ export class Page {
   }, seconds)
 
   // The middle of the first visible element that fits, in pixels of the screen.
-  private async spot(selector: string, text = '') {
-    const at = await until(`${selector} ${text}`, () => this.run<[number, number] | null>(`(() => {
+  private spot = (selector: string, text = '') => until(`${selector} ${text}`, async () => {
+    const at = await this.run<[number, number] | null>(`(() => {
       for (const e of document.querySelectorAll(${JSON.stringify(selector)})) {
         const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
         if (e.innerText.includes(${JSON.stringify(text)}) && r.width && e.contains(document.elementFromPoint(x, y))) return [x * devicePixelRatio, y * devicePixelRatio]
       }
       return null
-    })()`))
+    })()`)
+    if (!at) return null
+    // Just back from another app, `dumpsys activity top` shows that one's views for up to a second more. Then this throws.
     const [left, top] = corner()
     return [Math.round(at[0] + left), Math.round(at[1] + top)]
-  }
+  })
   async tap(selector: string, text?: string) {
     const [x, y] = await this.spot(selector, text)
     sh(`input tap ${x} ${y}`)
