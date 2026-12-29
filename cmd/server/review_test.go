@@ -383,7 +383,7 @@ func TestAC102_History(t *testing.T) {
 	}{
 		{"folder " + word, "", everything}, {" " + reviewer.name + " ", "", everything}, {first, "", []int{7, 8}}, {word, "", everything},
 		{"folder%" + k.id, "", nil}, {k.account, "0", []int{2, 4, 7, 8}}, {k.account, "1", []int{6}}, {k.account, "2", []int{1, 5}}, {k.account, "3", []int{0}},
-		{"folder " + word, "1", []int{6}}, {strings.Replace(k.account, "_", "-", 1), "", nil},
+		{"folder " + word, "1", []int{6}}, {strings.Replace(k.account, "l", "_", 1), "", nil},
 	} {
 		query := url.Values{"q": {c.q}}
 		if c.grade != "" {
