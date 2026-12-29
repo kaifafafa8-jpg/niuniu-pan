@@ -7,7 +7,7 @@ import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
 import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
 
-// has_update: a video became playable since this user last opened the folder, which was at seen_at.
+// seen_at: the ready_at of the newest video this user has seen in the folder, 1970 if none. has_update: there is a newer one.
 type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean; seen_at: string }
 
 const router = useRouter()

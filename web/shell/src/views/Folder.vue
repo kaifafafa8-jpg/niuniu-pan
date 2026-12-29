@@ -13,10 +13,11 @@ const route = useRoute()
 // A folder lies over 网盘, also after a reload, when the shell would start with 发现.
 tab.value = 'drive'
 // These come with the history entry, so they survive a reload of this page or of the player.
-const { name = '', seen } = (history.state ?? {}) as { name?: string; seen?: string }
+const { name = '', seen = '' } = (history.state ?? {}) as { name?: string; seen?: string }
 // The server forgets the last visit as soon as this one asks for the videos, so the page goes by the time it
-// was given on the way in: what is new stays marked until the folder is opened the next time.
-const fresh = (v: Video) => !!seen && v.ready_at > seen
+// was given on the way in: what is new stays marked until the folder is opened the next time. As numbers: the times
+// differ in how many digits they have. Without one (NaN) nothing is new.
+const fresh = (v: Video) => Date.parse(v.ready_at) > Date.parse(seen)
 
 const videos = ref<Video[] | null>(null)
 const error = ref('')

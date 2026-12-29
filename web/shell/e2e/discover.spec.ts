@@ -285,6 +285,21 @@ test('AC55_新视频有红点_播放页也有_回来还在_下次打开就没有
   await expect(page.locator('.cards .new')).toHaveCount(0)
 })
 
+test('AC55_保存时还没有视频_之后的第一个视频是新的', async ({ page, api }) => {
+  const f = folder('家常菜合集')
+  api.published = [f]
+  await openSheet(page, f)
+  await go(page).click()
+  await go(page).getByText('立即查看').click()
+  await expect(page.locator('.rows .muted')).toHaveText('0 个视频')
+  f.videos.push(newVideo('红烧肉.mp4'))
+  await tab(page, '发现')
+  await tab(page, '网盘')
+  await expect(page.locator('.rows .muted')).toHaveText('1 个视频有更新')
+  await names(page).click()
+  await expect(page.locator('.cards .new')).toHaveText('红烧肉.mp4')
+})
+
 test('AC55_列表还没刷新就再点进去_也没有红点', async ({ page, api }) => {
   api.folders = [folder('健身入门', newVideo('第1天.mp4'))]
   await openDrive(page)

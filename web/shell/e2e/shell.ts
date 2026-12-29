@@ -8,14 +8,18 @@ import { signed, vector } from './list'
 export type Video = { id: string; title: string; duration_sec: number; cover_url: string | null; ready_at: string }
 export type Folder = { id: string; name: string; videos: Video[]; pinned: boolean; seen_at: string }
 
-// The days of these tests: a video is ready, the user looks into the folder, a new video, the next look.
-const READY = '2026-01-01T00:00:00Z', SEEN = '2026-01-02T00:00:00Z', FRESH = '2026-01-03T00:00:00Z', NOW = '2026-01-04T00:00:00Z'
+// Users can watch a video since READY, a new one since FRESH. The server writes as many digits after the seconds as it
+// needs: FRESH is the later one, but as text it comes before READY.
+const READY = '2026-01-01T00:00:00Z', FRESH = '2026-01-01T00:00:00.250001Z'
 
 let lastId = 0
 export const video = (title: string, more: Partial<Video> = {}): Video =>
   ({ id: String(++lastId), title, duration_sec: 720, cover_url: null, ready_at: READY, ...more })
 export const newVideo = (title: string) => video(title, { ready_at: FRESH })
-export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: SEEN })
+export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: READY })
+// What the server keeps in seen_at when the user has seen the folder: the time of its newest video, not that of the visit.
+const newest = (f: Folder) => f.videos.map(v => v.ready_at).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? '1970-01-01T00:00:00Z'
+const updated = (f: Folder) => Date.parse(newest(f)) > Date.parse(f.seen_at)
 
 const key = Buffer.from('an AES-128 key !')
 const plain = (code: string) => code.toUpperCase().replace(/[\s-]/g, '')
@@ -166,12 +170,12 @@ export class Api {
     if (call === 'GET /saves')
       return page(this.folders.map(f => ({
         folder_id: f.id, name: f.name, video_count: f.videos.length, pinned: f.pinned,
-        has_update: f.videos.some(v => v.ready_at > f.seen_at), seen_at: f.seen_at,
+        has_update: updated(f), seen_at: f.seen_at,
       })))
     if (call === 'POST /saves') {
       const offered = this.published.find(f => f.id === r.request().postDataJSON().folder_id)
       if (!offered) return err(404, 'NOT_FOUND')
-      if (!this.folders.includes(offered)) offered.seen_at = NOW
+      if (!this.folders.includes(offered)) offered.seen_at = newest(offered)
       this.folders = [offered, ...this.folders.filter(f => f !== offered)]
       return empty()
     }
@@ -182,7 +186,7 @@ export class Api {
     }
     if (resource === 'saves' && !f) return err(404, 'NOT_FOUND')
     if (resource === 'saves' && sub === 'videos') {
-      if (!url.searchParams.has('cursor')) f!.seen_at = NOW
+      if (!url.searchParams.has('cursor') && updated(f!)) f!.seen_at = newest(f!)
       return page(f!.videos)
     }
     if (resource === 'saves' && sub === 'pin') {
