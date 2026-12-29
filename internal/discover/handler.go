@@ -3,7 +3,6 @@ package discover
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -21,9 +20,8 @@ type Handler struct {
 	Users *user.Store
 	Now   func() time.Time
 	URLs  media.StaticURLs
-	// PostDirKey derives posts' directory names; DiscoverKey verifies discover_token; CursorKey seals the cursors of the
-	// recommended feed.
-	PostDirKey, DiscoverKey, CursorKey []byte
+	// DiscoverKey verifies discover_token; CursorKey seals the cursors of the recommended feed.
+	DiscoverKey, CursorKey []byte
 	// AuthFails is the per-IP 401 budget shared with every other 401 source.
 	AuthFails *httpx.Limiter
 }
@@ -34,43 +32,30 @@ type KolBrief struct {
 	AvatarURL *string `json:"avatar_url"`
 }
 
-type FolderBrief struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
 func Brief(urls media.StaticURLs, id uint64, name string, avatarKey *string) KolBrief {
 	return KolBrief{ID: strconv.FormatUint(id, 10), Name: name, AvatarURL: urls.Avatar(id, avatarKey)}
 }
 
-// Size is what the API sends of an entry of posts.media_sizes, null while the file is not there yet.
-type Size struct {
+type size struct {
 	Width  int `json:"width"`
 	Height int `json:"height"`
 }
 
-// Sizes reads posts.media_sizes, which only the transcoder and this API write.
-func Sizes(mediaSizes json.RawMessage) []*Size {
-	out := []*Size{}
-	json.Unmarshal(mediaSizes, &out)
-	return out
-}
-
-// Post is the contract's Post object.
+// Post is the contract's Post object. Its id is also that of its folder.
 type Post struct {
-	ID             string      `json:"id"`
-	Kol            KolBrief    `json:"kol"`
-	Text           string      `json:"text"`
-	MediaType      int         `json:"media_type"`
-	ImageURLs      []string    `json:"image_urls"`
-	ImageSmallURLs []string    `json:"image_small_urls"`
-	VideoURL       *string     `json:"video_url"`
-	VideoPosterURL *string     `json:"video_poster_url"`
-	MediaSizes     []*Size     `json:"media_sizes"`
-	Folder         FolderBrief `json:"folder"`
-	PublishedAt    time.Time   `json:"published_at"`
-	Pinned         bool        `json:"pinned"`
-	Badge          *string     `json:"badge"`
+	ID             string    `json:"id"`
+	Kol            KolBrief  `json:"kol"`
+	Text           string    `json:"text"`
+	MediaType      int       `json:"media_type"`
+	ImageURLs      []*string `json:"image_urls"`
+	ImageSmallURLs []*string `json:"image_small_urls"`
+	VideoURL       *string   `json:"video_url"`
+	VideoPosterURL *string   `json:"video_poster_url"`
+	MediaSizes     []size    `json:"media_sizes"`
+	FolderName     string    `json:"folder_name"`
+	PublishedAt    time.Time `json:"published_at"`
+	Pinned         bool      `json:"pinned"`
+	Badge          *string   `json:"badge"`
 }
 
 // top is the badge of the highest grade, the only one that users may tell from the others.
@@ -78,31 +63,34 @@ var top = "top"
 
 const gradeTop = 1
 
-// json renders the row. Media URLs are derived from ids (the database stores no paths).
-func (p postRow) json(urls media.StaticURLs, postDirKey []byte) Post {
-	m := urls.Post(p.KolID, media.PostPrefix(p.ID, sign.PostDir(postDirKey, p.ID)), p.MediaType, p.MediaCount)
+func (h *Handler) post(p FeedRow) Post {
+	m := h.URLs.Post(p.ID, p.MediaType, p.Media)
+	sizes := []size{}
+	for _, f := range p.Media { // all of them are there, or the post would not have passed
+		sizes = append(sizes, size{f.Width, f.Height})
+	}
 	var badge *string
 	if p.Grade == gradeTop {
 		badge = &top
 	}
 	return Post{
 		ID:             strconv.FormatUint(p.ID, 10),
-		Kol:            Brief(urls, p.KolID, p.KolName, p.AvatarKey),
+		Kol:            Brief(h.URLs, p.KolID, p.KolName, p.AvatarKey),
 		Text:           p.Text,
 		MediaType:      p.MediaType,
 		ImageURLs:      m.Images,
 		ImageSmallURLs: m.SmallImages,
 		VideoURL:       m.Video,
 		VideoPosterURL: m.Poster,
-		MediaSizes:     Sizes(p.MediaSizes),
-		Folder:         FolderBrief{ID: strconv.FormatUint(p.FolderID, 10), Name: p.FolderName},
+		MediaSizes:     sizes,
+		FolderName:     p.FolderName,
 		PublishedAt:    p.PublishedAt,
 		Pinned:         p.PinnedAt > 0,
 		Badge:          badge,
 	}
 }
 
-// Feed is GET /feed[?kol_id= | ?following=1]: published posts only, by (rank_at, id) descending; following by
+// Feed is GET /feed[?kol_id= | ?following=1], by (rank_at, id) descending; following by
 // (published_at, id), and with kol_id by (pinned_at, published_at, id), and the cursor then holds these three. Only
 // following needs a user.
 func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +115,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 			err = httpx.InvalidArgument("kol_id")
 		}
 	}
-	var rows []postRow
+	var rows []FeedRow
 	if err == nil && following {
 		rows, err = h.Store.FollowingFeed(r.Context(), u.ID, after, p.Limit+1)
 	} else if err == nil {
@@ -137,10 +125,7 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	out := httpx.List[Post]{Items: []Post{}}
-	if len(rows) > p.Limit {
-		rows = rows[:p.Limit]
-		last := rows[len(rows)-1]
+	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(last FeedRow) []string {
 		at := last.PublishedAt
 		if ranked {
 			at = last.RankAt
@@ -152,17 +137,12 @@ func (h *Handler) Feed(w http.ResponseWriter, r *http.Request) {
 		if ranked { // sealed: rank_at less published_at, which stands in the same answer, is the grade, and that is for the staff only
 			key = []string{base64.RawURLEncoding.EncodeToString(sign.Seal(h.CursorKey, []byte(strings.Join(key, "|")), nil))}
 		}
-		c := httpx.Cursor(key...)
-		out.NextCursor = &c
-	}
-	for _, row := range rows {
-		out.Items = append(out.Items, row.json(h.URLs, h.PostDirKey))
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+		return key
+	}, h.post))
 }
 
 // parseFeedPage reads limit and cursor; the cursor is nil on the first page.
-func (h *Handler) parseFeedPage(r *http.Request, oneKol, ranked bool) (httpx.Page, *feedCursor, error) {
+func (h *Handler) parseFeedPage(r *http.Request, oneKol, ranked bool) (httpx.Page, *Cursor, error) {
 	fields := 2
 	if oneKol {
 		fields = 3
@@ -173,7 +153,7 @@ func (h *Handler) parseFeedPage(r *http.Request, oneKol, ranked bool) (httpx.Pag
 	if err != nil || p.Cursor == nil {
 		return p, nil, err
 	}
-	var after feedCursor
+	var after Cursor
 	c := p.Cursor
 	if ranked {
 		sealed, _ := base64.RawURLEncoding.DecodeString(c[0])
@@ -231,10 +211,7 @@ func (h *Handler) GetKol(w http.ResponseWriter, r *http.Request) {
 	}
 	k, err := h.Store.Kol(r.Context(), kolID, userID)
 	if err == nil && k.Followed {
-		err = h.Store.MarkSeen(r.Context(), userID, kolID, h.Now().UTC().Truncate(time.Second))
-	}
-	if errors.Is(err, ErrNotFound) {
-		err = httpx.ErrNotFound
+		err = h.Store.MarkSeen(r.Context(), userID, kolID)
 	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -290,9 +267,6 @@ func (h *Handler) follow(w http.ResponseWriter, r *http.Request, op func(ctx con
 		return
 	}
 	if err := op(r.Context(), u.ID, kolID); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			err = httpx.ErrNotFound
-		}
 		httpx.WriteError(w, r, err)
 		return
 	}

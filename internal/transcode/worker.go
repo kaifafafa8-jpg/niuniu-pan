@@ -1,5 +1,5 @@
 // Package transcode is the transcoder process: the tus upload entry, the video queue (folder videos:
-// ffmpeg to AES-128 HLS in the video bucket; video posts: ffmpeg to a plain faststart mp4), pictures
+// ffmpeg to AES-128 HLS in the video bucket; films of posts: ffmpeg to a plain faststart mp4), pictures
 // (avatars, covers and post images: vips to webp, stored encrypted) and the daily cleanup.
 package transcode
 
@@ -8,7 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"os"
@@ -39,11 +39,11 @@ type Worker struct {
 	// Videos holds paid HLS; Static holds avatars, video covers and post media.
 	Videos, Static media.Bucket
 	// ContentKey seals each video's HLS key into videos.enc_key and derives the keys of the pictures;
-	// UploadKey verifies upload tokens; PostDirKey derives posts' directory names.
-	ContentKey, UploadKey, PostDirKey []byte
+	// UploadKey verifies upload tokens.
+	ContentKey, UploadKey []byte
 	// Dir is the data disk: tus/ (uploads not finished yet), originals/ (complete files waiting for ffmpeg),
 	// work/ (one directory per running job), starts/ (per-job start counters). Jobs are named by
-	// job.name: "123" for video 123, "p123" for post 123.
+	// job.name: "123" for video 123, "p123" for the film of a post, whose version is 123.
 	Dir string
 	// BackendHost is the back-office domain. The tus entry lives on upload.<backend>.
 	BackendHost string
@@ -93,7 +93,7 @@ func (w *Worker) lockSlot(key string) func() {
 	}
 }
 
-// job is one entry of the queue: a folder video, or the video of a video post.
+// job is one entry of the queue: a video of a folder, or the film of a post, which goes by the id of its version.
 type job struct {
 	post bool
 	id   uint64
@@ -110,7 +110,7 @@ func (j job) name() string {
 func (j job) slot() string {
 	kind := sign.KindVideo
 	if j.post {
-		kind = sign.KindPost
+		kind = sign.KindVersion
 	}
 	return kind + "|" + strconv.FormatUint(j.id, 10) + "|0"
 }
@@ -125,14 +125,14 @@ func parseJob(name string) (job, bool) {
 // Statuses of a job's row: both tables use rowUploading and rowQueued; they differ in failed.
 func (j job) table() string {
 	if j.post {
-		return "posts"
+		return "versions"
 	}
 	return "videos"
 }
 
 func (j job) failed() int {
 	if j.post {
-		return postFailed
+		return versionFailed
 	}
 	return videoFailed
 }
@@ -174,9 +174,9 @@ func (w *Worker) Kick() {
 	}
 }
 
-// RunQueue is the video queue. The queue is the database: every video and video post in status 2. A
+// RunQueue is the video queue. The queue is the database: every video and every film of a post in status 2. A
 // restart therefore resumes on its own, and so does a crash in the middle of a job. Each round first
-// finishes the pending uploads, which may queue jobs.
+// finishes the pending uploads, which may queue jobs, and fails those that nobody finished in time.
 func (w *Worker) RunQueue(ctx context.Context) {
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
@@ -184,6 +184,7 @@ func (w *Worker) RunQueue(ctx context.Context) {
 	defer wg.Wait()
 	for {
 		w.finishPending(ctx)
+		w.ExpireUploads(ctx)
 		if err := w.fill(ctx, &wg); err != nil && ctx.Err() == nil {
 			slog.Error("queue", "err", err.Error())
 		}
@@ -193,6 +194,15 @@ func (w *Worker) RunQueue(ctx context.Context) {
 		case <-t.C:
 		case <-w.kick:
 		}
+	}
+}
+
+// ExpireUploads fails what has waited for its files for as long as the token for them was good.
+func (w *Worker) ExpireUploads(ctx context.Context) {
+	if n, err := w.st.expireUploads(ctx, w.Now().Add(-staleAfter).UTC().Truncate(time.Second)); err != nil && ctx.Err() == nil {
+		slog.Error("expire uploads", "err", err.Error())
+	} else if n > 0 {
+		slog.Info("expired uploads", "videos_and_versions", n)
 	}
 }
 
@@ -232,12 +242,12 @@ func (w *Worker) isRunning(j job) bool {
 	return w.running[j]
 }
 
-// Process runs the queued folder video id; ProcessPost the queued video post id.
+// Process runs the queued folder video id; ProcessPost the queued film of version id.
 func (w *Worker) Process(ctx context.Context, id uint64)     { w.process(ctx, job{id: id}) }
 func (w *Worker) ProcessPost(ctx context.Context, id uint64) { w.process(ctx, job{post: true, id: id}) }
 
 // process turns one queued job into its output: encrypted HLS for a folder video, a plain mp4 for a
-// video post. Every outcome ends in exactly one of: the done status with its objects stored; the failed
+// film of a post. Every outcome ends in exactly one of: the done status with its objects stored; the failed
 // status (a verdict on the file, or too many starts) with nothing stored; the row gone, with what this run
 // stored removed again (concurrency rule 1); or status 2 kept for a later start: after a shutdown, a crash
 // of the tool (counted against maxStarts) or a failure of the machine, the storage or the database (not
@@ -346,13 +356,13 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	if !ok {
 		// Deleted while transcoding: take back what this run stored.
 		slog.Info("video gone before commit, removing its segments", "video_id", id)
-		w.removeUnlessLive(ctx, j)
+		w.removeUnlessLive(ctx, id)
 	}
 	return nil
 }
 
-// encodePost runs ffmpeg on a video post, stores the faststart mp4 and its poster and sends the post to its review
-// (2 -> 4).
+// encodePost runs ffmpeg on the film of a post, stores the faststart mp4 and its poster and writes their name into the
+// version (2 -> 4).
 func (w *Worker) encodePost(ctx context.Context, j job) error {
 	dir := w.workDir(j)
 	w.box.removeTree(dir) // leftovers of a crashed start
@@ -366,7 +376,7 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err := w.box.giveDir(dir); err != nil {
 		return err
 	}
-	size, err := w.box.transcodeMP4(ctx, w.original(j), dir)
+	file, err := w.box.transcodeMP4(ctx, w.original(j), dir)
 	if terr := w.box.takeFile(w.original(j)); err == nil {
 		err = terr
 	}
@@ -376,57 +386,45 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	p, err := w.st.post(ctx, j.id)
+	v, err := w.st.version(ctx, j.id)
 	if err != nil {
 		return err
 	}
-	if err := w.storePostVideo(ctx, j.id, p.kolID, dir, &size); err != nil {
+	if err := w.storeFilm(ctx, v.postID, dir, &file); err != nil {
 		return err
 	}
-	sizes, err := json.Marshal([]mediaSize{size})
-	if err != nil {
-		return err
+	ok, err := w.st.transition(ctx, j.table(), j.id, versionProcessing, versionComplete, `, media = ?`, media.Files{&file})
+	if err == nil && !ok {
+		slog.Info("version gone before commit, its film is left to the daily sweep", "version_id", j.id)
 	}
-	ok, err := w.st.transition(ctx, j.table(), j.id, postProcessing, postComplete, `, media_sizes = ?`, string(sizes))
-	if err != nil {
-		return err
-	}
-	if !ok {
-		slog.Info("post gone before commit, removing its video", "post_id", j.id)
-		w.removeUnlessLive(ctx, j)
-	}
-	return nil
+	return err
 }
 
-// storePostVideo stores the video and its poster, and adds the video's hash to size.
-func (w *Worker) storePostVideo(ctx context.Context, id, kolID uint64, dir string, size *mediaSize) error {
+// storeFilm stores the mp4 and its poster under a new name.
+func (w *Worker) storeFilm(ctx context.Context, postID uint64, dir string, file *media.File) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	prefix := w.postPrefix(id)
-	if err := w.putOutput(ctx, w.Static, media.PostVideoObject(prefix), root, "video.mp4", "video/mp4"); err != nil {
+	if file.Key, err = newKey(); err != nil {
+		return err
+	}
+	if err := w.putOutput(ctx, w.Static, media.PostVideoObject(postID, file.Key), root, "video.mp4", "video/mp4"); err != nil {
 		return err
 	}
 	poster, err := w.readOutput(root, "poster.webp", maxPicture)
 	if err != nil {
 		return err
 	}
-	if err := w.putPicture(ctx, media.PostPosterObject(prefix), media.KolPictureKey(w.ContentKey, kolID), poster); err != nil {
-		return err
-	}
-	video, err := w.box.openOutput(root, "video.mp4")
-	if err != nil {
-		return err
-	}
-	defer video.Close()
-	size.Hash, err = fileHash(video)
-	return err
+	return w.putPicture(ctx, media.PostPosterObject(postID, file.Key), media.PostKey(w.ContentKey, postID), poster)
 }
 
-func (w *Worker) postPrefix(postID uint64) string {
-	return media.PostPrefix(postID, sign.PostDir(w.PostDirKey, postID))
+// newKey is a name that no file has had: the CDN keeps what it has under a name.
+func newKey() (string, error) {
+	b := make([]byte, 16)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
 }
 
 // putSegments uploads n.ts as videos/{id}/{n}.ts with a few connections in parallel.
@@ -475,37 +473,30 @@ func (w *Worker) fail(ctx context.Context, j job) bool {
 		slog.Error("mark failed", "job", j.name(), "err", err.Error())
 		return false // stays queued; the next start retries and counts against maxStarts
 	}
-	w.removeUnlessLive(ctx, j)
+	if !j.post {
+		w.removeUnlessLive(ctx, j.id)
+	}
 	w.cleanLocal(j)
 	return true
 }
 
-// removeUnlessLive removes the job's stored objects once its row is gone or failed, and never otherwise:
-// a row in any other status (above all done) means the objects are its video or its post.
-// When the status cannot be read, the objects stay for the daily sweep, which applies the same rule.
-func (w *Worker) removeUnlessLive(ctx context.Context, j job) {
-	st, err := w.st.statuses(ctx, j.table(), []uint64{j.id})
+// removeUnlessLive removes the segments of a folder video once its row is gone or failed, and never otherwise: in any other
+// status (above all done) they are the video. When the status cannot be read, they stay for the daily sweep, which applies
+// the same rule.
+func (w *Worker) removeUnlessLive(ctx context.Context, id uint64) {
+	st, err := w.st.statuses(ctx, "videos", []uint64{id})
 	if err != nil {
-		slog.Error("job status, its objects are left to the daily sweep", "job", j.name(), "err", err.Error())
+		slog.Error("video status, its segments are left to the daily sweep", "video_id", id, "err", err.Error())
 		return
 	}
-	if s, exists := st[j.id]; exists && s != j.failed() {
-		slog.Error("row is live, its objects stay", "job", j.name(), "status", s)
+	if s, exists := st[id]; exists && s != videoFailed {
+		slog.Error("video is live, its segments stay", "video_id", id, "status", s)
 		return
 	}
-	w.removeObjects(j)
-}
-
-// removeObjects deletes every stored object of a folder video (its segments) or of a post (all media).
-func (w *Worker) removeObjects(j job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	b, prefix := w.Videos, media.VideoPrefix(j.id)
-	if j.post {
-		b, prefix = w.Static, w.postPrefix(j.id)
-	}
-	if err := media.DeletePrefix(ctx, b, prefix); err != nil {
-		slog.Error("remove objects (the daily sweep retries)", "job", j.name(), "err", err.Error())
+	if err := media.DeletePrefix(ctx, w.Videos, media.VideoPrefix(id)); err != nil {
+		slog.Error("remove segments (the daily sweep retries)", "video_id", id, "err", err.Error())
 	}
 }
 

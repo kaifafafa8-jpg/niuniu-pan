@@ -12,13 +12,10 @@ import (
 // PictureType is the content type of a stored picture: encrypted, so no image any more.
 const PictureType = "application/octet-stream"
 
-// KolPictureKey opens every picture of one KOL: the avatar, post images and the posters of video posts. It
-// goes by the KOL, not by the file's name, because an edit copies the images it keeps to another post's
-// directory as they are.
-func KolPictureKey(master []byte, kolID uint64) []byte { return pictureKey(master, "kol", kolID) }
-
-// CoverKey opens the cover of one folder video. The transcoder, which seals it, cannot read whose video it
-// is: its database account has no access to folders.
+// Each key goes by an id that the transcoder, which seals the pictures, has at hand: AvatarKey opens every avatar of one
+// KOL, PostKey the images and posters of one post, CoverKey the covers of one video.
+func AvatarKey(master []byte, kolID uint64) []byte  { return pictureKey(master, "kol", kolID) }
+func PostKey(master []byte, postID uint64) []byte   { return pictureKey(master, "post", postID) }
 func CoverKey(master []byte, videoID uint64) []byte { return pictureKey(master, "video", videoID) }
 
 func pictureKey(master []byte, kind string, id uint64) []byte {
@@ -64,7 +61,7 @@ func (s StaticURLs) Avatar(kolID uint64, avatarKey *string) *string {
 	if avatarKey == nil {
 		return nil
 	}
-	return s.picture(AvatarObject(kolID, *avatarKey), KolPictureKey(s.ContentKey, kolID))
+	return s.picture(AvatarObject(kolID, *avatarKey), AvatarKey(s.ContentKey, kolID))
 }
 
 // Cover is nil when the video has none.
@@ -75,24 +72,28 @@ func (s StaticURLs) Cover(videoID uint64, coverKey *string) *string {
 	return s.picture(CoverObject(videoID, *coverKey), CoverKey(s.ContentKey, videoID))
 }
 
-// PostMedia are the addresses of a post's files. Images and SmallImages go by the same order and are empty,
-// never nil, when there are none.
+// PostMedia are the addresses of a version's files, nil where a file has not arrived. Images and SmallImages go by the same
+// order and are empty, never nil, when there are none.
 type PostMedia struct {
-	Images, SmallImages []string
+	Images, SmallImages []*string
 	Video, Poster       *string
 }
 
-func (s StaticURLs) Post(kolID uint64, prefix string, mediaType, count int) PostMedia {
-	m, key := PostMedia{Images: []string{}, SmallImages: []string{}}, KolPictureKey(s.ContentKey, kolID)
-	switch mediaType {
-	case PostImages:
-		for n := range count {
-			m.Images = append(m.Images, *s.picture(PostImageObject(prefix, n), key))
-			m.SmallImages = append(m.SmallImages, *s.picture(PostSmallImageObject(prefix, n), key))
+func (s StaticURLs) Post(postID uint64, mediaType int, files Files) PostMedia {
+	m, key := PostMedia{Images: []*string{}, SmallImages: []*string{}}, PostKey(s.ContentKey, postID)
+	for _, f := range files {
+		var a, b *string
+		if f != nil && mediaType == PostVideo {
+			film := s.url(PostVideoObject(postID, f.Key))
+			a, b = &film, s.picture(PostPosterObject(postID, f.Key), key)
+		} else if f != nil {
+			a, b = s.picture(PostImageObject(postID, f.Key), key), s.picture(PostSmallImageObject(postID, f.Key), key)
 		}
-	case PostVideo:
-		v := s.url(PostVideoObject(prefix))
-		m.Video, m.Poster = &v, s.picture(PostPosterObject(prefix), key)
+		if mediaType == PostVideo {
+			m.Video, m.Poster = a, b
+		} else {
+			m.Images, m.SmallImages = append(m.Images, a), append(m.SmallImages, b)
+		}
 	}
 	return m
 }

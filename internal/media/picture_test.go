@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// One key per KOL and one per video cover, even where their ids are equal. The expected keys are computed from the
+// One key for each KOL's avatars, each post and each video's covers, even where their ids are equal. The expected keys are computed from the
 // contract's words only: openssl kdf -keylen 16 -kdfopt digest:SHA256 -kdfopt hexkey:0101...01 -kdfopt
 // "info:picture|kol|7" HKDF. A change makes every stored picture unreadable.
 func TestRule_PictureKeysDiffer(t *testing.T) {
@@ -18,8 +18,10 @@ func TestRule_PictureKeysDiffer(t *testing.T) {
 		got  []byte
 		want string
 	}{
-		{KolPictureKey(master, 7), "436c94f9047412c308287291494a844e"},
-		{KolPictureKey(master, 8), "1d03b3eaac34c26a346a3edf68f809fd"},
+		{AvatarKey(master, 7), "436c94f9047412c308287291494a844e"},
+		{AvatarKey(master, 8), "1d03b3eaac34c26a346a3edf68f809fd"},
+		{PostKey(master, 7), "c13dd155cd3bbef139f5256f978d97f1"},
+		{PostKey(master, 8), "e3c23f6bb4aafb7117111f06599a91a6"},
 		{CoverKey(master, 7), "9a30d47bc786a8719d64553b38a72121"},
 		{CoverKey(master, 8), "92bf8dcf4e79f3bf8f45471a1dfd4516"},
 	} {

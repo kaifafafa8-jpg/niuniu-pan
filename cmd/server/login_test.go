@@ -33,8 +33,8 @@ type member struct {
 // newMember makes an account as the admin office, or the command on the server, does: it has a temporary password.
 func (e *env) newMember(office string) *member {
 	e.t.Helper()
-	kolSeq++
-	m := &member{e: e, office: office, account: fmt.Sprintf("m%d_%d", kolSeq, time.Now().UnixNano()%1e9), ip: fmt.Sprintf("10.20.%d.1", kolSeq%250)}
+	seq++
+	m := &member{e: e, office: office, account: fmt.Sprintf("m%d_%d", seq, time.Now().UnixNano()%1e9), ip: fmt.Sprintf("10.20.%d.1", seq%250)}
 	tx, err := testDB.Begin()
 	if err != nil {
 		e.t.Fatal(err)

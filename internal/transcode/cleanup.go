@@ -40,17 +40,12 @@ func (w *Worker) RunDaily(ctx context.Context) {
 	}
 }
 
-// Cleanup is the daily task: stale tus uploads, uploads never finished, local leftovers, orphan objects.
+// Cleanup is the daily task: stale tus uploads, local leftovers, orphan objects.
 // Each step logs its own failure and the next still runs.
 func (w *Worker) Cleanup(ctx context.Context) {
 	cutoff := w.Now().Add(-staleAfter)
 	if err := w.removeStaleTus(cutoff); err != nil {
 		slog.Error("cleanup tus", "err", err.Error())
-	}
-	if n, err := w.st.expireUploads(ctx, cutoff.UTC().Truncate(time.Second)); err != nil {
-		slog.Error("cleanup expire uploads", "err", err.Error())
-	} else if n > 0 {
-		slog.Info("cleanup expired uploads", "videos_and_posts", n)
 	}
 	if err := w.removeLocalLeftovers(ctx); err != nil {
 		slog.Error("cleanup local", "err", err.Error())
@@ -125,7 +120,7 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
 // video that is gone, failed or never uploaded, avatar files that are not the KOL's current one, cover
-// files that are not the video's current one, and media of posts that are gone or were never saved.
+// files that are not the video's current one, and files of posts that no version names.
 // Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
 // alert is logged; with DeleteOrphans off it only logs what it would delete.
 func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
@@ -203,44 +198,28 @@ func orphansByPage(ctx context.Context, b media.Bucket, prefix string, cutoff ti
 // errTooMany stops a listing once the sweep is over its cap anyway.
 var errTooMany = errors.New("over the orphan cap")
 
-// orphanPosts lists old post media whose post is gone, or is a version that was never saved, because saving it broke off.
-// Every other post keeps its own, a failed or a refused one too, since its KOL goes on from there. An object of a live post outside the post's directory (posts/{id}-{dir}/) is
-// not deleted but alerted: it means POST_DIR_SIGN_KEY is wrong, and deleting would take every post's
-// media. A key with no post id in it is an orphan.
+// orphanPosts lists old files of posts that no version names. The API deletes a file as soon as the last version that names
+// it is gone, so these are what it could not delete, and what was stored but never made it into its version.
 func (w *Worker) orphanPosts(ctx context.Context, cutoff time.Time) ([]string, error) {
 	return orphansByPage(ctx, w.Static, "posts/", cutoff, func(page []media.Object) ([]string, error) {
 		var ids []uint64
 		for _, o := range page {
-			if id, ok := postIDOf(o.Key); ok {
+			if id, ok := idAfter(o.Key, "posts/"); ok {
 				ids = append(ids, id)
 			}
 		}
-		owners, err := w.st.postOwners(ctx, ids)
+		named, err := w.st.postFiles(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
 		var out []string
 		for _, o := range page {
-			id, ok := postIDOf(o.Key)
-			switch {
-			case !ok || owners[id] == "":
+			if !named[o.Key] {
 				out = append(out, o.Key)
-			case !strings.HasPrefix(o.Key, w.postPrefix(id)):
-				slog.Error("ALERT post object outside its post's directory, not deleted: check POST_DIR_SIGN_KEY", "key", o.Key)
 			}
 		}
 		return out, nil
 	})
-}
-
-// postIDOf parses the id in "posts/{id}-{dir}/...".
-func postIDOf(key string) (uint64, bool) {
-	rest, _ := strings.CutPrefix(key, "posts/")
-	s, _, ok := strings.Cut(rest, "-")
-	if !ok {
-		return 0, false
-	}
-	return parseID(s)
 }
 
 // orphanSegments lists old segments of videos that are gone, failed or were never uploaded. While a video is queued its

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 )
@@ -28,7 +27,7 @@ type kolRow struct {
 	Bio            string
 	FansBase       uint32
 	Follows, Posts int
-	PostsHidden    bool
+	HidePosts      bool
 }
 
 const accountColumns = `a.id, a.account, a.name, IF(a.stopped, 3, IF(a.totp_secret IS NULL, 1, 2)), a.last_login_at`
@@ -55,9 +54,9 @@ func (s *Store) Kol(ctx context.Context, id uint64) (kolRow, error) {
 
 func (s *Store) kols(ctx context.Context, where string, args ...any) ([]kolRow, error) {
 	return query(ctx, s.DB, func(k *kolRow) []any {
-		return append(k.fields(), &k.AvatarKey, &k.Bio, &k.FansBase, &k.Follows, &k.Posts, &k.PostsHidden)
+		return append(k.fields(), &k.AvatarKey, &k.Bio, &k.FansBase, &k.Follows, &k.Posts, &k.HidePosts)
 	}, `SELECT `+accountColumns+`, a.avatar_key, a.bio, a.fans_base, (SELECT COUNT(*) FROM follows WHERE kol_id = a.id),
-			(SELECT COUNT(*) FROM posts WHERE kol_id = a.id AND folder_id IS NOT NULL), EXISTS (SELECT 1 FROM posts WHERE kol_id = a.id AND status = 8)
+			(SELECT COUNT(*) FROM posts WHERE kol_id = a.id), a.hide_posts
 		FROM kols a WHERE `+where, args...)
 }
 
@@ -112,36 +111,4 @@ func kolName(ctx context.Context, tx *sql.Tx, id uint64) (name string, err error
 func updateKol(ctx context.Context, tx *sql.Tx, id uint64, name, bio string, fansBase uint32) error {
 	_, err := tx.ExecContext(ctx, `UPDATE kols SET name = ?, bio = ?, fans_base = ? WHERE id = ?`, name, bio, fansBase, id)
 	return err
-}
-
-// showPosts takes a stopped KOL's published posts from the users (8) or gives them back (5); those the KOL has hidden (6)
-// stay hidden. The ids are read without a lock and the rows then changed one by one through the primary key, for the
-// reason in concurrency rule 4.
-func showPosts(ctx context.Context, tx *sql.Tx, kolID uint64, show bool) error {
-	from, to := discover.StatusPublished, discover.StatusStopped
-	if show {
-		from, to = to, from
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM posts WHERE kol_id = ? AND status = ?`, kolID, from)
-	if err != nil {
-		return err
-	}
-	var ids []uint64
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `UPDATE posts SET status = ? WHERE id = ? AND status = ?`, to, id, from); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -37,12 +37,6 @@ func (b *OSS) Put(ctx context.Context, key string, body io.ReadSeeker, contentTy
 	return err
 }
 
-// Copy duplicates an object inside the bucket; its headers are copied with it.
-func (b *OSS) Copy(ctx context.Context, from, to string) error {
-	_, err := b.c.CopyObject(ctx, &oss.CopyObjectRequest{Bucket: &b.bucket, Key: &to, SourceKey: &from})
-	return err
-}
-
 func (b *OSS) Delete(ctx context.Context, keys []string) error {
 	objs := make([]oss.ObjectIdentifier, len(keys))
 	for i := range keys {

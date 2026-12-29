@@ -1,10 +1,7 @@
 package transcode
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -220,55 +217,42 @@ func slotKey(c sign.UploadClaims) string {
 	return c.Kind + "|" + c.TargetID + "|" + strconv.Itoa(c.Slot)
 }
 
-// target checks that what the token names still exists and is waiting for a file. For a post it also
-// returns the post, and the slot must be one of its media files.
-func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (uint64, postInfo, error) {
+// target checks that what the token names still exists and is waiting for a file. For a file of a post it also returns the
+// version it is for.
+func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (id uint64, v version, err error) {
 	id, ok := parseID(c.TargetID)
-	if !ok || c.Slot != 0 && c.Kind != sign.KindPost {
-		return 0, postInfo{}, errNotFound
+	if !ok || c.Slot != 0 && c.Kind != sign.KindVersion {
+		return 0, v, errNotFound
 	}
 	switch c.Kind {
-	case sign.KindVideo:
-		st, err := w.st.videoStatus(ctx, id)
+	case sign.KindVideo, sign.KindCover:
+		var st int
+		st, err = w.st.videoStatus(ctx, id)
 		switch {
 		case err != nil:
-			return 0, postInfo{}, err
 		case st == 0:
-			return 0, postInfo{}, errNotFound
-		case st != videoUploading:
-			return 0, postInfo{}, errState
-		}
-	case sign.KindCover:
-		st, err := w.st.videoStatus(ctx, id)
-		if err != nil {
-			return 0, postInfo{}, err
-		}
-		if st == 0 {
-			return 0, postInfo{}, errNotFound
+			err = errNotFound
+		case c.Kind == sign.KindVideo && st != videoUploading, c.Kind == sign.KindCover && st == videoRefused:
+			err = errState
 		}
 	case sign.KindAvatar:
-		exists, _, err := w.st.avatarKey(ctx, id)
-		if err != nil {
-			return 0, postInfo{}, err
+		var exists bool
+		if exists, _, err = w.st.avatarKey(ctx, id); err == nil && !exists {
+			err = errNotFound
 		}
-		if !exists {
-			return 0, postInfo{}, errNotFound
-		}
-	case sign.KindPost:
-		p, err := w.st.post(ctx, id)
+	case sign.KindVersion:
+		v, err = w.st.version(ctx, id)
 		switch {
 		case err != nil:
-			return 0, p, err
-		case p.status == 0 || p.mediaType == media.PostText || c.Slot < 0 || c.Slot >= p.mediaCount:
-			return 0, p, errNotFound
-		case p.status != postUploading:
-			return 0, p, errState
+		case c.Slot < 0 || c.Slot >= len(v.files): // as when there is no such version
+			err = errNotFound
+		case !v.takes(c.Slot):
+			err = errState
 		}
-		return id, p, nil
 	default:
-		return 0, postInfo{}, errNotFound
+		err = errNotFound
 	}
-	return id, postInfo{}, nil
+	return id, v, err
 }
 
 // preCreate validates the token and the target, then makes the new upload the only one of its slot: under
@@ -291,11 +275,10 @@ func (w *Worker) preCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInf
 	if _, _, err := w.target(hook.Context, c); err != nil {
 		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
 	}
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	id, err := newKey()
+	if err != nil {
 		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusErr(err)
 	}
-	id := hex.EncodeToString(b)
 	if old := w.setCurrent(key, id); old != "" {
 		w.removeUpload(old)
 	}
@@ -390,7 +373,7 @@ func (w *Worker) preFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 // target or the file is refused). Any other error (database, disk, storage, a tool that could not run)
 // says nothing about the upload, so its files stay and it is pending: a client resuming it is told it is
 // complete, and the queue finishes it again at every poll, also after a restart (see loadCurrent), until
-// the outcome is final or the daily cleanup ends it with its 24-hour token. Every finish step is
+// the outcome is final or its target has waited for 24 hours and fails. Every finish step is
 // idempotent, so a later finish picks up wherever the failed one stopped.
 func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 	c, err := w.claimsAt(info, time.Unix(0, 0))
@@ -411,7 +394,7 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 		w.removeUpload(info.ID)
 		return errNotFound
 	}
-	id, p, err := w.target(ctx, c)
+	id, v, err := w.target(ctx, c)
 	if err == nil {
 		switch {
 		case c.Kind == sign.KindVideo:
@@ -420,10 +403,10 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 			err = w.finishAvatar(ctx, id, path)
 		case c.Kind == sign.KindCover:
 			err = w.finishCover(ctx, id, path)
-		case p.mediaType == media.PostVideo:
+		case v.mediaType == media.PostVideo:
 			err = w.finishVideo(ctx, job{post: true, id: id}, path, "")
 		default:
-			err = w.finishPostImage(ctx, id, p, c.Slot, path)
+			err = w.finishPostImage(ctx, id, v, c.Slot, path)
 		}
 	}
 	if retryable(err) {
@@ -461,8 +444,8 @@ func (w *Worker) finishPending(ctx context.Context) {
 	}
 }
 
-// finishVideo checks the format (415/422, which fail the video or post: the KOL deletes it and uploads
-// again), then links the file into originals/ and queues the job with a conditional 1 -> 2, which also
+// finishVideo checks the format (415/422, which fail the video or the version: the KOL uploads
+// another), then links the file into originals/ and queues the job with a conditional 1 -> 2, which also
 // applies set. The caller holds the slot's lock and has just seen status 1. A probe that could not run
 // (timeout, tool missing) leaves the row uploading.
 //
@@ -514,15 +497,14 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 	return nil
 }
 
-// finishPostImage converts one image of a post to both its sizes synchronously and stores them as image slot; with the
-// last missing one the post is complete. A rejected image (415/422) fails the post at once (1 -> 3). The images that are
-// stored stay, for its KOL can keep them and choose only the others again. If the post was deleted meanwhile, the image
-// just stored is removed again (concurrency rule 1).
-func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo, slot int, path string) error {
-	webps, size, err := w.convertImage(ctx, path, postImageThumb, postSmallThumb)
+// finishPostImage converts one image of a post to both its sizes synchronously, stores them under a new name and puts that
+// into its place in the version; with the last missing one the version is complete. A rejected image (415/422) fails the
+// version at once (1 -> 3). What was stored and then not named by the version is left to the daily sweep.
+func (w *Worker) finishPostImage(ctx context.Context, id uint64, v version, slot int, path string) error {
+	webps, file, err := w.convertImage(ctx, path, postImageThumb, postSmallThumb)
 	if errors.Is(err, errMediaType) || errors.Is(err, errMediaInvalid) {
-		slog.Info("post image rejected", "post_id", postID, "slot", slot, "err", err.Error())
-		if _, terr := w.st.transition(ctx, "posts", postID, postUploading, postFailed, ""); terr != nil {
+		slog.Info("post image rejected", "version_id", id, "slot", slot, "err", err.Error())
+		if _, terr := w.st.transition(ctx, "versions", id, versionUploading, versionFailed, ""); terr != nil {
 			return terr
 		}
 		return err
@@ -530,64 +512,48 @@ func (w *Worker) finishPostImage(ctx context.Context, postID uint64, p postInfo,
 	if err != nil {
 		return err
 	}
-	prefix, key := w.postPrefix(postID), media.KolPictureKey(w.ContentKey, p.kolID)
-	objects := []string{media.PostImageObject(prefix, slot), media.PostSmallImageObject(prefix, slot)}
-	for i, webp := range webps {
-		if err := w.putPicture(ctx, objects[i], key, webp); err != nil {
+	if file.Key, err = newKey(); err != nil {
+		return err
+	}
+	key := media.PostKey(w.ContentKey, v.postID)
+	for i, object := range []string{media.PostImageObject(v.postID, file.Key), media.PostSmallImageObject(v.postID, file.Key)} {
+		if err := w.putPicture(ctx, object, key, webps[i]); err != nil {
 			return err
 		}
 	}
-	if size.Hash, err = fileHash(bytes.NewReader(webps[0])); err != nil {
-		return err
-	}
-	status, err := w.st.recordImage(ctx, postID, slot, size)
-	if err != nil {
-		return err // the post stays uploading; this image is finished again later (see finish)
-	}
-	if status > 0 {
-		// Past its review: a re-upload of this slot raced the post's last image, and users now see what no reviewer has. The
-		// newer file stands all the same; deleting it would delete the slot's only image.
-		if status > postComplete && status != postRefused {
-			slog.Error("ALERT an image changed after its post was reviewed, look at the post", "post_id", postID, "slot", slot)
-		}
-		return nil
-	}
-	if derr := w.Static.Delete(ctx, objects); derr != nil {
-		slog.Error("remove image of a gone post (the daily sweep retries)", "post_id", postID, "err", derr.Error())
-	}
-	return errNotFound
+	return w.st.fill(ctx, id, slot, file)
 }
 
 // convertImage checks an uploaded image and converts it to webp, once per size (see imageWebps). It returns
 // the webps in that order, and the width and height of the first.
-func (w *Worker) convertImage(ctx context.Context, path string, sizes ...thumb) ([][]byte, mediaSize, error) {
+func (w *Worker) convertImage(ctx context.Context, path string, sizes ...thumb) ([][]byte, media.File, error) {
 	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "image-")
 	if err != nil {
-		return nil, mediaSize{}, err
+		return nil, media.File{}, err
 	}
 	defer w.box.removeTree(dir)
 	if err := w.box.giveFile(path); err != nil {
-		return nil, mediaSize{}, err
+		return nil, media.File{}, err
 	}
 	if err := w.box.giveDir(dir); err != nil {
-		return nil, mediaSize{}, err
+		return nil, media.File{}, err
 	}
 	size, err := w.box.imageWebps(ctx, path, dir, sizes...)
 	if terr := w.box.takeDir(dir); err == nil {
 		err = terr
 	}
 	if err != nil {
-		return nil, mediaSize{}, err
+		return nil, media.File{}, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, mediaSize{}, err
+		return nil, media.File{}, err
 	}
 	defer root.Close()
 	webps := make([][]byte, len(sizes))
 	for i := range sizes {
 		if webps[i], err = w.readOutput(root, webpName(i), maxPicture); err != nil {
-			return nil, mediaSize{}, err
+			return nil, media.File{}, err
 		}
 	}
 	return webps, size, nil
@@ -601,12 +567,11 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 		slog.Info("avatar rejected", "kol_id", kolID, "err", err.Error())
 		return err
 	}
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	key, err := newKey()
+	if err != nil {
 		return err
 	}
-	key := hex.EncodeToString(b) // a new name per upload, so the CDN never serves a cached old avatar
-	if err := w.putPicture(ctx, media.AvatarObject(kolID, key), media.KolPictureKey(w.ContentKey, kolID), webps[0]); err != nil {
+	if err := w.putPicture(ctx, media.AvatarObject(kolID, key), media.AvatarKey(w.ContentKey, kolID), webps[0]); err != nil {
 		return err
 	}
 	_, old, err := w.st.avatarKey(ctx, kolID)
@@ -626,7 +591,7 @@ func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) er
 
 // finishCover converts synchronously into a new file name (so the CDN never serves a cached old cover),
 // switches the video to it, then removes the old file (data rule 4; the orphan sweep retries a failed
-// removal). If the video is deleted before the switch, the switch finds no row and the new file is
+// removal). If the video is deleted or refused before the switch, the switch finds no row and the new file is
 // removed here (concurrency rule 1); if after, the API's delete of the video's covers removes it. On
 // failure the cover stays as it was.
 func (w *Worker) finishCover(ctx context.Context, videoID uint64, path string) error {
@@ -635,11 +600,10 @@ func (w *Worker) finishCover(ctx context.Context, videoID uint64, path string) e
 		slog.Info("cover rejected", "video_id", videoID, "err", err.Error())
 		return err
 	}
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	key, err := newKey()
+	if err != nil {
 		return err
 	}
-	key := hex.EncodeToString(b)
 	obj := media.CoverObject(videoID, key)
 	if err := w.putPicture(ctx, obj, media.CoverKey(w.ContentKey, videoID), webps[0]); err != nil {
 		return err

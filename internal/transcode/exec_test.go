@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 )
 
 // What ffmpeg 6 writes with periodic_rekey and no IV in the key info file.
@@ -279,7 +281,7 @@ func TestImageWebpsAcceptsWhitelist(t *testing.T) {
 			t.Fatal(err)
 		}
 		size, err := (sandbox{}).imageWebps(context.Background(), in, dir, postImageThumb)
-		if err != nil || size != (mediaSize{Width: 32, Height: 32}) {
+		if err != nil || size != (media.File{Width: 32, Height: 32}) {
 			t.Errorf("%s: %v %v", ext, size, err)
 			continue
 		}

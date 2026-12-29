@@ -48,7 +48,7 @@ GRANT SELECT ON niuniu.* TO backup;
 CREATE USER IF NOT EXISTS worker IDENTIFIED BY '…';  -- 转码机用
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先收回以前给的；GRANT 只会加，不会减
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
-GRANT SELECT, UPDATE ON niuniu.posts TO worker;
+GRANT SELECT, UPDATE ON niuniu.versions TO worker;
 GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
 ```
 
@@ -345,7 +345,6 @@ sleep 10; admin domain show                # 三处一致才算换好
 | `MYSQL_DSN` | 用 `worker` 账号 |
 | `BACKEND_HOST` | 与 API 相同。tus 入口在 `upload.backend`，只允许 `https://kol.backend` 和 `https://admin.backend`（管理员替 KOL 换头像）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
-| `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子媒体的目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
 | `CONTENT_MASTER_KEY` | 与 API 相同 |
 | `COS_VIDEO_BUCKET`、`COS_SECRET_ID`、`COS_SECRET_KEY` | 与 API 相同 |
 | `OSS_HOST`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 与 API 相同 |

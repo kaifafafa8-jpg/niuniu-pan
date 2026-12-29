@@ -42,24 +42,23 @@ func ParsePage(r *http.Request, want int) (Page, error) {
 	return p, nil
 }
 
-// MaxDatetimeUnix is 9999-12-31T23:59:59Z, the end of MySQL's DATETIME. A cursor time outside 0..this is
-// a bad argument: no server-issued cursor holds one, and past this end the driver fails, which would
-// surface as 500.
-const MaxDatetimeUnix = 253402300799
+// maxDatetime is 9999-12-31T23:59:59.999999Z in microseconds, the end of MySQL's DATETIME. A cursor time outside 0..this is
+// a bad argument: no server-issued cursor holds one, and past this end the driver fails, which would surface as 500.
+const maxDatetime = 253402300799_999999
 
-// ParseTimeCursor reads the two cursor fields of a list sorted by (time, id); times are Unix seconds.
-func ParseTimeCursor(sec, id string) (time.Time, uint64, error) {
-	t, err1 := strconv.ParseInt(sec, 10, 64)
+// ParseTimeCursor reads the two cursor fields of a list sorted by (time, id); times are Unix microseconds.
+func ParseTimeCursor(micros, id string) (time.Time, uint64, error) {
+	t, err1 := strconv.ParseInt(micros, 10, 64)
 	n, err2 := strconv.ParseUint(id, 10, 64)
-	if err1 != nil || err2 != nil || t < 0 || t > MaxDatetimeUnix {
+	if err1 != nil || err2 != nil || t < 0 || t > maxDatetime {
 		return time.Time{}, 0, InvalidArgument("cursor")
 	}
-	return time.Unix(t, 0).UTC(), n, nil
+	return time.UnixMicro(t).UTC(), n, nil
 }
 
 // TimeCursor is the cursor fields that ParseTimeCursor reads.
 func TimeCursor(t time.Time, id uint64) []string {
-	return []string{strconv.FormatInt(t.Unix(), 10), strconv.FormatUint(id, 10)}
+	return []string{strconv.FormatInt(t.UnixMicro(), 10), strconv.FormatUint(id, 10)}
 }
 
 // Cursor encodes the sort key of the last item; clients must treat it as opaque.

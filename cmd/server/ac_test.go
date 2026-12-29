@@ -24,6 +24,7 @@ import (
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media/mediatest"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
@@ -93,6 +94,7 @@ type env struct {
 	t      *testing.T
 	now    time.Time
 	h      http.Handler
+	posts  *post.Store       // what the server writes posts with
 	videos *mediatest.Bucket // the video bucket, as the API sees it
 	static *mediatest.Bucket // the static bucket (avatars, covers, post media), shared with the transcoder
 	// domains is what the API answers its addresses from; a test calls Refresh where the service polls.
@@ -138,9 +140,10 @@ func (e *env) useDomains(r domains.Row, clearList bool) {
 
 // serve makes the API answer from db.
 func (e *env) serve(db *sql.DB) {
+	now := func() time.Time { return e.now }
+	e.posts = &post.Store{DB: db, Now: now, Films: e.videos, Static: e.static}
 	e.h = newServer(db, config{backendHost: backendHost, backupHosts: []string{backupHost}, domains: e.domains,
-		videoAuthKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, static: e.static},
-		func() time.Time { return e.now })
+		videoAuthKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, static: e.static}, e.posts, now)
 }
 
 // objectOf is what an address on the static domain asks the CDN for: browsers keep the part behind "#".

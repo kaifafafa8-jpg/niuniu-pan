@@ -2,31 +2,29 @@ package transcode
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 )
 
-// Statuses this process gives, or looks for (contract tables videos and posts). It knows nothing of reviews: that a file is
+// Statuses this process gives, or looks for (contract tables videos and versions). It knows nothing of reviews: that a file is
 // done is all it says, and the API works out the rest.
 const (
 	videoUploading = 1
 	videoQueued    = 2
 	videoFailed    = 4
 	videoFresh     = 5
+	videoRefused   = 6
 
-	postUploading  = 1
-	postProcessing = 2
-	postFailed     = 3
-	postComplete   = 4
-	postRefused    = 7
+	versionUploading  = 1
+	versionProcessing = 2
+	versionFailed     = 3
+	versionComplete   = 4
 )
 
 // rowUploading and rowQueued are the statuses both tables share, for code that handles either (a job).
@@ -35,7 +33,7 @@ const (
 	rowQueued    = 2
 )
 
-// store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos and posts, and two columns of kols
+// store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos and versions, and two columns of kols
 // (contract "转码机安全" 5), so nothing here inserts or deletes.
 type store struct{ db *sql.DB }
 
@@ -51,7 +49,7 @@ func (s *store) videoStatus(ctx context.Context, id uint64) (int, error) {
 
 // transition is the conditional update every transcoder state write goes through (concurrency rule 1):
 // false means the row was deleted or its status changed, and the caller must undo its side effects.
-// table is "videos" or "posts", never input.
+// table is "videos" or "versions", never input.
 func (s *store) transition(ctx context.Context, table string, id uint64, from, to int, set string, args ...any) (bool, error) {
 	q := `UPDATE ` + table + ` SET status = ?` + set + ` WHERE id = ? AND status = ?`
 	res, err := s.db.ExecContext(ctx, q, append(append([]any{to}, args...), id, from)...)
@@ -62,19 +60,19 @@ func (s *store) transition(ctx context.Context, table string, id uint64, from, t
 	return n == 1, err
 }
 
-// queued lists the queue: folder videos and video posts in status 2 (only video posts ever are).
+// queued lists the queue: videos of folders and films of posts in status 2.
 func (s *store) queued(ctx context.Context) ([]job, error) {
 	videos, err := s.ids(ctx, `SELECT id FROM videos WHERE status = ? ORDER BY id LIMIT 100`, videoQueued)
 	if err != nil {
 		return nil, err
 	}
-	posts, err := s.ids(ctx, `SELECT id FROM posts WHERE status = ? ORDER BY id LIMIT 100`, postProcessing)
+	films, err := s.ids(ctx, `SELECT id FROM versions WHERE status = ? ORDER BY id LIMIT 100`, versionProcessing)
 	if err != nil {
 		return nil, err
 	}
 	var out []job
-	for _, id := range posts {
-		out = append(out, job{post: true, id: id}) // first: a post's video is at most 50MB
+	for _, id := range films {
+		out = append(out, job{post: true, id: id}) // first: a film is at most 50MB
 	}
 	for _, id := range videos {
 		out = append(out, job{id: id})
@@ -82,20 +80,20 @@ func (s *store) queued(ctx context.Context) ([]job, error) {
 	return out, nil
 }
 
-// postInfo is what an upload to a post needs; status 0 means the post does not exist.
-type postInfo struct {
-	kolID                         uint64
-	status, mediaType, mediaCount int
+// version is what an upload to a post needs to know of the version it is for; status 0 means there is no such version.
+type version struct {
+	postID            uint64
+	status, mediaType int
+	files             media.Files // nil where one has not arrived
 }
 
-func (s *store) post(ctx context.Context, id uint64) (postInfo, error) {
-	var p postInfo
-	err := s.db.QueryRowContext(ctx, `SELECT kol_id, status, media_type, media_count FROM posts WHERE id = ?`, id).
-		Scan(&p.kolID, &p.status, &p.mediaType, &p.mediaCount)
+func (s *store) version(ctx context.Context, id uint64) (version, error) {
+	var v version
+	err := s.db.QueryRowContext(ctx, `SELECT post_id, status, media_type, media FROM versions WHERE id = ?`, id).Scan(&v.postID, &v.status, &v.mediaType, &v.files)
 	if errors.Is(err, sql.ErrNoRows) {
-		return postInfo{}, nil
+		return version{}, nil
 	}
-	return p, err
+	return v, err
 }
 
 func (s *store) ids(ctx context.Context, q string, args ...any) ([]uint64, error) {
@@ -131,14 +129,14 @@ func (s *store) setAvatarKey(ctx context.Context, kolID uint64, key string) erro
 }
 
 // switchCover sets a video's cover key and returns the one it replaced; found is false when the video is
-// gone. The read and the write share a row lock, so the old key returned is the one actually replaced.
+// gone or was refused. The read and the write share a row lock, so the old key returned is the one actually replaced.
 func (s *store) switchCover(ctx context.Context, videoID uint64, key string) (old *string, found bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `SELECT cover_key FROM videos WHERE id = ? FOR UPDATE`, videoID).Scan(&old)
+	err = tx.QueryRowContext(ctx, `SELECT cover_key FROM videos WHERE id = ? AND status <> ? FOR UPDATE`, videoID, videoRefused).Scan(&old)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -151,19 +149,19 @@ func (s *store) switchCover(ctx context.Context, videoID uint64, key string) (ol
 	return old, true, tx.Commit()
 }
 
-// expireUploads fails videos and posts still waiting for their files after the token lifetime. It reads
+// expireUploads fails videos and versions that began to wait for their files at before or earlier. It reads
 // their ids without locking, then fails them one by one through transition, by primary key. A single
 // UPDATE ... WHERE status = ? locks the status index entries first and the rows second (or, in a small
 // table, every row of a full primary-key scan), the reverse of the transcoder's updates and of deleting
-// a folder or a post (row first, then its index entries): the two deadlocked and MySQL rolled one of them
+// a post (row first, then its index entries): the two deadlocked and MySQL rolled one of them
 // back. One row per statement holds nothing while it waits.
 func (s *store) expireUploads(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
 	for _, q := range []struct {
 		table             string
 		uploading, failed int
-	}{{"videos", videoUploading, videoFailed}, {"posts", postUploading, postFailed}} {
-		ids, err := s.ids(ctx, `SELECT id FROM `+q.table+` WHERE status = ? AND created_at < ?`, q.uploading, before)
+	}{{"videos", videoUploading, videoFailed}, {"versions", versionUploading, versionFailed}} {
+		ids, err := s.ids(ctx, `SELECT id FROM `+q.table+` WHERE status = ? AND created_at <= ?`, q.uploading, before)
 		if err != nil {
 			return total, err
 		}
@@ -180,7 +178,7 @@ func (s *store) expireUploads(ctx context.Context, before time.Time) (int64, err
 	return total, nil
 }
 
-// statuses returns the status of each existing id of table ("videos" or "posts"); absent ids are missing
+// statuses returns the status of each existing id of table ("videos" or "versions"); absent ids are missing
 // from the map.
 func (s *store) statuses(ctx context.Context, table string, ids []uint64) (map[uint64]int, error) {
 	out := map[uint64]int{}
@@ -212,9 +210,34 @@ func (s *store) avatarKeys(ctx context.Context, ids []uint64) (map[uint64]string
 	return s.keys(ctx, `SELECT id, COALESCE(avatar_key, '') FROM kols WHERE id IN `, ids)
 }
 
-// postOwners returns for each existing post row what it belongs to, a folder or a post ("" when nothing yet).
-func (s *store) postOwners(ctx context.Context, ids []uint64) (map[uint64]string, error) {
-	return s.keys(ctx, `SELECT id, COALESCE(folder_id, edit_of, '') FROM posts WHERE id IN `, ids)
+// postFiles returns the objects that the versions of these posts name.
+func (s *store) postFiles(ctx context.Context, ids []uint64) (map[string]bool, error) {
+	out := map[string]bool{}
+	for len(ids) > 0 {
+		n := min(len(ids), 500)
+		rows, err := s.db.QueryContext(ctx, `SELECT post_id, media FROM versions WHERE post_id IN (`+placeholders(n)+`)`, anys(ids[:n])...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id uint64
+			var files media.Files
+			if err := rows.Scan(&id, &files); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			for _, key := range files.Keys() {
+				for _, object := range media.PostObjects(id, key) {
+					out[object] = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+	}
+	return out, nil
 }
 
 // coverKeys returns the current cover key of each existing video ("" when none).
@@ -263,61 +286,39 @@ func parseID(s string) (uint64, bool) {
 	return id, err == nil && id > 0
 }
 
-// mediaSize is one entry of posts.media_sizes. Hash is of the file before it is encrypted: an edit gives every file a new
-// name, and this is how the review tells which of them are new.
-type mediaSize struct {
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Hash   string `json:"hash"`
-}
-
-// fileHash is the first half of a SHA-256: long enough to tell files apart, and nobody gains by making two alike.
-func fileHash(r io.Reader) (string, error) {
-	h := sha256.New()
-	_, err := io.Copy(h, r)
-	return hex.EncodeToString(h.Sum(nil)[:16]), err
-}
-
-var errBrokenPost = errors.New("media_sizes does not fit media_count")
-
-// recordImage writes down the image just stored in its slot of media_sizes, whose nulls are the images still missing. The
-// post's row lock serialises images finishing together, so none overwrites another's and exactly one of them finds the
-// post complete, and says so (1 -> 4) in the same UPDATE (rule TestRule_PostComplete). In any other status the entry is
-// written too: the file is stored already, maybe over an older one of the same slot, and the entry has to go by it.
-// recordImage returns the status it found, 0 when the post is gone.
-func (s *store) recordImage(ctx context.Context, id uint64, slot int, size mediaSize) (status int, err error) {
+// fill puts a picture that is stored into its place in a version (contract "填一个位置"). The row lock serialises pictures that
+// finish together, so none overwrites another's and exactly one of them finds the version complete, and says so (1 -> 4) in
+// the same UPDATE. The first file stays: one that is there already is never replaced.
+func (s *store) fill(ctx context.Context, id uint64, slot int, file media.File) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer tx.Rollback()
-	var raw []byte
-	err = tx.QueryRowContext(ctx, `SELECT status, media_sizes FROM posts WHERE id = ? FOR UPDATE`, id).Scan(&status, &raw)
+	var status int
+	var files media.Files
+	err = tx.QueryRowContext(ctx, `SELECT status, media FROM versions WHERE id = ? FOR UPDATE`, id).Scan(&status, &files)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return errNotFound
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
-	var sizes []*mediaSize
-	if err := json.Unmarshal(raw, &sizes); err != nil {
-		return status, err
+	if !(version{status: status, mediaType: media.PostImages, files: files}).takes(slot) {
+		return errState
 	}
-	if slot >= len(sizes) {
-		return status, errBrokenPost
+	files[slot] = &file
+	if status == versionUploading && !slices.Contains(files, nil) {
+		status = versionComplete
 	}
-	sizes[slot] = &size
-	b, err := json.Marshal(sizes)
-	if err != nil {
-		return status, err
+	if _, err := tx.ExecContext(ctx, `UPDATE versions SET status = ?, media = ? WHERE id = ?`, status, files, id); err != nil {
+		return err
 	}
-	set, args := `media_sizes = ?`, []any{string(b)}
-	if status == postUploading && !slices.Contains(sizes, nil) {
-		set += `, status = ?`
-		args = append(args, postComplete)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE posts SET `+set+` WHERE id = ? AND status = ?`, append(args, id, status)...); err != nil {
-		return status, err
-	}
-	return status, tx.Commit()
+	return tx.Commit()
+}
+
+// takes says whether a version still takes a file in this place. One bad picture fails the version, but not the other
+// pictures chosen with it: they are kept, and the KOL only chooses the bad one again.
+func (v version) takes(slot int) bool {
+	return v.files[slot] == nil && (v.status == versionUploading || v.status == versionFailed && v.mediaType == media.PostImages)
 }
