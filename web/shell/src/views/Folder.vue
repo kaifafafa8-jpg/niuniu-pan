@@ -76,7 +76,7 @@ async function play(vid: string) {
     // Buying lies over the page the user is on, and a player with nothing to show gives its place to it.
     if (dead) return void router.replace({ path: `/folders/${props.fid}`, query: { sheet: 'buy', vid }, state: { name, seen } })
     openSheet(router, { sheet: 'buy', vid })
-  } else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(failure, '播放失败，请重试'))
+  } else notify(code === 'NOT_FOUND' ? '视频已下架' : errorText(failure, '播放失败，请重试'))
   if (dead) return closePlayer()
   if (code === 'NOT_FOUND') load()
   // Left and come back while waiting, the player lost the link it had.

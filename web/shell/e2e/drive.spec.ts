@@ -129,13 +129,13 @@ test('AC35_文件夹已不在网盘里_提示并刷新列表', async ({ page, ap
   await expect(page.locator('.sub')).toHaveCount(0)
 })
 
-test('AC35_视频被作者删除_提示并刷新列表', async ({ page, api }) => {
+test('AC35_视频已经不在了_提示并刷新列表', async ({ page, api }) => {
   api.folders = [folder('古装剧', video('第1集.mp4'), video('第2集.mp4'))]
   await openFolder(page, '古装剧')
   await expect(page.locator('.cards li')).toHaveCount(2)
   api.folders[0].videos.shift()
   await page.locator('.cards').getByText('第1集.mp4').click()
-  await expect(page.getByRole('status')).toHaveText('视频已被作者删除')
+  await expect(page.getByRole('status')).toHaveText('视频已下架')
   await expect(page.locator('.cards .title')).toHaveText(['第2集.mp4'])
   await expect(page.locator('.player')).toHaveCount(0)
 })
