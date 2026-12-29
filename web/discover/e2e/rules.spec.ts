@@ -275,6 +275,23 @@ test('Rule_加载失败可以重试_刷新失败保留旧列表', async ({ page,
   await expect(texts(app)).toHaveText(['包子', '饺子'])
 })
 
+test('Rule_KOL主页的帖子晚到_正在看的简介不动', async ({ page, app, api }) => {
+  const a = kol('山野厨房', { bio: Array.from({ length: 45 }, (_, i) => `第 ${i} 行`).join('\n') })
+  api.posts = [words(a, '饺子')]
+  await open(page)
+  const [late, answer] = gate()
+  api.hold = call => (call === 'GET /feed' ? late : undefined)
+  await posts(app).locator('.name').click()
+  const own = app.locator('.sub .posts')
+  await settled(page)
+  await own.getByRole('button', { name: '展开' }).click()
+  await own.evaluate(e => e.scrollTo(0, 300))
+  await expect(own.locator('.post')).toHaveCount(0)
+  answer()
+  await expect(own.locator('.post')).toHaveCount(1)
+  expect(await own.evaluate(e => e.scrollTop)).toBe(300)
+})
+
 test('Rule_刷新时滑到底_刷新的结果不会丢', async ({ page, app, api }) => {
   const a = kol('山野厨房')
   api.posts = Array.from({ length: 40 }, (_, i) => words(a, `第 ${i} 条`))

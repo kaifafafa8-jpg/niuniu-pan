@@ -35,10 +35,10 @@ async function load(cursor = '') {
     if (props.path.includes('following')) await followsSent()
     const page = await request<Page<Post>>('GET', `${props.path}${cursor && `${props.path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}`}`)
     if (n !== seq) return
+    // Whoever scrolled on meanwhile would end up in the middle of the new list.
+    if (!cursor && posts.value) scroller.value!.scrollTop = 0
     posts.value = cursor ? [...posts.value!, ...page.items] : page.items
     next.value = page.next_cursor
-    // Whoever scrolled on meanwhile would end up in the middle of the new list.
-    if (!cursor) scroller.value!.scrollTop = 0
   } catch {
     if (n !== seq) return
     // A refresh that failed leaves the old list, and says so where the user is looking.
