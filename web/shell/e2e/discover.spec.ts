@@ -91,6 +91,16 @@ test('Rule_发现页不在眼前就移出屏幕_里面的视频才会停', async
   expect(await edge()).toBe(390)
 })
 
+test('Rule_每次启动只加载一次发现页_先答到它的地址也一样', async ({ page, api }) => {
+  await openDiscover(page)
+  api.hold = call => (call === 'GET /me' ? page.waitForTimeout(300) : undefined)
+  let loads = 0
+  page.on('request', r => { if (r.url().startsWith(api.find)) loads++ })
+  await page.reload()
+  await expect(page.frameLocator('iframe').locator('h1')).toBeVisible()
+  expect(loads).toBe(1)
+})
+
 test('Rule_在文件夹里重新载入_返回到网盘', async ({ page, api }) => {
   const f = folder('家常菜合集', video('红烧肉.mp4'))
   api.folders = [f]
