@@ -17,11 +17,11 @@
     for (const o in frames) {
       frames[o].hidden = o !== office
       tabs[o].classList.toggle('on', o === office)
+      frames[o].contentDocument.dispatchEvent(new Event('visibilitychange')) // as when somebody leaves a page or comes back to it
     }
     acts.forEach(b => (b.hidden = office !== 'review'))
     out(office)
     frames[office].contentWindow.focus()
-    frames[office].contentDocument.dispatchEvent(new Event('visibilitychange')) // as when somebody comes back to a page
   }
   // Written into an empty frame: opened from disk, a page has no address of its own to give to a frame.
   function load(office) {

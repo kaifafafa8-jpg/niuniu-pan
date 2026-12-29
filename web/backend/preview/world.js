@@ -701,21 +701,21 @@ window.__WORLD__ = (function () {
   }
   async function arrived(token, blob) {
     const { kind, target } = uploads[token]
+    const bad = blob.name.includes('失败') // stands for a film that cannot be processed
     if (kind === 'video') {
       target.status = 2
-      // A file with 失败 in its name stands for one that cannot be processed.
-      return void setTimeout(() => (target.status = target.title.includes('失败') ? 4 : 5), 8000)
+      return void setTimeout(() => (target.status = bad ? 4 : 5), 8000)
     }
     const picture = kind !== 'post' || target.v.type === 1
     const bitmap = picture && (await isImage(blob)) && (await createImageBitmap(blob).catch(() => null))
     if (picture && !bitmap) {
-      if (kind === 'post' && target.v.state === 1) target.v.state = 3
+      if (kind === 'post' && target.v.status === 1) target.v.status = 3
       return 415
     }
     const url = URL.createObjectURL(blob)
     if (kind === 'avatar') {
       target.k.avatar_url = url
-      return void (target.by && note(target.by.name, `上传 KOL ${target.k.name} 的新头像`))
+      return void (target.by && note(target.by, `上传 KOL ${target.k.name} 的新头像`))
     }
     if (kind === 'cover') return void (target.cover_url = url)
     const { p, v, n } = target
@@ -727,23 +727,31 @@ window.__WORLD__ = (function () {
     } else {
       v.status = 2
       setTimeout(() => {
-        v.files[0] = { key: url, url, poster: null, size: [640, 360] }
-        v.status = 4
+        if (!bad) v.files[0] = { key: url, url, poster: null, size: [640, 360] }
+        v.status = bad ? 3 : 4
       }, 5000)
     }
   }
 
   // ---- the 发现 page of one user, who follows some
 
-  const followed = new Set(['小满在路上', '表格老王', '胶片阿远', '阿杰健身', '馆长和他的猫'].map(name => kols.find(k => k.name === name)))
-  function find(m, path, query) {
+  // KOL -> the newest video of theirs that the user has seen on their page, U2. The last one followed is the last. Two of them
+  // have something new when the demo is opened.
+  const newest = (k, before = Infinity) => Math.max(0, ...posts.filter(p => p.kol === k && listed(p)).flatMap(p => p.videos).filter(v => v.status === 3 && v.ready_at < before).map(v => v.ready_at))
+  const followed = new Map(['cat', 'fit', 'photo', 'excel', 'travel'].map(key => [byKey[key], newest(byKey[key], now - 6 * HOUR)]))
+  function find(m, path, query, user) {
     const kol = path.match(/^\/kols\/(\d+)(\/follow)?$/)
     if (kol) {
-      const k = need(kols.find(k => k.id === kol[1]))
-      if (kol[2]) m === 'PUT' ? followed.add(k) : followed.delete(k)
-      return kol[2] ? undefined : { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: followed.has(k) }
+      const k = need(kols.find(k => k.id === kol[1])), mine = !!user && followed.has(k)
+      if (!kol[2]) {
+        if (mine) followed.set(k, Math.max(followed.get(k), newest(k)))
+        return { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: mine }
+      }
+      if (m === 'PUT' && !mine) followed.set(k, newest(k)), k.follows++
+      if (m === 'DELETE' && mine) followed.delete(k), k.follows--
+      return
     }
-    if (path === '/follows') return { items: [...followed].map(k => ({ ...brief(k), has_new: false })) }
+    if (path === '/follows') return { items: [...followed].reverse().map(([k, seen]) => ({ ...brief(k), has_new: newest(k) > seen })) }
     if (path !== '/feed') fail(401, 'UNAUTHENTICATED')
     const of = query.get('kol_id')
     const list = of ? feed().filter(p => p.kol.id === of).sort((a, b) => b.pinned - a.pinned || newestFirst(a, b))
@@ -763,7 +771,7 @@ window.__WORLD__ = (function () {
     const [route, q] = path.split('?'), query = new URLSearchParams(q)
     try {
       let out
-      if (office === 'find') out = find(method, route, query)
+      if (office === 'find') out = find(method, route, query, token)
       else if (route.startsWith('/login')) out = login(office, route, body)
       else {
         const session = sessions[token]

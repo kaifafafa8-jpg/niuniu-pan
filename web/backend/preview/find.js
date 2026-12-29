@@ -5,7 +5,7 @@
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {
     if (/^(blob|data):/.test(input)) return realFetch(input, init) // a picture
-    const { status, body } = await W.answer('find', init.method ?? 'GET', String(input).replace('/api/v1', ''))
+    const { status, body } = await W.answer('find', init.method ?? 'GET', String(input).replace('/api/v1', ''), null, init.headers.Authorization)
     return new Response(status === 204 ? null : body, { status, headers: { 'Content-Type': 'application/json' } })
   }
   // A mouse cannot swipe: let it drag the rows of pictures.
