@@ -387,7 +387,7 @@ func (w *Worker) encodePost(ctx context.Context, j job) error {
 		return err
 	}
 	v, err := w.st.version(ctx, j.id)
-	if err != nil {
+	if err != nil || v.status == 0 { // gone while ffmpeg ran: there is nothing to store it for
 		return err
 	}
 	if err := w.storeFilm(ctx, v.postID, dir, &file); err != nil {

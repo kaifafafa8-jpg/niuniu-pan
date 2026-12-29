@@ -118,7 +118,8 @@ func (h *Handler) uploads(p *post.Post) []*upload {
 	}
 	out := make([]*upload, len(v.Media))
 	for slot, file := range v.Media {
-		if file == nil && v.Status != post.Processing { // the film is there, only not its other form
+		// As the transcoder takes them: one broken picture does not keep the others out, a broken film is over.
+		if file == nil && (v.Status == post.Uploading || v.Status == post.Failed && v.MediaType == media.PostImages) {
 			out[slot] = h.upload(sign.KindVersion, v.ID, slot, maxBytes)
 		}
 	}
