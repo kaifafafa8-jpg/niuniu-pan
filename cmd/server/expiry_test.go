@@ -19,8 +19,8 @@ import (
 
 // What time does: uploads that never came are failed, and leftovers are deleted every day.
 
-// waiting is a video and a version, in one post, that wait for their files from now on.
-func (e *env) waiting(k kolAccount) (id, video, version string) {
+// unfilled is a video and a version, in one post, that wait for their files from now on.
+func (e *env) unfilled(k kolAccount) (id, video, version string) {
 	e.t.Helper()
 	p, _ := e.kolPost(k, "f", "", media.PostImages, 1)
 	id = p["id"].(string)
@@ -31,9 +31,9 @@ func (e *env) waiting(k kolAccount) (id, video, version string) {
 func TestRule_StaleUploads(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	id, video, version := we.waiting(k)
+	id, video, version := we.unfilled(k)
 	we.now = we.now.Add(time.Second)
-	_, laterVideo, laterVersion := we.waiting(k)
+	_, laterVideo, laterVersion := we.unfilled(k)
 
 	we.now = we.now.Add(24*time.Hour - time.Second)
 	we.runQueue(we.w, func() bool {
@@ -57,7 +57,7 @@ func TestRule_StaleUploadsNoDeadlock(t *testing.T) {
 	for range 10 {
 		var stale, fresh []string
 		for range 3 {
-			id, _, _ := we.waiting(k)
+			id, _, _ := we.unfilled(k)
 			for range 10 {
 				we.addVideo(k, id, "v", post.VideoUploading)
 			}
@@ -65,7 +65,7 @@ func TestRule_StaleUploadsNoDeadlock(t *testing.T) {
 		}
 		we.now = we.now.Add(24 * time.Hour)
 		for range 4 {
-			_, video, _ := we.waiting(k)
+			_, video, _ := we.unfilled(k)
 			fresh = append(fresh, video)
 		}
 		_, _, tokens := we.pictures(k, 1)
@@ -122,7 +122,7 @@ func TestRule_ExpiryLocksOneRowAtATime(t *testing.T) {
 	k := we.newKol()
 	videos, versions := make([]string, 3), make([]string, 3)
 	for i := range videos {
-		_, videos[i], versions[i] = we.waiting(k)
+		_, videos[i], versions[i] = we.unfilled(k)
 	}
 	we.now = we.now.Add(24 * time.Hour)
 	hold := func(table, id string) (*sql.Tx, string) {
@@ -248,7 +248,7 @@ func TestRule_DailySweep(t *testing.T) {
 func TestRule_DailyCleanupOfDisk(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
-	id, video, version := we.waiting(k)
+	id, video, version := we.unfilled(k)
 	we.exec(`UPDATE videos SET status = 2 WHERE id = ?`, video)
 	we.exec(`UPDATE versions SET status = 2 WHERE id = ?`, version)
 	settled := we.addVideo(k, id, "v", post.VideoFresh)

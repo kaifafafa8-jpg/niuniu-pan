@@ -20,14 +20,6 @@ func (s *scene) sent(titles ...string) (id string, videos map[string]string) {
 	return id, videos
 }
 
-// onlyPlays: the KOL can play a refused video, but not give it another title or cover (rule 11).
-func (s *scene) onlyPlays(id, video string) {
-	s.t.Helper()
-	s.is("play", fmt.Sprint(s.kolPlays(video)), "200")
-	s.cannot(id, "PATCH", "/videos/"+video, map[string]any{"title": "x"})
-	s.cannot(id, "POST", "/videos/"+video+"/cover-upload", nil)
-}
-
 // Chapters 3 and 4: the first verdict on a new post, and what comes after a refusal.
 var casesFirstVerdict = map[string]func(s *scene){
 	"3.1": func(s *scene) {
@@ -77,7 +69,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.expect(id, "published nothing live=text a:passed b:passed c:passed", "-", "card=text folder=a,b,c update dot")
 		s.judgeVideo(v["a"], "模糊", http.StatusNoContent)
 		s.expect(id, "published red nothing live=text a:refused(模糊) b:passed c:passed", "-", "card=text folder=b,c dot")
-		s.removeVideo(v["a"])
+		s.deleteVideo(v["a"], http.StatusNoContent)
 		s.expect(id, "published nothing live=text b:passed c:passed", "-", "card=text folder=b,c dot")
 	},
 	"3.4": func(s *scene) {
@@ -98,7 +90,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.is("today", s.today(), "1 0 0 0")
 		s.is("records", s.records(), "judge=0(画质差)")
 		s.onlyPlays(id, v["a"])
-		s.removeVideo(v["a"])
+		s.deleteVideo(v["a"], http.StatusNoContent)
 		s.expect(id, "rejected red draft=text reason=画质差 b:fresh", "-", "no card no folder")
 	},
 	"3.8": func(s *scene) {
@@ -167,15 +159,15 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.expect(id, refused, "-", "no card no folder")
 
 		c := s.addVideo(s.k, id, "c", post.VideoFresh)
-		s.removeVideo(v["b"])
+		s.deleteVideo(v["b"], http.StatusNoContent)
 		s.editText(id, "better")
 		s.send(s.k, id)
 		s.expect(id, "waiting red waiting draft=better reason=画质差 a:refused(模糊) c:fresh", "again better was=text rejected=画质差 gone=b a:refused(模糊) c:fresh*",
 			"no card no folder")
 		s.wait()
 		s.judge(id, 0, map[string]string{c: "有水印"})
-		s.removeVideo(v["a"])
-		s.removeVideo(c)
+		s.deleteVideo(v["a"], http.StatusNoContent)
+		s.deleteVideo(c, http.StatusNoContent)
 		s.addVideo(s.k, id, "d", post.VideoFresh)
 		s.send(s.k, id)
 		s.expect(id, "waiting waiting draft=better reason=画质差 d:fresh", "again better rejected=画质差 gone=a gone=c d:fresh*", "no card no folder")
@@ -185,12 +177,12 @@ var casesFirstVerdict = map[string]func(s *scene){
 	"4.2": func(s *scene) {
 		id, v := s.sent("a", "b")
 		s.judge(id, 0, map[string]string{v["a"]: "模糊"})
-		s.removeVideo(v["b"])
+		s.deleteVideo(v["b"], http.StatusNoContent)
 		c := s.addVideo(s.k, id, "c", post.VideoFailed)
 		s.expect(id, "rejected red nothing draft=text reason=画质差 a:refused(模糊) c:failed", "-", "no card no folder")
 		s.cannotSend(id)
-		s.removeVideo(v["a"])
-		s.removeVideo(c)
+		s.deleteVideo(v["a"], http.StatusNoContent)
+		s.deleteVideo(c, http.StatusNoContent)
 		s.expect(id, "rejected red nothing draft=text reason=画质差", "-", "no card no folder")
 		s.cannotSend(id)
 		s.addVideo(s.k, id, "d", post.VideoProcessing)
@@ -273,7 +265,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 			{newAndOnline, func(p start, w string) { p.editText(p.id, "c") }},
 			{newAndOnline, func(p start, w string) { p.edit(p.k, p.id, "b", media.PostImages, keep(1)); p.fill(p.id) }},
 			{newAndOnline, func(p start, w string) { p.addVideo(p.k, p.id, "x", post.VideoFresh) }},
-			{newAndOnline, func(p start, w string) { p.removeVideo(w) }},
+			{newAndOnline, func(p start, w string) { p.deleteVideo(w, http.StatusNoContent) }},
 			{[]func(*scene) start{onlinePost}, func(p start, w string) { p.kolDo(p.k, "DELETE", "/posts/"+p.id+"/draft", nil, http.StatusOK) }},
 		} {
 			each(c.kinds, func(p start) {
@@ -301,7 +293,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		p.rearrange(p.id, w, w, x, p.v)
 		p.pin(p.k, p.id, true)
 		p.pin(p.k, p.id, false)
-		p.removeVideo(x)
+		p.deleteVideo(x, http.StatusNoContent)
 		p.is("undo", p.canUndo(p.id), "yes")
 		y := p.addVideo(p.k, p.id, "y", post.VideoUploading)
 		p.is("undo", p.canUndo(p.id), "changed")

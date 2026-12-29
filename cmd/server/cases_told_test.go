@@ -12,12 +12,6 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/transcode"
 )
 
-// filesBecome is becomes for the pictures or the film of the post itself.
-func (s *scene) filesBecome(id string, status int) {
-	s.t.Helper()
-	s.exec(`UPDATE versions SET status = ? WHERE id = ?`, status, s.post(s.k, id)["version"])
-}
-
 // free is what the KOL may do at any time, for nobody judges it: name the folder, give a video the title A and a cover, put the
 // videos in this order, and pin the post.
 func (s *scene) free(id, video string, order ...string) {
@@ -48,7 +42,7 @@ var casesTold = map[string]func(s *scene){
 		again, _ := s.draft("b")
 		s.send(s.k, again)
 		s.judge(again, 0, nil)
-		s.write(again, "better")
+		s.editText(again, "better")
 		s.pass(s.k, again)
 		s.expect(again, "", "-", "card=better no folder dot")
 		s.look(id)
@@ -96,7 +90,7 @@ var casesTold = map[string]func(s *scene){
 			{func() {
 				s.kolDo(s.k, "PUT", "/posts/"+id+"/video-order", map[string]any{"video_ids": []string{v[1], v[0]}}, http.StatusNoContent)
 			}, "card=text folder=b,A"},
-			{func() { s.write(id, "new"); s.pass(s.k, id) }, "card=new folder=b,A"},
+			{func() { s.editText(id, "new"); s.pass(s.k, id) }, "card=new folder=b,A"},
 			{func() { s.edit(s.k, id, "picture", 1, keep(1)); s.fill(id); s.pass(s.k, id) }, "card=picture folder=b,A"},
 			{func() { s.regrade(id, 1, http.StatusNoContent) }, "card=picture top folder=b,A"},
 			{func() { s.pin(s.k, id, true) }, "card=picture top folder=b,A"},
@@ -119,7 +113,7 @@ var casesTold = map[string]func(s *scene){
 	},
 	"11.3": func(s *scene) {
 		id, _ := s.amid("a")
-		s.pinFolder(id)
+		s.pinFolder(s.saver, id, true, http.StatusNoContent)
 		s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.pass(s.k, id)
 		s.takeDown(id)
@@ -217,7 +211,7 @@ var casesTold = map[string]func(s *scene){
 			s.addVideo(s.k, id, "newer", post.VideoFresh)
 			s.pass(s.k, id)
 		}
-		s.pinFolder(b)
+		s.pinFolder(s.saver, b, true, http.StatusNoContent)
 		s.is("folders", s.folders(), "a update, c, b pinned update")
 		s.save(s.saver, b)
 		s.is("folders", s.folders(), "b pinned update, a update, c")
@@ -249,7 +243,7 @@ var casesTold = map[string]func(s *scene){
 	},
 	"11.9": func(s *scene) {
 		id, _ := s.amid("a")
-		s.pinFolder(id)
+		s.pinFolder(s.saver, id, true, http.StatusNoContent)
 		s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.pass(s.k, id)
 		s.is("folders", s.folders(), "new, folder pinned update, old")
@@ -325,7 +319,7 @@ var casesTold = map[string]func(s *scene){
 	},
 	"12.3": func(s *scene) {
 		id, _ := s.watched("a")
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		s.wait()
 		later, _ := s.draft("later")
@@ -425,7 +419,7 @@ var casesTold = map[string]func(s *scene){
 		s.send(s.k, id)
 		s.judge(id, 3, map[string]string{b: "模糊"})
 		s.wait()
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		s.look(id)
 		published := s.publishedAt(id)
@@ -468,7 +462,7 @@ var casesTold = map[string]func(s *scene){
 			s.judge(refused, 0, nil)
 			down, _ := s.online("down")
 			waiting, _ := s.online("waiting")
-			s.write(waiting, "new")
+			s.editText(waiting, "new")
 			s.send(s.k, waiting)
 			id, v := s.watched("a", "b")
 			page := s.stamp(waiting)
@@ -541,7 +535,7 @@ var casesTold = map[string]func(s *scene){
 		again := func(list, before, after string) {
 			s.t.Helper()
 			in(list, false, before)
-			s.write(id, "new")
+			s.editText(id, "new")
 			in(list, false, before)
 			s.send(s.k, id)
 			in(list, true, before)
@@ -591,7 +585,7 @@ var casesTold = map[string]func(s *scene){
 			s.t.Fatalf("the KOL gets the grade: %s", p)
 		}
 
-		s.write(id, "new")
+		s.editText(id, "new")
 		kol("published live=a draft=new b:passed") // 有未提交的修改
 		s.send(s.k, id)
 		kol("published waiting live=a draft=new b:passed") // 修改待审核
@@ -604,15 +598,15 @@ var casesTold = map[string]func(s *scene){
 		s.judge(id, 3, nil)
 		for mediaType := 1; mediaType <= 2; mediaType++ {
 			s.edit(s.k, id, "files", mediaType, keep(1))
-			s.filesBecome(id, post.Failed)
+			s.ownBecomes(id, post.Failed)
 			kol("published red own_failed live=new draft=files b:passed") // 图片处理失败, 短片处理失败
 			s.is("media_type", fmt.Sprint(s.post(s.k, id)["draft"].(map[string]any)["media_type"]), fmt.Sprint(mediaType))
 		}
 		s.edit(s.k, id, "film", 2, keep(1))
-		s.filesBecome(id, post.Processing)
+		s.ownBecomes(id, post.Processing)
 		s.send(s.k, id)
 		kol("published waiting processing live=new draft=film b:passed") // 处理中
-		s.filesBecome(id, post.Failed)
+		s.ownBecomes(id, post.Failed)
 		kol("published red waiting own_failed live=new draft=film b:passed") // 处理中
 	},
 	"13.3": func(s *scene) {
@@ -645,7 +639,7 @@ var casesTold = map[string]func(s *scene){
 		s.judge(id, 0, map[string]string{x: "模糊"})
 		s.kolDo(s.k, "PATCH", "/videos/"+x, map[string]any{"title": "z"}, http.StatusConflict)
 		plays("kol", s.k.token, x, http.StatusOK)
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		s.expect(id, "published red waiting live=text draft=new "+four+" x:refused(模糊)",
 			"change new was=text rejected=画质差 "+four+" x:refused(模糊)", users)
@@ -684,7 +678,7 @@ var casesTold = map[string]func(s *scene){
 		for mediaType := 1; mediaType <= 2; mediaType++ {
 			s.edit(s.k, id, "files", mediaType, keep(1))
 			red("")
-			s.filesBecome(id, post.Failed)
+			s.ownBecomes(id, post.Failed)
 			red("published")
 			s.edit(s.k, id, "files", mediaType, keep(1)) // chosen again
 			red("")
@@ -694,7 +688,7 @@ var casesTold = map[string]func(s *scene){
 		s.putBack(id)
 		red("")
 
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		s.judge(id, 0, nil)
 		red("published")
@@ -704,7 +698,7 @@ var casesTold = map[string]func(s *scene){
 		red("published")
 		s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusOK)
 		red("")
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		s.judge(id, 0, nil)
 		red("published")
@@ -729,7 +723,7 @@ var casesTold = map[string]func(s *scene){
 		red("")
 		s.judge(never, 0, nil)
 		red("rejected")
-		s.write(never, "new")
+		s.editText(never, "new")
 		red("rejected")
 		s.kolDo(s.k, "DELETE", "/posts/"+never, nil, http.StatusNoContent)
 		red("")
@@ -795,7 +789,7 @@ var casesTold = map[string]func(s *scene){
 			}
 			failed := s.addVideo(s.k, id, "failed", post.VideoFailed)
 			n := s.addVideo(s.k, id, "n", post.VideoProcessing)
-			s.write(id, "new")
+			s.editText(id, "new")
 			s.send(s.k, id)
 			for _, status := range []int{post.VideoProcessing, post.VideoFresh} {
 				s.becomes(n, status)
@@ -827,7 +821,7 @@ var casesTold = map[string]func(s *scene){
 			page = s.stamp(id)
 			s.cancel(s.k, id)
 			s.tryJudge(id, page, 3, nil, http.StatusConflict)
-			s.write(id, "newer")
+			s.editText(id, "newer")
 			s.deleteVideo(n, http.StatusNoContent)
 		}
 	},
@@ -840,7 +834,7 @@ var casesTold = map[string]func(s *scene){
 			id, v := s.watched("a", "b")
 			s.hide(s.k, id, c.list == "hidden")
 			s.trySend(s.k, id, http.StatusConflict)
-			s.write(id, "new")
+			s.editText(id, "new")
 			s.send(s.k, id)
 			s.cancel(s.k, id)
 			s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusOK)
@@ -857,7 +851,7 @@ var casesTold = map[string]func(s *scene){
 			s.hide(s.k, id, c.list != "hidden")
 			s.hide(s.k, id, c.list == "hidden")
 			s.kolDo(s.k, "DELETE", "/posts/"+id, nil, http.StatusConflict)
-			s.write(id, "new")
+			s.editText(id, "new")
 			s.expect(id, c.kol+" n:fresh A:passed b:refused(模糊)", "-", c.users+" folder=A")
 
 			for _, video := range []string{n, v[0], v[1]} {

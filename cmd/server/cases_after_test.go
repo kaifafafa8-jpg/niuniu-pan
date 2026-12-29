@@ -97,34 +97,10 @@ func (s *scene) places(id string) string {
 	return s.publishedAt(id) + " / " + s.orders() + " / " + s.folders()
 }
 
-// pinFolder is the pin of the saver, not that of the KOL.
-func (s *scene) pinFolder(id string) {
-	s.t.Helper()
-	s.must(call{method: "PUT", path: "/api/v1/saves/" + id + "/pin", token: s.saver.token}, http.StatusNoContent)
-}
-
-// write saves another text; it is not sent in.
-func (s *scene) write(id, text string) {
-	s.t.Helper()
-	s.edit(s.k, id, text, 0, keep(0))
-}
-
-func (s *scene) deleteVideo(video string, want int) {
-	s.t.Helper()
-	s.kolDo(s.k, "DELETE", "/videos/"+video, nil, want)
-}
-
 // stamp is what the page of a reviewer who has the post before him sends along with the verdict.
 func (s *scene) stamp(id string) string {
 	s.t.Helper()
 	return s.item(id)["stamp"].(string)
-}
-
-// expectPlay is what the saver gets who taps a video; he is a member for as long as he plays.
-func (s *scene) expectPlay(video string, want int) {
-	s.t.Helper()
-	s.setExpiry(s.saver.id, s.now.Add(time.Hour))
-	s.must(call{method: "GET", path: "/api/v1/videos/" + video + "/play", token: s.saver.token}, want)
 }
 
 // clock sets the time, in December 2026. A scene begins on the 20th.
@@ -133,19 +109,14 @@ func (s *scene) clock(day, hour int) { s.now = time.Date(2026, 12, day, hour, 0,
 // stop and restore are the admin's. The KOL who is back has logged in again.
 func (s *scene) stop(hidePosts bool) {
 	s.t.Helper()
-	s.setStopped(map[string]bool{"stopped": true, "hide_posts": hidePosts})
+	s.env.stop(s.k, true, hidePosts)
 }
 
 func (s *scene) restore() {
 	s.t.Helper()
-	s.setStopped(map[string]bool{"stopped": false})
+	s.env.stop(s.k, false, false)
 	hash := sha256.Sum256([]byte("kol:" + s.k.token))
 	s.exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, hash[:], s.k.id)
-}
-
-func (s *scene) setStopped(body map[string]bool) {
-	s.t.Helper()
-	s.staffDo("admin", s.newStaff("admin"), "PUT", "/kols/"+s.k.id+"/stopped", body, http.StatusNoContent)
 }
 
 // Chapters 9 and 10: reviewers who change their mind, and times and order.
@@ -165,7 +136,7 @@ var casesAfter = map[string]func(s *scene){
 		s.is("record", fmt.Sprint(last["by"], last["at"]), s.reviewer.name+at(s.now))
 		s.is("today", s.today(), "0 0 0 2")
 
-		s.write(a, "new")
+		s.editText(a, "new")
 		s.send(s.k, a)
 		s.regrade(a, 2, http.StatusNoContent)
 		s.expect(a, "published waiting live=a draft=new a:passed", "change new was=a a:passed", "card=a folder=a")
@@ -231,7 +202,7 @@ var casesAfter = map[string]func(s *scene){
 			{func(*scene, string) {}, "published red nothing live=text a:refused(模糊) b:passed", "-", "card=text folder=b"},
 			{func(s *scene, id string) { s.hide(s.k, id, true) }, "hidden red nothing hidden live=text a:refused(模糊) b:passed", "-", "no card folder=b"},
 			{func(s *scene, id string) { s.takeDown(id) }, "rejected red live=text down=侵权 a:refused(模糊) b:passed", "-", "no card no folder"},
-			{func(s *scene, id string) { s.write(id, "new"); s.send(s.k, id) },
+			{func(s *scene, id string) { s.editText(id, "new"); s.send(s.k, id) },
 				"published red waiting live=text draft=new a:refused(模糊) b:passed", "change new was=text a:refused(模糊) b:passed", "card=text folder=b"},
 		} {
 			s := newScene(s.t)
@@ -247,7 +218,7 @@ var casesAfter = map[string]func(s *scene){
 	},
 	"9.4": func(s *scene) {
 		id, v := s.watched("a", "b")
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		page := s.stamp(id)
 		s.judgeVideo(v[0], "模糊", http.StatusNoContent)
@@ -306,7 +277,7 @@ var casesAfter = map[string]func(s *scene){
 		s.send(s.k, id)
 		s.cancel(s.k, id)
 		down()
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.addVideo(s.k, id, "c", post.VideoFresh)
 		s.deleteVideo(v[0], http.StatusNoContent)
 		s.expect(id, "rejected red live=text draft=new down=侵权 b:passed c:fresh", "-", "no card no folder")
@@ -322,7 +293,7 @@ var casesAfter = map[string]func(s *scene){
 	"9.7": func(s *scene) {
 		id, _ := s.amid("a")
 		s.regrade(id, 1, http.StatusNoContent)
-		s.pinFolder(id)
+		s.pinFolder(s.saver, id, true, http.StatusNoContent)
 		was := s.places(id)
 		s.takeDown(id)
 		s.expect(id, "rejected red live=text down=侵权 a:passed", "-", "no card no folder")
@@ -342,7 +313,7 @@ var casesAfter = map[string]func(s *scene){
 	"9.8": func(s *scene) {
 		id, v := s.amid("a", "b")
 		was := s.places(id)
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.addVideo(s.k, id, "c", post.VideoFresh)
 		s.takeDown(id)
 		s.expect(id, "rejected red live=text draft=new down=侵权 a:passed b:passed c:fresh", "-", "no card no folder")
@@ -354,7 +325,7 @@ var casesAfter = map[string]func(s *scene){
 		s.judge(id, 0, nil)
 		s.takeDown(id)
 		s.expect(id, "rejected red live=text draft=new reason=画质差 down=侵权 a:passed b:passed c:fresh", "-", "no card no folder")
-		s.write(id, "newer")
+		s.editText(id, "newer")
 		s.deleteVideo(v[0], http.StatusNoContent)
 		s.addVideo(s.k, id, "d", post.VideoFresh)
 		s.putBack(id)
@@ -366,7 +337,7 @@ var casesAfter = map[string]func(s *scene){
 	"9.9": func(s *scene) {
 		id, _ := s.amid("a")
 		was := s.places(id)
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.addVideo(s.k, id, "b", post.VideoFresh)
 		sent := at(s.now)
 		s.send(s.k, id)
@@ -397,12 +368,12 @@ var casesAfter = map[string]func(s *scene){
 		s.judge(id, 3, map[string]string{c: "模糊"})
 		s.expect(id, "published red nothing live=new a:passed b:passed c:refused(模糊)", "-", "card=new folder=a,b update dot")
 
-		s.write(id, "newer")
+		s.editText(id, "newer")
 		s.send(s.k, id)
 		s.takeDown(id)
 		s.cancel(s.k, id)
 		s.expect(id, "rejected red live=new draft=newer down=侵权 a:passed b:passed c:refused(模糊)", "-", "no card no folder")
-		s.write(id, "newest")
+		s.editText(id, "newest")
 		s.send(s.k, id)
 	},
 	"9.10": func(s *scene) {
@@ -428,7 +399,7 @@ var casesAfter = map[string]func(s *scene){
 	"9.11": func(s *scene) {
 		id, v := s.amid("a", "b")
 		s.takeDown(id)
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.send(s.k, id)
 		s.judge(id, 0, nil)
 		s.kolDo(s.k, "PATCH", "/posts/"+id, map[string]any{"folder_name": "renamed"}, http.StatusOK)
@@ -469,7 +440,7 @@ var casesAfter = map[string]func(s *scene){
 		} {
 			s := newScene(s.t)
 			id, v := s.amid("a", "b")
-			s.pinFolder(id)
+			s.pinFolder(s.saver, id, true, http.StatusNoContent)
 			was := s.places(id)
 			s.takeDown(id)
 			c.change(s, id, v)
@@ -511,7 +482,7 @@ var casesAfter = map[string]func(s *scene){
 			s.is("queue", s.queue(), id+","+later)
 		}
 		s.judge(id, 0, nil)
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.is("undo", s.canUndo(id), "changed")
 		s.undo(id, http.StatusConflict)
 		s.send(s.k, id)
@@ -540,7 +511,7 @@ var casesAfter = map[string]func(s *scene){
 			change                  func(s *scene, id string)
 			kol, desk, after, users string
 		}{
-			{func(s *scene, id string) { s.write(id, "new") },
+			{func(s *scene, id string) { s.editText(id, "new") },
 				"live=text draft=new a:passed", "change new was=text a:passed", "live=new a:passed", "card=new folder=a"},
 			{func(s *scene, id string) { s.addVideo(s.k, id, "b", post.VideoFresh) },
 				"live=text a:passed b:fresh", "change text a:passed b:fresh*", "live=text a:passed b:passed", "card=text folder=a,b update dot"},
@@ -569,7 +540,7 @@ var casesAfter = map[string]func(s *scene){
 			{func(*scene, string) {}, "live=text reason=画质差 down=侵权 a:passed", "published nothing live=text a:passed", "card=text folder=a"},
 			{func(s *scene, id string) { s.hide(s.k, id, true) },
 				"hidden live=text reason=画质差 down=侵权 a:passed", "hidden nothing hidden live=text a:passed", "no card folder=a"},
-			{func(s *scene, id string) { s.write(id, "new") },
+			{func(s *scene, id string) { s.editText(id, "new") },
 				"live=text draft=new reason=画质差 down=侵权 a:passed", "published red live=text draft=new reason=画质差 a:passed", "card=text folder=a"},
 			{func(s *scene, id string) { s.addVideo(s.k, id, "b", post.VideoFresh) },
 				"live=text reason=画质差 down=侵权 a:passed b:fresh", "published red live=text reason=画质差 a:passed b:fresh", "card=text folder=a"},
@@ -602,7 +573,7 @@ var casesAfter = map[string]func(s *scene){
 			s.addVideo(s.k, id, "b", post.VideoFresh)
 			words := text
 			if text == "new" {
-				s.write(id, text)
+				s.editText(id, text)
 				words = "new was=text"
 			}
 			s.wait()
@@ -617,7 +588,7 @@ var casesAfter = map[string]func(s *scene){
 	},
 	"9.18": func(s *scene) {
 		id, _ := s.watched("a")
-		s.write(id, "new")
+		s.editText(id, "new")
 		s.pass(s.k, id)
 		s.expect(id, "published nothing live=new a:passed", "-", "card=new folder=a")
 		passed := s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=1&q="+s.k.account)[0]["id"].(string)
@@ -628,7 +599,7 @@ var casesAfter = map[string]func(s *scene){
 		s.takeDown(id)
 		s.expect(id, "rejected red live=new down=侵权 a:passed", "-", "no card no folder")
 		s.putBack(id)
-		s.write(id, "newest")
+		s.editText(id, "newest")
 		s.send(s.k, id)
 		s.expect(id, "published waiting live=new draft=newest a:passed", "change newest was=new a:passed", "card=new folder=a")
 		s.judge(id, 3, nil)
@@ -771,7 +742,7 @@ var casesAfter = map[string]func(s *scene){
 			do    func()
 			users string
 		}{
-			{func() { s.write(id, "new"); s.pass(s.k, id) }, "card=new folder=a,b"},
+			{func() { s.editText(id, "new"); s.pass(s.k, id) }, "card=new folder=a,b"},
 			{func() { s.edit(s.k, id, "picture", 1, keep(1)); s.fill(id); s.pass(s.k, id) }, "card=picture folder=a,b"},
 			{func() { s.takeDown(id); s.putBack(id) }, "card=picture folder=a,b"},
 			{func() { s.takeDown(id); s.pass(s.k, id) }, "card=picture folder=a,b"},
@@ -793,7 +764,7 @@ var casesAfter = map[string]func(s *scene){
 			s.is("places", s.places(id), was)
 		}
 
-		s.write(id, "newest")
+		s.editText(id, "newest")
 		s.send(s.k, id)
 		s.desk("PUT", "/queue/"+id, map[string]any{"stamp": s.stamp(id), "videos": map[string]string{}}, http.StatusBadRequest)
 		s.judge(id, 1, nil)
@@ -835,7 +806,7 @@ var casesAfter = map[string]func(s *scene){
 		}
 		s.addVideo(s.k, a, "x", post.VideoFailed)
 		s.addVideo(s.k, a, "y", post.VideoFailed)
-		s.write(a, "new")
+		s.editText(a, "new")
 		s.send(s.k, a)
 		s.judge(a, 2, nil)
 		s.expect(a, "published red nothing live=new a:passed v:passed x:failed y:failed", "-", "card=new folder=a,v")
@@ -929,7 +900,7 @@ var casesAfter = map[string]func(s *scene){
 			posts[name], _ = s.online(name)
 		}
 		s.look(posts["d"])
-		s.pinFolder(posts["b"])
+		s.pinFolder(s.saver, posts["b"], true, http.StatusNoContent)
 		pin := func(names ...string) {
 			for _, name := range names {
 				s.wait()

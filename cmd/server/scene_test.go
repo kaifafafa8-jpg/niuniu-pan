@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 )
 
 // scene is where a situation of docs/cases.md is played: a KOL, a reviewer (desk and what is built on it) and three users.
@@ -306,4 +309,85 @@ func (s *scene) canUndo(id string) string {
 		return r["undo"].(string)
 	}
 	return ""
+}
+
+// What several chapters of the cases do.
+
+// ownBecomes gives the version that the KOL saved last another status, as the transcoder does.
+func (s *scene) ownBecomes(id string, status int) {
+	s.t.Helper()
+	s.exec(`UPDATE versions SET status = ? WHERE id = ?`, status, s.post(s.k, id)["version"])
+}
+
+func (s *scene) editText(id, text string) {
+	s.t.Helper()
+	s.edit(s.k, id, text, media.PostText, keep(0))
+}
+
+func (s *scene) dropDraft(id string) {
+	s.t.Helper()
+	s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusOK)
+}
+
+func (s *scene) deleteVideo(video string, want int) {
+	s.t.Helper()
+	s.kolDo(s.k, "DELETE", "/videos/"+video, nil, want)
+}
+
+// cannot is a click of the KOL that is refused: nobody sees a change.
+func (s *scene) cannot(id, method, path string, body any) {
+	s.t.Helper()
+	kol, desk, users := s.kolSees(id), s.deskSees(id), s.usersSee(id)
+	s.is(method+" "+path, errCode(s.kolDo(s.k, method, path, body, http.StatusConflict)), "INVALID_STATE")
+	s.expect(id, kol, desk, users)
+}
+
+func (s *scene) cannotSend(id string) {
+	s.t.Helper()
+	s.cannot(id, "PUT", "/posts/"+id+"/sent", map[string]any{"sent": true, "from": s.post(s.k, id)["version"]})
+}
+
+// cannotEdit is 保存 in a page that shows the version from.
+func (s *scene) cannotEdit(id string, from any) {
+	s.t.Helper()
+	s.cannot(id, "PUT", "/posts/"+id, map[string]any{"from": from, "text": "typed", "media_type": media.PostText, "keep": []any{}})
+}
+
+// kolPlays is the answer to the KOL who plays one of his videos.
+func (s *scene) kolPlays(video string) int {
+	s.t.Helper()
+	return s.raw(call{method: "GET", path: "/api/v1/kol/hls/" + video + ".m3u8", token: s.k.token}).Code
+}
+
+// onlyPlays: the KOL can play a refused video, but not give it another title or cover (rule 11).
+func (s *scene) onlyPlays(id, video string) {
+	s.t.Helper()
+	s.is("play", fmt.Sprint(s.kolPlays(video)), "200")
+	s.cannot(id, "PATCH", "/videos/"+video, map[string]any{"title": "x"})
+	s.cannot(id, "POST", "/videos/"+video+"/cover-upload", nil)
+}
+
+// expectPlay is what the saver gets who taps a video; he is a member for as long as he plays.
+func (s *scene) expectPlay(video string, want int) {
+	s.t.Helper()
+	s.setExpiry(s.saver.id, s.now.Add(time.Hour))
+	s.must(call{method: "GET", path: "/api/v1/videos/" + video + "/play", token: s.saver.token}, want)
+}
+
+// oneMore is another post of the KOL that waits, behind those that wait already.
+func (s *scene) oneMore() string {
+	s.t.Helper()
+	id := s.kolFolder(s.k, "f")
+	s.addVideo(s.k, id, "x", post.VideoFresh)
+	s.send(s.k, id)
+	return id
+}
+
+// another is a post that the KOL sends in now: it shows where the one of the case stands in the queue.
+func (s *scene) another() string {
+	s.t.Helper()
+	s.wait()
+	id := s.oneMore()
+	s.wait()
+	return id
 }

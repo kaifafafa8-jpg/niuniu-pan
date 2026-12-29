@@ -33,15 +33,6 @@ func (s *scene) twice(what string, play func(s *scene, with bool)) {
 	}
 }
 
-// oneMore is another post of the KOL that waits, behind those that wait already.
-func (s *scene) oneMore() string {
-	s.t.Helper()
-	id := s.kolFolder(s.k, "f")
-	s.addVideo(s.k, id, "x", post.VideoFresh)
-	s.send(s.k, id)
-	return id
-}
-
 // stand checks the order of the posts in the KOL's 已发布, on his page and in 关注. 推荐 goes by the grade as well.
 func (s *scene) stand(posts ...string) {
 	s.t.Helper()
@@ -69,41 +60,6 @@ func (s *scene) grade(id string) string {
 	return fmt.Sprint(s.desk("GET", "/posts/"+id, nil, http.StatusOK)["grade"])
 }
 
-func (s *scene) dropVideo(video string) {
-	s.t.Helper()
-	s.kolDo(s.k, "DELETE", "/videos/"+video, nil, http.StatusNoContent)
-}
-
-func (s *scene) dropDraft(id string) {
-	s.t.Helper()
-	s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusOK)
-}
-
-// saveRefused is a click on 保存 while the post waits.
-func (s *scene) saveRefused(id string) {
-	s.t.Helper()
-	st, out := s.tryEdit(s.k, id, s.post(s.k, id)["version"].(string), "x", 0, keep(0))
-	expectErr(s.t, st, out, http.StatusConflict, "INVALID_STATE")
-}
-
-// frozen: the KOL can play a refused video, and not change it.
-func (s *scene) frozen(video string) {
-	s.t.Helper()
-	if w := s.raw(call{method: "GET", path: "/api/v1/kol/hls/" + video + ".m3u8", token: s.k.token}); w.Code != http.StatusOK {
-		s.t.Fatalf("the KOL cannot play video %s: %d %s", video, w.Code, w.Body)
-	}
-	s.kolDo(s.k, "PATCH", "/videos/"+video, map[string]any{"title": "x"}, http.StatusConflict)
-	s.kolDo(s.k, "POST", "/videos/"+video+"/cover-upload", nil, http.StatusConflict)
-}
-
-// watch is what the saver gets when he plays a video.
-func (s *scene) watch(video string, want int) {
-	s.t.Helper()
-	if st, out := s.play(s.saver.token, video); st != want {
-		s.t.Fatalf("play = %d %v, want %d", st, out, want)
-	}
-}
-
 // Chapters 5 to 8: what a KOL does with a post that has been online.
 var casesOnline = map[string]func(s *scene){
 	"5.1": func(s *scene) {
@@ -122,14 +78,14 @@ var casesOnline = map[string]func(s *scene){
 		waiting()
 		s.is("queue", s.queue(), id+","+later)
 		more := map[string]any{"key": newKey(), "title": "f", "size_bytes": 1}
-		s.saveRefused(id)
+		s.cannotEdit(id, s.post(s.k, id)["version"])
 		s.kolDo(s.k, "POST", "/posts/"+id+"/videos", more, http.StatusConflict)
 		s.kolDo(s.k, "DELETE", "/videos/"+e, nil, http.StatusConflict)
 		waiting()
 		s.cancel(s.k, id)
 		s.edit(s.k, id, "new", 0, keep(0))
 		s.kolDo(s.k, "POST", "/posts/"+id+"/videos", more, http.StatusCreated)
-		s.dropVideo(e)
+		s.deleteVideo(e, http.StatusNoContent)
 		s.expect(id, "published uploading live=text draft=new a:passed b:passed c:passed d:passed f:uploading", "-", "card=text folder=a,b,c,d")
 	},
 	"5.2": func(s *scene) {
@@ -162,19 +118,19 @@ var casesOnline = map[string]func(s *scene){
 		s.wait()
 		s.judge(id, 3, map[string]string{v[0]: "模糊"})
 		s.expect(id, "published red nothing live=new a:refused(模糊) b:passed c:passed", "-", "card=new folder=b,c")
-		s.watch(v[0], http.StatusNotFound)
+		s.expectPlay(v[0], http.StatusNotFound)
 		s.addVideo(s.k, id, "d", post.VideoFresh)
 		s.send(s.k, id)
 		s.wait()
 		s.judge(id, 0, map[string]string{v[1]: "有水印"})
 		s.expect(id, "published red live=new reason=画质差 a:refused(模糊) b:refused(有水印) c:passed d:fresh", "-", "card=new folder=c")
-		s.watch(v[1], http.StatusNotFound)
-		s.watch(v[2], http.StatusOK)
+		s.expectPlay(v[1], http.StatusNotFound)
+		s.expectPlay(v[2], http.StatusOK)
 		s.is("published at", s.publishedAt(id), published)
 		s.stand(other, id)
 		for _, video := range v[:2] {
-			s.frozen(video)
-			s.dropVideo(video)
+			s.onlyPlays(id, video)
+			s.deleteVideo(video, http.StatusNoContent)
 		}
 	},
 	"5.4": func(s *scene) {
@@ -190,7 +146,7 @@ var casesOnline = map[string]func(s *scene){
 			failed := s.addVideo(s.k, id, "c", post.VideoFailed)
 			s.trySend(s.k, id, http.StatusConflict)
 			s.expect(id, list+" red nothing"+flag+" live=text a:passed b:passed c:failed", "-", card+" folder=a,b")
-			s.dropVideo(failed)
+			s.deleteVideo(failed, http.StatusNoContent)
 			s.expect(id, list+" nothing"+flag+" live=text a:passed b:passed", "-", card+" folder=a,b")
 			s.judgeVideo(v[0], "模糊", http.StatusNoContent)
 			s.judgeVideo(v[1], "模糊", http.StatusNoContent)
@@ -206,7 +162,7 @@ var casesOnline = map[string]func(s *scene){
 		s.expect(id, "published red waiting nothing live=text a:passed b:failed", "-", "card=text folder=a")
 		s.cancelDead()
 		s.expect(id, "published red nothing live=text a:passed b:failed", "-", "card=text folder=a")
-		s.dropVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		c := s.addVideo(s.k, id, "c", post.VideoProcessing)
 		s.send(s.k, id)
 		s.becomes(c, post.VideoFailed)
@@ -234,7 +190,7 @@ var casesOnline = map[string]func(s *scene){
 			s.expect(id, "published red nothing live=text a:passed b:passed c:failed", "-", "card=text folder=a,b update dot")
 			s.is("published at", s.publishedAt(id), sent)
 			s.stand(id, other)
-			s.dropVideo(c)
+			s.deleteVideo(c, http.StatusNoContent)
 			s.expect(id, "published nothing live=text a:passed b:passed", "-", "card=text folder=a,b update dot")
 		})
 	},
@@ -253,14 +209,14 @@ var casesOnline = map[string]func(s *scene){
 			s.wait()
 			s.judge(id, 3, map[string]string{c: "模糊"})
 			s.expect(id, "published red nothing live="+text+" a:passed b:passed c:refused(模糊)", "-", "card="+text+" folder=a,b update dot")
-			s.watch(c, http.StatusNotFound)
+			s.expectPlay(c, http.StatusNotFound)
 			s.is("published at", s.publishedAt(id), sent)
 			s.stand(id, other)
-			s.frozen(c)
+			s.onlyPlays(id, c)
 			s.judgeVideo(c, nil, http.StatusNoContent)
 			s.expect(id, "published nothing live="+text+" a:passed b:passed c:passed", "-", "card="+text+" folder=a,b,c update dot")
 			s.judgeVideo(c, "模糊", http.StatusNoContent)
-			s.dropVideo(c)
+			s.deleteVideo(c, http.StatusNoContent)
 			s.expect(id, "published nothing live="+text+" a:passed b:passed", "-", "card="+text+" folder=a,b update dot")
 		})
 	},
@@ -301,7 +257,7 @@ var casesOnline = map[string]func(s *scene){
 		s.is("推荐", s.recommended(id, other), id+","+other)
 		s.is("grade", s.grade(id), "1")
 		s.is("today", s.today(), "0 1 0 0")
-		s.dropVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		s.expect(id, "published red nothing live=text a:passed c:refused(有水印)", "-", "card=text top folder=a")
 		s.judgeVideo(c, nil, http.StatusNoContent)
 		s.expect(id, "published nothing live=text a:passed c:passed", "-", "card=text top folder=a,c update dot")
@@ -334,8 +290,8 @@ var casesOnline = map[string]func(s *scene){
 		s.expect(id, "published waiting live=text reason=画质差 a:passed b:fresh c:fresh",
 			"change text rejected=画质差 a:passed b:fresh c:fresh", "card=text folder=a")
 		s.cancel(s.k, id)
-		s.dropVideo(b)
-		s.dropVideo(c)
+		s.deleteVideo(b, http.StatusNoContent)
+		s.deleteVideo(c, http.StatusNoContent)
 		s.expect(id, "published nothing live=text a:passed", "-", "card=text folder=a")
 		s.stand(other, id)
 	},
@@ -350,12 +306,12 @@ var casesOnline = map[string]func(s *scene){
 		s.wait()
 		s.judgeVideo(b, nil, http.StatusNoContent)
 		s.expect(id, "published nothing live=text a:passed b:passed", "-", "card=text folder=a,b update dot")
-		s.watch(b, http.StatusOK)
+		s.expectPlay(b, http.StatusOK)
 		s.is("published at", s.publishedAt(id), published)
 		s.stand(other, id)
 		s.is("records", s.records(), "judge=3, judge=3, judge=3, allow b")
 		s.judgeVideo(b, "模糊", http.StatusNoContent)
-		s.dropVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		s.judgeVideo(b, nil, http.StatusNotFound)
 	},
 	"5.13": func(s *scene) {
@@ -400,7 +356,7 @@ var casesOnline = map[string]func(s *scene){
 		s.undo(id, http.StatusNoContent)
 		s.expect(id, "published waiting live=text draft=new reason=画质差 a:passed b:passed c:fresh",
 			"change new was=text a:passed b:passed c:fresh*", "card=text folder=a,b")
-		s.watch(v[0], http.StatusOK)
+		s.expectPlay(v[0], http.StatusOK)
 		s.is("queue", s.queue(), id+","+later)
 		s.is("published at", s.publishedAt(id), published)
 		s.stand(other, id)
@@ -421,7 +377,7 @@ var casesOnline = map[string]func(s *scene){
 		s.cancelDead()
 		s.expect(id, "published live=text draft=newer a:passed b:fresh", "-", "card=text folder=a")
 		s.stand(other, id)
-		s.dropVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		s.expect(id, "published live=text draft=newer a:passed", "-", "card=text folder=a")
 	},
 	"6.2": func(s *scene) {
@@ -442,7 +398,7 @@ var casesOnline = map[string]func(s *scene){
 				file = s.item(id)["pictures"].([]any)[0]
 			}
 			s.is("the file", fmt.Sprint(file.(map[string]any)["change"]), "new")
-			s.saveRefused(id)
+			s.cannotEdit(id, s.post(s.k, id)["version"])
 			s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusConflict)
 			s.expect(id, "published waiting live=text draft=new a:passed", "change new was=text a:passed", "card=text folder=a")
 			s.cancel(s.k, id)
@@ -546,15 +502,15 @@ var casesOnline = map[string]func(s *scene){
 			if textFirst {
 				s.dropDraft(id)
 				s.expect(id, "published red live=text reason=画质差 a:passed b:fresh c:failed", "-", "card=text folder=a")
-				s.dropVideo(b)
+				s.deleteVideo(b, http.StatusNoContent)
 				s.expect(id, "published red nothing live=text reason=画质差 a:passed c:failed", "-", "card=text folder=a")
 			} else {
-				s.dropVideo(b)
+				s.deleteVideo(b, http.StatusNoContent)
 				s.expect(id, "published red live=text draft=new reason=画质差 a:passed c:failed", "-", "card=text folder=a")
 			}
 			s.is("can undo", s.canUndo(id), "changed")
 			s.undo(id, http.StatusConflict)
-			s.dropVideo(c)
+			s.deleteVideo(c, http.StatusNoContent)
 			if !textFirst {
 				s.expect(id, "published red live=text draft=new reason=画质差 a:passed", "-", "card=text folder=a")
 				s.dropDraft(id)
@@ -621,7 +577,7 @@ var casesOnline = map[string]func(s *scene){
 		s.wait()
 		s.judge(id, 3, nil)
 		s.expect(id, "published red nothing live=new a:passed b:refused(模糊) c:passed", "-", "card=new folder=a,c update dot")
-		s.watch(b, http.StatusNotFound)
+		s.expectPlay(b, http.StatusNotFound)
 		s.is("published at", s.publishedAt(id), sent)
 		s.stand(id, other)
 	},
@@ -629,14 +585,14 @@ var casesOnline = map[string]func(s *scene){
 	"7.1": func(s *scene) {
 		id, other, v := s.aired("a", "b", "c")
 		published := s.publishedAt(id)
-		s.dropVideo(v[0])
+		s.deleteVideo(v[0], http.StatusNoContent)
 		s.expect(id, "published nothing live=text b:passed c:passed", "-", "card=text folder=b,c")
 		s.edit(s.k, id, "new", 0, keep(0))
 		s.send(s.k, id)
-		s.dropVideo(v[1])
+		s.deleteVideo(v[1], http.StatusNoContent)
 		s.expect(id, "published waiting live=text draft=new c:passed", "change new was=text gone=a gone=b c:passed", "card=text folder=c")
 		for _, video := range v[:2] {
-			s.watch(video, http.StatusNotFound)
+			s.expectPlay(video, http.StatusNotFound)
 			s.judgeVideo(video, "模糊", http.StatusNotFound)
 		}
 		s.is("published at", s.publishedAt(id), published)
@@ -652,14 +608,14 @@ var casesOnline = map[string]func(s *scene){
 		s.expect(id, "published nothing live=text a:passed b:passed", "-", "card=text folder=a,b update dot")
 		s.judgeVideo(b, "模糊", http.StatusNoContent)
 		s.expect(id, "published red nothing live=text a:passed b:refused(模糊)", "-", "card=text folder=a")
-		s.watch(b, http.StatusNotFound)
+		s.expectPlay(b, http.StatusNotFound)
 		s.stand(id, other)
 		s.judgeVideo(b, nil, http.StatusNoContent)
 		s.is("records", s.records(), "judge=3, judge=3, judge=3, refuse b(模糊), allow b")
 		s.expect(id, "published nothing live=text a:passed b:passed", "-", "card=text folder=a,b update dot")
-		s.dropVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		s.expect(id, "published nothing live=text a:passed", "-", "card=text folder=a")
-		s.watch(b, http.StatusNotFound)
+		s.expectPlay(b, http.StatusNotFound)
 		s.is("published at", s.publishedAt(id), sent)
 		s.stand(id, other)
 	},
@@ -671,8 +627,8 @@ var casesOnline = map[string]func(s *scene){
 				s.hide(s.k, id, true)
 				kol, card, shown = "hidden nothing hidden live=text", "no card", shown[:1]
 			}
-			s.dropVideo(v[0])
-			s.dropVideo(v[1])
+			s.deleteVideo(v[0], http.StatusNoContent)
+			s.deleteVideo(v[1], http.StatusNoContent)
 			s.kolDo(s.k, "DELETE", "/posts/"+id, nil, http.StatusConflict)
 			s.expect(id, kol, "", card+" folder=")
 			s.stand(shown...)
@@ -680,7 +636,7 @@ var casesOnline = map[string]func(s *scene){
 	},
 	"7.4": func(s *scene) {
 		id, other, v := s.aired("a")
-		s.dropVideo(v[0])
+		s.deleteVideo(v[0], http.StatusNoContent)
 		s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.send(s.k, id)
 		sent := at(s.now)
@@ -695,7 +651,7 @@ var casesOnline = map[string]func(s *scene){
 	"7.5": func(s *scene) {
 		id, other, v := s.aired("a")
 		published := s.publishedAt(id)
-		s.dropVideo(v[0])
+		s.deleteVideo(v[0], http.StatusNoContent)
 		s.edit(s.k, id, "new", 0, keep(0))
 		s.send(s.k, id)
 		s.wait()
@@ -709,9 +665,9 @@ var casesOnline = map[string]func(s *scene){
 		id, _, v := s.aired("a", "b")
 		playing := s.playURL(s.saver.token, v[0])
 		expectM3u8(s.t, s.fetch(playing), 2)
-		s.dropVideo(v[0])
+		s.deleteVideo(v[0], http.StatusNoContent)
 		expectHLSErr(s.t, s.fetch(playing), http.StatusNotFound, "NOT_FOUND")
-		s.watch(v[0], http.StatusNotFound)
+		s.expectPlay(v[0], http.StatusNotFound)
 		s.is("the folder", ids(s.open(s.saver, id), "id"), v[1])
 		s.expect(id, "published nothing live=text b:passed", "", "card=text folder=b")
 	},
@@ -727,11 +683,11 @@ var casesOnline = map[string]func(s *scene){
 		stamp := s.item(id)["stamp"].(string)
 		s.expect(id, "published red waiting live=text draft=new a:passed b:refused(模糊) c:failed",
 			"change new was=text a:passed b:refused(模糊)", "card=text folder=a")
-		s.dropVideo(c)
+		s.deleteVideo(c, http.StatusNoContent)
 		s.expect(id, "published red waiting live=text draft=new a:passed b:refused(模糊)",
 			"change new was=text a:passed b:refused(模糊)", "card=text folder=a")
 		s.is("stamp", s.item(id)["stamp"].(string), stamp)
-		s.dropVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		s.judgeVideo(b, nil, http.StatusNotFound)
 		s.tryJudge(id, stamp, 3, nil, http.StatusConflict)
 		s.expect(id, "published waiting live=text draft=new a:passed", "change new was=text gone=b a:passed", "card=text folder=a")
@@ -748,7 +704,7 @@ var casesOnline = map[string]func(s *scene){
 		s.is("the record", fmt.Sprint(s.desk("GET", "/posts/"+id, nil, http.StatusOK)["hidden"]), "kol")
 		st, out := s.trySave(s.guest, id)
 		expectErr(s.t, st, out, http.StatusNotFound, "NOT_FOUND")
-		s.watch(v[0], http.StatusOK)
+		s.expectPlay(v[0], http.StatusOK)
 		s.open(s.saver, id)
 		s.wait()
 		s.addVideo(s.k, id, "c", post.VideoFresh)
@@ -851,7 +807,7 @@ var casesOnline = map[string]func(s *scene){
 		s.hide(s.k, id, true)
 		s.takeDown(id)
 		s.expect(id, "rejected red hidden live=text down=侵权 a:passed", "-", "no card no folder")
-		s.watch(v[0], http.StatusNotFound)
+		s.expectPlay(v[0], http.StatusNotFound)
 		s.is("records", s.records(), "judge=3, judge=3, down(侵权)")
 	},
 	"8.8": func(s *scene) {

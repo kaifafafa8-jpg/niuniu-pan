@@ -108,47 +108,6 @@ func (s *scene) later(d time.Duration) {
 	s.cancelDead()
 }
 
-// ownBecomes gives the version that the KOL saved last another status, as the transcoder does.
-func (s *scene) ownBecomes(id string, status int) {
-	s.t.Helper()
-	s.exec(`UPDATE versions SET status = ? WHERE id = ?`, status, s.post(s.k, id)["version"])
-}
-
-// cannot is a click of the KOL that is refused: nobody sees a change.
-func (s *scene) cannot(id, method, path string, body any) {
-	s.t.Helper()
-	kol, desk, users := s.kolSees(id), s.deskSees(id), s.usersSee(id)
-	s.is(method+" "+path, errCode(s.kolDo(s.k, method, path, body, http.StatusConflict)), "INVALID_STATE")
-	s.expect(id, kol, desk, users)
-}
-
-func (s *scene) cannotSend(id string) {
-	s.t.Helper()
-	s.cannot(id, "PUT", "/posts/"+id+"/sent", map[string]any{"sent": true, "from": s.post(s.k, id)["version"]})
-}
-
-// cannotEdit is 保存 in a page that shows the version from.
-func (s *scene) cannotEdit(id string, from any) {
-	s.t.Helper()
-	s.cannot(id, "PUT", "/posts/"+id, map[string]any{"from": from, "text": "typed", "media_type": media.PostText, "keep": []any{}})
-}
-
-func (s *scene) editText(id, text string) {
-	s.t.Helper()
-	s.edit(s.k, id, text, media.PostText, keep(0))
-}
-
-func (s *scene) removeVideo(video string) {
-	s.t.Helper()
-	s.kolDo(s.k, "DELETE", "/videos/"+video, nil, http.StatusNoContent)
-}
-
-// kolPlays is the answer to the KOL who plays one of his videos.
-func (s *scene) kolPlays(video string) int {
-	s.t.Helper()
-	return s.raw(call{method: "GET", path: "/api/v1/kol/hls/" + video + ".m3u8", token: s.k.token}).Code
-}
-
 // rearrange changes what no reviewer has to see: the folder is called "g", the video "renamed" and has a cover, and the
 // videos are in this order.
 func (s *scene) rearrange(id, video string, order ...string) {
@@ -169,17 +128,6 @@ func covers(videos any) string {
 		}
 	}
 	return strings.Join(titles, ",")
-}
-
-// another is a post that the KOL sends in now: it shows where the one of the case stands in the queue.
-func (s *scene) another() string {
-	s.t.Helper()
-	s.wait()
-	id := s.kolFolder(s.k, "another")
-	s.addVideo(s.k, id, "v", post.VideoFresh)
-	s.send(s.k, id)
-	s.wait()
-	return id
 }
 
 // Chapters 1 and 2: until there is a verdict.
@@ -253,7 +201,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.becomes(w, post.VideoProcessing)
 		x := p.addVideo(p.k, p.id, "x", post.VideoUploading)
 		p.cannotSend(p.id)
-		p.removeVideo(x)
+		p.deleteVideo(x, http.StatusNoContent)
 		p.send(p.k, p.id)
 		p.sees("waiting processing", "b", "w:processing", "-")
 	}),
@@ -268,9 +216,9 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.send(p.k, p.id)
 		p.sees("red waiting", "b", "w:failed x:failed", "")
 		p.cancel(p.k, p.id)
-		p.removeVideo(w)
+		p.deleteVideo(w, http.StatusNoContent)
 		p.sees("red", "b", "x:failed", "-")
-		p.removeVideo(x)
+		p.deleteVideo(x, http.StatusNoContent)
 		p.sees("", "b", "", "-")
 	}),
 	"1.6": func(s *scene) {
@@ -315,7 +263,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		id := s.kolFolder(s.k, "f")
 		statuses := []int{post.VideoUploading, post.VideoProcessing, post.VideoFresh, post.VideoFailed}
 		for _, status := range statuses {
-			s.removeVideo(s.addVideo(s.k, id, "v", status))
+			s.deleteVideo(s.addVideo(s.k, id, "v", status), http.StatusNoContent)
 			s.expect(id, "draft nothing draft=text", "-", "no card no folder")
 		}
 		videos := []string{}
@@ -390,11 +338,11 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		s.cannotSend(id)
 
 		// Refused before, and 3 videos.
-		s.removeVideo(a)
+		s.deleteVideo(a, http.StatusNoContent)
 		b := s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.send(s.k, id)
 		s.judge(id, 0, nil)
-		s.removeVideo(b)
+		s.deleteVideo(b, http.StatusNoContent)
 		three := []string{}
 		for _, title := range []string{"c", "d", "e"} {
 			three = append(three, s.addVideo(s.k, id, title, post.VideoProcessing))
@@ -424,7 +372,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		s.later(time.Minute)
 		s.expect(id, "waiting red waiting draft=text a:fresh b:fresh c:failed", "new text a:fresh b:fresh", "no card no folder")
 		s.tryJudge(id, s.item(id)["stamp"].(string), 3, map[string]string{c: "模糊"}, http.StatusConflict)
-		s.removeVideo(c)
+		s.deleteVideo(c, http.StatusNoContent)
 		s.expect(id, "waiting waiting draft=text a:fresh b:fresh", "new text a:fresh b:fresh", "no card no folder")
 	},
 	// Only a film can fail so late: 提交审核 is refused until all pictures are there (1.2).
@@ -461,7 +409,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.sees("", "b", "w:fresh", "-")
 		p.is("queue", p.queue(), other)
 		p.editText(p.id, "c")
-		p.removeVideo(w)
+		p.deleteVideo(w, http.StatusNoContent)
 		p.addVideo(p.k, p.id, "x", post.VideoFresh)
 		p.send(p.k, p.id)
 		sent := at(p.now)
@@ -487,7 +435,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.is("stamp", p.item(p.id)["stamp"].(string), stamp)
 		p.cancel(p.k, p.id)
 		p.editText(p.id, "c")
-		p.removeVideo(w)
+		p.deleteVideo(w, http.StatusNoContent)
 		p.addVideo(p.k, p.id, "x", post.VideoFresh)
 		p.sees("", "c", "x:fresh", "-")
 		if p.live == "" {
@@ -505,7 +453,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		other := p.another()
 		stamp := p.item(p.id)["stamp"].(string)
 		p.rearrange(p.id, p.v, w, x, p.v)
-		p.removeVideo(x)
+		p.deleteVideo(x, http.StatusNoContent)
 		p.pin(p.k, p.id, true)
 		if p.live == "" {
 			p.cannot(p.id, "PUT", "/posts/"+p.id+"/hidden", map[string]any{"hidden": true})
@@ -543,7 +491,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 			{videos[0], "published waiting live=text b:passed d:fresh", "change text gone=a gone=c b:passed d:fresh*", "card=text folder=b"},
 		} {
 			opened := s.item(id)["stamp"].(string)
-			s.removeVideo(step.video)
+			s.deleteVideo(step.video, http.StatusNoContent)
 			s.tryJudge(id, opened, 3, nil, http.StatusConflict)
 			s.expect(id, step.kol, step.desk, step.users)
 			s.is("queue", s.queue(), id+","+other)
