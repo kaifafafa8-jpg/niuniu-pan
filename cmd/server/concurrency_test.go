@@ -366,7 +366,8 @@ func TestRule_WritesLockPostFirst(t *testing.T) {
 		"K10 add a video": {draft, func(id string) call {
 			return kolCall(k, "POST", "/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "w", "size_bytes": 1})
 		}, isSent, http.StatusConflict},
-		"K11 delete a video": {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, isSent, http.StatusConflict},
+		"K11 delete a video":  {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, isSent, http.StatusConflict},
+		"K11 delete it twice": {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, noVideo, http.StatusNotFound},
 		"K12 rename a video": {online, func(id string) call { return kolCall(k, "PATCH", "/videos/"+video(id), map[string]any{"title": "w"}) },
 			`UPDATE videos SET status = 6, reason = 'x' WHERE post_id = ?`, http.StatusConflict},
 		"K12 order the videos": {online, func(id string) call { return orderCall(k, id, video(id)) }, noVideo, http.StatusConflict},
