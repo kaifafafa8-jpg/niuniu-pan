@@ -120,7 +120,7 @@ function count(list: { change: string | null }[], gone: number) {
 // What is different from the last verdict: in the post itself, and in all.
 const inPost = computed(() => {
   const pictures = count(item.pictures, item.pictures_gone)
-  return [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '帖子里的视频'].filter(Boolean)
+  return [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '短片'].filter(Boolean)
 })
 const changes = computed(() => {
   const videos = count(item.videos, item.videos_gone.length)
@@ -172,7 +172,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
           <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new'" class="flag">新</span>
         </button>
         <button v-if="item.film" :class="{ on: thing?.key === 'film' }" @click="shown = 'film'">
-          <img v-picture="item.film.poster_url" alt="视频" /><span class="flag">{{ item.film.change === 'new' ? '新视频' : '视频' }}</span>
+          <img v-picture="item.film.poster_url" alt="短片" /><span class="flag">{{ item.film.change === 'new' ? '新短片' : '短片' }}</span>
         </button>
       </div>
     </section>
