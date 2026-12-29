@@ -24,10 +24,10 @@ const close = () => back(router, '/')
 // An answer that arrives after this page was left must not move the page the user is on by then.
 let gone = false
 onBeforeUnmount(() => (gone = true))
-// NOT_FOUND: the KOL deleted the folder, or this user's save is gone (AC 11).
+// NOT_FOUND: this user has deleted the save, and came back with the browser's forward or a link (AC 35).
 const load = loader(`/saves/${props.fid}/videos`, videos, error, () => {
   if (gone) return
-  notify('该文件夹已被作者删除')
+  notify('该文件夹已不在你的网盘里')
   close()
 })
 load()

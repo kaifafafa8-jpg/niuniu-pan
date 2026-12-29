@@ -118,13 +118,13 @@ test('AC33_文件三种排序_对所有文件夹生效_重启后保留', async (
   await expect(titles).toHaveText(['第20天.mp4', '第3天.mp4'])
 })
 
-test('AC35_文件夹被作者删除_提示并刷新列表', async ({ page, api }) => {
+test('AC35_文件夹已不在网盘里_提示并刷新列表', async ({ page, api }) => {
   api.folders = [folder('古装剧', video('第1集.mp4')), folder('健身')]
   await openDrive(page)
   await expect(page.locator('.rows li')).toHaveCount(2)
   api.folders.shift()
   await page.locator('.rows').getByText('古装剧').click()
-  await expect(page.getByRole('status')).toHaveText('该文件夹已被作者删除')
+  await expect(page.getByRole('status')).toHaveText('该文件夹已不在你的网盘里')
   await expect(page.locator('.rows .name')).toHaveText(['健身'])
   await expect(page.locator('.sub')).toHaveCount(0)
 })
