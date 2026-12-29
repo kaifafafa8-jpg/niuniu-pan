@@ -1,5 +1,7 @@
+import type { Page } from '@playwright/test'
+import { away, stay } from '../../e2e-away'
 import { picture } from '../../e2e-picture'
-import { expect, folder, gate, openDrive, openFolder, sortBy, tab, test, video } from './shell'
+import { expect, folder, gate, newVideo, openDrive, openFolder, openPlayer, openSheet, playing, sortBy, tab, test, time, video } from './shell'
 
 test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: _ }) => {
   await openDrive(page)
@@ -151,6 +153,95 @@ test('Rule_回到列表时重新取', async ({ page, api }) => {
   await expect(page.locator('.cards .title')).toHaveText(['第1集.mp4', '第2集.mp4'])
   await page.goBack()
   await expect(page.locator('.rows .name')).toHaveText(['古装剧（全）'])
+})
+
+const top = (page: Page, list: string) => page.locator(list).evaluate(e => e.scrollTop)
+const scroll = (page: Page, list: string, to: number) => page.locator(list).evaluate((e, to) => e.scrollTo(0, to), to)
+
+test('AC130_离开满30分钟回来_文件夹列表重新加载回到顶部_不满的不动', async ({ page, api }) => {
+  api.folders = Array.from({ length: 30 }, (_, i) => folder(`文件夹 ${i}`))
+  await page.clock.install()
+  await openDrive(page)
+  await expect(page.locator('.rows li')).toHaveCount(30)
+  await scroll(page, '.pane:not(.off)', 600)
+  api.folders[0].videos.push(newVideo('新的.mp4'))
+  api.calls = []
+  await away(page, 29)
+  await stay(page, 50)
+  expect(api.calls).toEqual([])
+  expect(await top(page, '.pane:not(.off)')).toBe(600)
+  await away(page, 30)
+  await expect(page.locator('.fresh')).toHaveCount(1)
+  expect(await top(page, '.pane:not(.off)')).toBe(0)
+  expect(api.calls).toEqual(['GET /saves'])
+})
+
+test('AC130_回来时在别的tab_切到网盘时回到顶部_之后照旧停在原处', async ({ page, api }) => {
+  api.folders = Array.from({ length: 30 }, (_, i) => folder(`文件夹 ${i}`))
+  await page.clock.install()
+  await openDrive(page)
+  await expect(page.locator('.rows li')).toHaveCount(30)
+  await scroll(page, '.pane:not(.off)', 600)
+  await tab(page, '发现')
+  api.calls = []
+  await away(page, 30)
+  await page.waitForTimeout(300)
+  expect(api.calls).toEqual([])
+  await tab(page, '网盘')
+  expect(await top(page, '.pane:not(.off)')).toBe(0)
+  await scroll(page, '.pane:not(.off)', 600)
+  await tab(page, '发现')
+  await tab(page, '网盘')
+  expect(await top(page, '.pane:not(.off)')).toBe(600)
+})
+
+test('AC130_回来时停在文件夹里_视频列表重新加载_位置不动_退出来的列表在顶部', async ({ page, api }) => {
+  const opened = folder('古装剧', ...Array.from({ length: 20 }, (_, i) => video(`第${i + 1}集.mp4`)))
+  api.folders = [...Array.from({ length: 30 }, (_, i) => folder(`文件夹 ${i}`)), opened]
+  await page.clock.install()
+  await openFolder(page, '古装剧')
+  await expect(page.locator('.cards li')).toHaveCount(20)
+  await scroll(page, '.sub', 900)
+  opened.videos.push(newVideo('第21集.mp4'))
+  await away(page, 30)
+  await expect(page.locator('.cards li')).toHaveCount(21)
+  await expect(page.locator('.cards .new')).toHaveText(['第21集.mp4'])
+  expect(await top(page, '.sub')).toBe(900)
+  await page.goBack()
+  await expect(page.locator('.sub')).toHaveCount(0)
+  expect(await top(page, '.pane:not(.off)')).toBe(0)
+})
+
+test('AC130_回来时停在播放页_视频不断_什么都不问', async ({ page, api }) => {
+  const f = folder('古装剧', video('第1集.mp4'), video('第2集.mp4'))
+  api.folders = [f]
+  await page.clock.install()
+  await openPlayer(page, f)
+  const at = await time(page)
+  api.calls = []
+  await away(page, 30)
+  await playing(page)
+  expect(await time(page)).toBeGreaterThan(at)
+  expect(api.calls).toEqual([])
+  f.videos.push(newVideo('第3集.mp4'))
+  await page.goBack()
+  await expect(page.locator('.cards li')).toHaveCount(3)
+})
+
+test('AC130_回来时开着保存弹窗_停在原来那一步', async ({ page, api }) => {
+  const f = folder('家常菜合集', video('红烧肉.mp4'))
+  api.published = [f]
+  await page.clock.install()
+  await openSheet(page, f)
+  await page.getByRole('button', { name: '立即保存' }).click()
+  await page.clock.runFor(1600)
+  await expect(page.getByRole('button', { name: '立即查看' })).toBeVisible()
+  api.calls = []
+  await away(page, 30)
+  await page.waitForTimeout(300)
+  expect(api.calls).toEqual([])
+  await page.getByRole('button', { name: '立即查看' }).click()
+  await expect(page.locator('.marked')).toContainText('家常菜合集')
 })
 
 test('Rule_先发后到的旧列表不覆盖新列表', async ({ page, api }) => {

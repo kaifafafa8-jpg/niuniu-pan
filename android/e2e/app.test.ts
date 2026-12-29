@@ -193,6 +193,29 @@ test('退到后台没有声音_回来重新问一次域名', async () => {
   await until('又问了一次', async () => (await page.run<number>(asked)) > before)
 })
 
+// web/away.ts goes by these events. The 发现 page listens for itself, from its frame on another domain.
+test('AC130_离开满30分钟回来_网盘重新取一次_嵌在里面的发现页也知道', async () => {
+  const page = await fresh('old')
+  await home(page)
+  await page.tap('.tabbar button', '网盘')
+  await page.sees('试用视频')
+  const frame = await until('发现页', () => page.contexts.find(c => c.origin === 'https://localhost:8444'))
+  await page.run(`seen = []; document.addEventListener('visibilitychange', () => seen.push(document.visibilityState))`, frame.id)
+  const lists = () => page.run<number>(`performance.getEntriesByType('resource').filter(e => e.name.includes('/api/v1/saves?')).length`)
+  const before = await lists()
+  for (const minutes of [0, 30]) {
+    press('HOME')
+    await until('网页知道自己在后台', () => page.run(`document.visibilityState === 'hidden'`))
+    await page.run(`{ const now = Date.now; Date.now = () => now() + ${minutes} * 60000 }`)
+    await open()
+    await until('回到前台', () => page.run(`document.visibilityState === 'visible'`))
+    if (minutes) await until('重新取了一次', async () => (await lists()) > before)
+    await sleep(1000)
+    assert.equal(await lists(), before + (minutes ? 1 : 0))
+  }
+  assert.equal(await page.run('seen.join()', frame.id), 'hidden,visible,hidden,visible')
+})
+
 // The recovery code comes up by itself, once.
 async function mine(page: Page) {
   await page.tap('.tabbar button', '我的')

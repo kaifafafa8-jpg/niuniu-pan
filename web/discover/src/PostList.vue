@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { followed, followsSent, loadFollowed, request, type Page, type Post } from './api'
 import PostCard from './PostCard.vue'
-import { notify } from './ui'
+import { notify, returns } from './ui'
 
 // One scrolling list of posts, newest first, in the order the server gives. It loads itself.
 // fresh: it starts from the first page, at its opening, 重试 or a refresh.
@@ -18,11 +18,14 @@ let seq = 0
 // The first page replaces the list, any other goes under it. Only the newest answer counts, so no next page
 // is asked for during a refresh: the refresh would be the one thrown away.
 let busy = false
+// The return this list is as fresh as.
+let known = 0
 async function load(cursor = '') {
   const n = ++seq
   busy = true
   failed.value = false
   if (!cursor) {
+    known = returns.value
     // Not for the page of a KOL: the row under it would come back in another order.
     if (!props.own || !followed.value) loadFollowed()
     emit('fresh')
@@ -32,6 +35,8 @@ async function load(cursor = '') {
     if (props.path.includes('following')) await followsSent()
     const page = await request<Page<Post>>('GET', `${props.path}${cursor && `${props.path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}`}`)
     if (n !== seq) return
+    // Whoever scrolled on meanwhile would end up in the middle of the new list.
+    if (!cursor && posts.value) scroller.value!.scrollTop = 0
     posts.value = cursor ? [...posts.value!, ...page.items] : page.items
     next.value = page.next_cursor
   } catch {
@@ -55,6 +60,8 @@ async function refresh() {
   refreshing.value = false
 }
 defineExpose({ refresh })
+// Not while a page, a picture or a film lies over it: then as soon as that closes.
+watch([returns, () => props.active], () => props.active && known !== returns.value && refresh())
 
 const scroller = ref<HTMLElement>()
 let end: HTMLElement | null = null
