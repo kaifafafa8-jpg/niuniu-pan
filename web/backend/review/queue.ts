@@ -3,13 +3,13 @@ import { api, getToken } from '../shared/client'
 import type { Item, Verdict } from './types'
 
 // by: another reviewer has it on the screen. find: where Phone.vue finds the 发现 page.
-export type Waiting = { id: string; version: string; by: string | null }
+export type Waiting = { id: string; stamp: string; by: string | null }
 type Queue = { name: string; items: Waiting[]; today: number[]; find: string }
 
 // What waits for a verdict, the longest waiting first, and how many verdicts all reviewers have given today. App.vue asks
 // for it every few seconds, the desk whenever something changes there.
 export const queue = shallowRef<Queue>()
-export const shown = ref<string>() // the folder on the screen of the desk. The server tells it to the other reviewers.
+export const shown = ref<string>() // the post on the screen of the desk. The server tells it to the other reviewers.
 let seq = 0
 let latest = Promise.resolve()
 async function read(n: number) {
@@ -48,8 +48,8 @@ const away = shallowRef<Given[]>([]) // those, and the ones it answered since th
 export function send() {
   const given = takeBack()
   const token = getToken()
-  if (!given || !token) return // logged out by the server: the folder still waits, for whoever is next
-  const { id, version } = given.item
+  if (!given || !token) return // logged out by the server: the post still waits, for whoever is next
+  const { id, stamp } = given.item
   onWay.add(given)
   away.value = [...away.value, given]
   const answered = async (error?: unknown) => {
@@ -59,7 +59,7 @@ export function send() {
     away.value = away.value.filter(g => g !== given) // still to be judged, also when the queue could not be read
     refused.value = { ...given, error }
   }
-  sent = api('PUT', `/queue/${id}`, { version, ...given.verdict }, true).then(() => answered(), answered)
+  sent = api('PUT', `/queue/${id}`, { stamp, ...given.verdict }, true).then(() => answered(), answered)
 }
 document.addEventListener('visibilitychange', () => document.hidden && send())
 

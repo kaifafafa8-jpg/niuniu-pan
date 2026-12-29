@@ -44,14 +44,15 @@ const turn = computed(() => {
 })
 
 const rest = computed(() => turn.value.filter(q => q.id !== shown.value))
+const other = computed(() => waiting.value.find(q => q.id === shown.value)?.by)
 
 // The next one is read ahead, so that it is there at once.
-const key = (q: Waiting) => `${q.id} ${q.version}`
+const key = (q: Waiting) => `${q.id} ${q.stamp}`
 const fetchItem = (q: Waiting) => api<Item>('GET', `/queue/${q.id}`)
 let ahead: { key: string; item: Promise<Item | void> } | undefined
 
 // Shows this item, or with none given the one that has waited longest.
-let version = '' // of what is shown, or on its way to the screen
+let stamp: string | null // of what is shown, or on its way to the screen
 let asked = 0
 async function open(given?: Waiting) {
   const n = ++asked
@@ -59,7 +60,7 @@ async function open(given?: Waiting) {
   item.value = undefined
   shown.value = q?.id
   if (!q) return
-  version = q.version
+  stamp = q.stamp
   try {
     const next = (ahead?.key === key(q) && (await ahead.item)) || (await fetchItem(q))
     if (n !== asked) return // meanwhile another one was asked for
@@ -85,15 +86,15 @@ function show(it: Item, before: Verdict['videos'] = {}) {
   trouble.value = ''
   marks.value = before
   shown.value = it.id
-  version = it.version
+  stamp = it.stamp
 }
 
 // The KOL and the other reviewers go on while an item is on the screen.
 function check() {
   if (!shown.value) return void open()
   const now = waiting.value.find(q => q.id === shown.value)
-  if (now?.version === version) return
-  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，或者 KOL 取消了送审。已换下一条。')
+  if (now?.stamp === stamp) return
+  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，KOL 取消了送审，或者账号停用了。已换下一条。')
   locked.value = true
   open(now)
 }
@@ -105,15 +106,17 @@ onBeforeUnmount(() => {
   send()
 })
 
-// Comes back to the screen, whatever is there.
+// Comes back to the screen, whatever is there. What the server has refused is read again, also when it is the same
+// submission: one of its videos may have been judged on its own meanwhile.
 watch(refused, r => {
   if (!r) return
   refused.value = undefined
   const q = waiting.value.find(w => w.id === r.item.id)
-  const why = same(r.error, 'INVALID_STATE', 'NOT_FOUND') ? '它刚有变化，或者别人先审了' : errorText(r.error)
+  const changed = same(r.error, 'INVALID_STATE', 'NOT_FOUND')
+  const why = changed ? '它刚有变化，或者别人先审了' : errorText(r.error)
   say(`「${name(r.item)}」的结果没有生效：${why}。${q ? '请重新审。' : '它已经不在待审核里了。'}`)
   locked.value ||= !!q
-  if (q?.version === r.item.version) bring(r)
+  if (!changed && q?.stamp === r.item.stamp) bring(r)
   else if (q) open(q)
 }, { immediate: true })
 
@@ -149,7 +152,8 @@ keys({ KeyS: skip, KeyZ: undo })
 
 <template>
   <p v-if="notice || trouble" class="strip" role="status">{{ notice }}{{ trouble }}<button v-if="locked" ref="go" @click="carryOn">知道了<kbd>回车</kbd></button></p>
-  <ItemView v-if="item" :key="`${item.id} ${item.version}`" :item="item" :before="marks" desk :locked="locked" @verdict="judge">
+  <p v-if="item && other" class="strip other">还有别人在看：{{ other }}</p>
+  <ItemView v-if="item" :key="`${item.id} ${item.stamp}`" :item="item" :before="marks" desk :locked="locked" @verdict="judge">
     <template #left>
       <p v-if="held" class="last" :class="{ err: !held.verdict.grade }">
         <span>上一条{{ held.verdict.grade ? `定为 ${gradeName(held.verdict.grade)}` : `不通过：${held.verdict.reason}` }}，10 秒后生效</span><small>{{ name(held.item) }}</small>
@@ -170,6 +174,7 @@ keys({ KeyS: skip, KeyZ: undo })
 <style>
 .strip { flex: none; margin: 0; padding: 6px 16px; background: var(--clay); color: #fff; text-align: center; }
 .strip button { margin-left: 12px; }
+.strip.other { background: var(--danger-ground); color: var(--danger); }
 .last { display: grid; margin: 0; line-height: 1.4; }
 .last * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .last small { color: var(--muted); }
