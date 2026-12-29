@@ -527,6 +527,23 @@ func TestAC108_FollowDot(t *testing.T) {
 	e.judgeVideo(videos[0], "x", http.StatusNoContent)
 	e.judgeVideo(videos[0], nil, http.StatusNoContent)
 	expect("an old video back", false, false)
-	e.published(quiet, "v")
+	other, _ := e.published(quiet, "v")
 	expect("a post of the other one", false, true)
+
+	// One time is kept, that of the newest video he has seen here.
+	whileHidden := func() {
+		e.hide(quiet, other, true)
+		e.addVideo(quiet, other, "more", post.VideoFresh)
+		e.pass(quiet, other)
+	}
+	whileHidden()
+	e.kolPage(u, quiet)
+	e.hide(quiet, other, false)
+	expect("shown again, with one that was not to be seen when he looked", false, true)
+	whileHidden()
+	e.now = e.now.Add(time.Second)
+	e.published(quiet, "v")
+	e.kolPage(u, quiet)
+	e.hide(quiet, other, false)
+	expect("the same, after he has seen a newer one", false, false)
 }
