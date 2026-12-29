@@ -1,6 +1,7 @@
 import type { Locator } from '@playwright/test'
+import { away, frozen, stay } from '../../e2e-away'
 import { picture } from '../../e2e-picture'
-import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, watchMemory, words } from './page'
+import { back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, watchMemory, words, type Api } from './page'
 
 const film = (v: Locator) => v.evaluate((v: HTMLVideoElement) => ({ paused: v.paused, muted: v.muted, loop: v.loop, at: v.currentTime }))
 async function playing(v: Locator) {
@@ -149,6 +150,147 @@ test('AC108_有新视频的人排在最前带红点_点开红点消失_重新加
     await expect.poll(dots).toBe(dot ? '老周纪录片,山野厨房,猫片研究所,胶片日记' : '山野厨房,猫片研究所,老周纪录片,胶片日记')
     await settled(page)
   }
+})
+
+const top = (l: Locator) => l.evaluate(e => e.scrollTop)
+// Two people with enough posts to scroll, the first of whom this user follows.
+function twoAuthors(api: Api) {
+  const a = kol('山野厨房'), b = kol('猫片研究所')
+  api.posts = Array.from({ length: 24 }, (_, i) => words(i % 2 ? b : a, `第 ${24 - i} 条`))
+  api.followed = [a]
+  return [a, b]
+}
+
+test('AC130_离开满30分钟回来_推荐重新加载回到顶部_不满的和一直在看的不动', async ({ page, app, api }) => {
+  const [a] = twoAuthors(api)
+  await page.clock.install()
+  await open(page)
+  await expect(app.locator('.posts .following button')).toHaveCount(1)
+  const list = app.locator('.posts')
+  await list.evaluate(e => e.scrollTo(0, 900))
+  api.posts.unshift(words(a, '新的'))
+  api.fresh.add(a)
+  api.calls = []
+  await away(page, 29)
+  await stay(page, 50)
+  await away(page, 29)
+  expect(api.calls).toEqual([])
+  expect(await top(list)).toBe(900)
+
+  await away(page, 30)
+  await expect(texts(app).first()).toHaveText('新的')
+  expect(await top(list)).toBe(0)
+  await expect(app.locator('.following .dot')).toHaveCount(1)
+  expect(api.calls.sort()).toEqual(['GET /feed', 'GET /follows'])
+
+  // Once for each return.
+  await stay(page, 50)
+  expect(api.calls).toHaveLength(2)
+  api.posts.unshift(words(a, '更新的'))
+  await frozen(page, 30)
+  await expect(texts(app).first()).toHaveText('更新的')
+})
+
+test('AC130_没在看的那个tab_切过去时才重新加载_只一次', async ({ page, app, api }) => {
+  const [a] = twoAuthors(api)
+  await page.clock.install()
+  await open(page)
+  await app.getByRole('tab', { name: '关注' }).click()
+  await expect(posts(app)).toHaveCount(12)
+  await app.locator('.posts:not(.off)').evaluate(e => e.scrollTo(0, 900))
+  await app.getByRole('tab', { name: '推荐' }).click()
+  api.posts.unshift(words(a, '新的'))
+  api.calls = []
+  await away(page, 30)
+  await expect(texts(app).first()).toHaveText('新的')
+  expect(api.calls.sort()).toEqual(['GET /feed', 'GET /follows'])
+  api.calls = []
+  // To this list there is a change of its own too, and still it is asked for once.
+  await posts(app).filter({ hasText: '第 23 条' }).locator('.follow').click()
+  await app.getByRole('tab', { name: '关注' }).click()
+  await expect(texts(app).nth(1)).toHaveText('第 24 条')
+  expect(await top(app.locator('.posts:not(.off)'))).toBe(0)
+  await app.getByRole('tab', { name: '推荐' }).click()
+  await app.getByRole('tab', { name: '关注' }).click()
+  await page.waitForTimeout(300)
+  expect(api.calls.filter(c => c.startsWith('GET /feed'))).toEqual(['GET /feed?following=1'])
+})
+
+test('AC130_回来时停在KOL主页_主页先重新加载_退回去时才轮到推荐', async ({ page, app, api }) => {
+  const [a, b] = twoAuthors(api)
+  await page.clock.install()
+  await open(page)
+  await app.locator('.following button').click()
+  const own = app.locator('.sub .posts'), feed = app.locator('.feed .posts')
+  await expect(own.locator('.post')).toHaveCount(12)
+  await own.evaluate(e => e.scrollTo(0, 600))
+  await feed.evaluate(e => e.scrollTo(0, 900))
+  api.posts.unshift(words(b, '他的新帖'), words(a, '主页的新帖'))
+  a.bio = '改过的简介'
+  api.fresh = new Set([a])
+  api.calls = []
+  await away(page, 30)
+  await expect(own.locator('.words').nth(1)).toHaveText('主页的新帖')
+  expect(await top(own)).toBe(0)
+  await expect(own.locator('.profile')).toContainText('改过的简介')
+  expect(api.calls.sort()).toEqual([`GET /feed?kol_id=${a.id}`, `GET /kols/${a.id}`])
+  await back(page)
+  await expect(texts(app).first()).toHaveText('他的新帖')
+  expect(await top(feed)).toBe(0)
+  await expect(app.locator('.following button')).toHaveCount(1)
+  // Its page has shown what is new.
+  await expect(app.locator('.following .dot')).toHaveCount(0)
+})
+
+test('AC130_回来时开着大图和短片_都不动_关掉后下面的列表重新加载', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  const pictures = images(a, '图片', [900, 1600], [900, 1600]), film0 = clip(a, '短片')
+  api.posts = [...Array.from({ length: 12 }, (_, i) => words(a, `第 ${i} 条`)), pictures, film0]
+  await page.clock.install()
+  await open(page)
+  const list = app.locator('.feed .posts')
+  for (const [n, close] of (['key', 'button'] as const).entries()) {
+    await app.locator('.strip img').first().click()
+    await expect(app.locator('.pswp--open')).toBeVisible()
+    api.calls = []
+    await away(page, 30)
+    await page.waitForTimeout(300)
+    expect(api.calls).toEqual([])
+    await expect(app.locator('.pswp--open')).toBeVisible()
+    api.posts.unshift(words(a, `新的 ${n}`))
+    await settled(page)
+    await (close === 'key' ? back(page) : app.getByRole('button', { name: '关闭' }).click())
+    await expect(texts(app).first()).toHaveText(`新的 ${n}`)
+    await expect(app.locator('.pswp')).toHaveCount(0)
+    expect(await top(list)).toBe(0)
+  }
+
+  await app.locator('.clip').click()
+  await playing(app.locator('.viewer video'))
+  api.posts.unshift(words(a, '最新的'))
+  api.calls = []
+  await away(page, 30)
+  await playing(app.locator('.viewer video'))
+  expect(api.calls).toEqual([])
+  await settled(page)
+  await back(page)
+  await expect(texts(app).first()).toHaveText('最新的')
+  expect(await top(list)).toBe(0)
+})
+
+test('AC130_回来时没有网_旧列表还在并提示_下一次回来再试', async ({ page, app, api }) => {
+  const [a] = twoAuthors(api)
+  await page.clock.install()
+  await open(page)
+  await expect(posts(app)).toHaveCount(20)
+  api.posts.unshift(words(a, '新的'))
+  api.fail = () => 'offline'
+  await away(page, 30)
+  await expect(app.locator('.notice')).toHaveText('刷新失败，请重试')
+  await expect(texts(app).first()).toHaveText('第 24 条')
+  api.fail = () => undefined
+  await away(page, 30)
+  await expect(texts(app).first()).toHaveText('新的')
 })
 
 test('AC50_图片横排等高_保持比例_加载之前就占好位置', async ({ page, app, api }) => {

@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { onReturn } from '../../away'
 
 export const notice = ref('')
 let timer = 0
@@ -7,6 +8,10 @@ export function notify(text: string) {
   clearTimeout(timer)
   timer = window.setTimeout(() => (notice.value = ''), 3000)
 }
+
+// How often the user has come back after a long time. Each list loads anew when it is next looked at.
+export const returns = ref(0)
+onReturn(() => returns.value++)
 
 // This page stays open for days in the background: what was 今天 is 昨天 when the user is back.
 const today = ref('')

@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { away } from '../../e2e-away'
 import { expect, folder, gate, heard, openDiscover, openDrive, say, tab, test, video, type Api } from './shell'
 
 const sheet = (page: Page) => page.locator('.sheet')
@@ -42,6 +43,20 @@ test('AC58_我的显示名字和会员状态', async ({ page, api }) => {
   await tab(page, '我的')
   await expect(page.locator('.who')).toContainText('你还不是网盘大会员')
   await expect(page.getByRole('button', { name: '开通大会员' })).toBeVisible()
+})
+
+test('AC130_离开满30分钟回来时停在我的_会员状态重新取一次', async ({ page, api }) => {
+  await page.clock.install()
+  await openMe(page)
+  api.member = false
+  api.calls = []
+  await away(page, 29)
+  await page.waitForTimeout(300)
+  expect(api.calls).toEqual([])
+  await away(page, 30)
+  await expect(page.locator('.who')).toContainText('你还不是网盘大会员')
+  expect(api.calls).toEqual(['GET /me'])
+  await expect(sheet(page)).toHaveCount(0)
 })
 
 test('AC3_账号信息是用户ID和本地存的恢复码_可以复制', async ({ page, api, context }) => {

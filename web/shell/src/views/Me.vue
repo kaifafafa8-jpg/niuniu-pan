@@ -3,12 +3,13 @@ import { watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { me, refreshMe } from '../api'
 import { credentialSeen } from '../Credential.vue'
-import { nameOf, openSheet, tab } from '../ui'
+import { nameOf, openSheet, returns, tab } from '../ui'
 
 const router = useRouter()
 
-// A payment can arrive while no sheet waits for it, so ask on every look. What is known stays until then.
-watch(tab, t => {
+// A payment can arrive while no sheet waits for it, so ask on every look, and when the user is back here after a long
+// time. What is known stays until then.
+watch([tab, returns], ([t]) => {
   if (t !== 'me') return
   refreshMe().catch(() => {})
   if (!credentialSeen()) openSheet(router, { sheet: 'account' })

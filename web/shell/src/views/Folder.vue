@@ -5,7 +5,7 @@ import { ApiError, call, errorText, loader, type Video } from '../api'
 import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
-import { back, notify, openSheet, sorted, stored, tab } from '../ui'
+import { back, notify, openSheet, returns, sorted, stored, tab } from '../ui'
 
 const props = defineProps<{ fid: string }>()
 const router = useRouter()
@@ -83,8 +83,9 @@ async function play(vid: string) {
   needLink()
 }
 // Back on top: reload, like the folder list, and drop the link, so that a player reached by the browser's
-// forward asks the server again.
-watch(() => route.name, page => {
+// forward asks the server again. The same when the user is back after a long time, but the list keeps its place: it is in
+// the KOL's order, and what is new is at its end.
+watch([() => route.name, returns], ([page]) => {
   if (page !== 'folder') return
   link.value = null
   load()

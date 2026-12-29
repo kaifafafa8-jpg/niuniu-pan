@@ -1,5 +1,6 @@
 import { ref, watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
+import { onReturn } from '../../away'
 
 // The tab lives outside the components: a re-login rebuilds the app and must land on the same tab.
 // Switching tabs is not a history entry; only sub-pages are (folder, player).
@@ -20,6 +21,10 @@ export function notify(text: string) {
   clearTimeout(timer)
   timer = window.setTimeout(() => (notice.value = ''), 3000)
 }
+
+// How often the user has come back after a long time. The list in sight loads anew, any other when it is next looked at.
+export const returns = ref(0)
+onReturn(() => returns.value++)
 
 // A choice kept in localStorage: an iOS Web Clip is often killed and restarted by the system.
 export function stored<T extends string>(key: string, values: readonly T[]): Ref<T> {

@@ -5,7 +5,7 @@ import { call, errorText, loader } from '../api'
 import { retry } from '../connect'
 import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
-import { folderIcon, justSaved, notify, sorted, stored, tab } from '../ui'
+import { folderIcon, justSaved, notify, returns, sorted, stored, tab } from '../ui'
 
 // seen_at: the ready_at of the newest video this user has seen in the folder, 1970 if none. has_update: there is a newer one.
 type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean; seen_at: string }
@@ -20,17 +20,18 @@ const sorts = { recent: '最近保存', oldest: '最早保存', name: '名字顺
 const sort = stored('sort_folders', Object.keys(sorts) as (keyof typeof sorts)[])
 
 // Reload every time the list comes into view (tab switch, or back from a folder): a KOL's rename or new
-// videos must show on the next look (AC 6, 10, 11). The old list stays on screen meanwhile.
+// videos must show on the next look (AC 6, 10, 11). The old list stays on screen meanwhile. After a long time away it
+// starts at the top.
 const pane = ref<HTMLElement>()
 const marked = ref('')
-watch(() => tab.value === 'drive' && route.path === '/', async on => {
+let known = returns.value
+watch([() => tab.value === 'drive' && route.path === '/', returns], async ([on]) => {
   if (!on) return
   const id = justSaved.value
   justSaved.value = marked.value = ''
-  if (id) {
-    sort.value = 'recent'
-    pane.value!.scrollTop = 0
-  }
+  if (id) sort.value = 'recent'
+  if (id || known !== returns.value) pane.value!.scrollTop = 0
+  known = returns.value
   // Marked only once it is in its place: the old list may not have it, or have it further down.
   await load()
   if (!id) return
