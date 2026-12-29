@@ -51,7 +51,8 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	id, _ := e.published(k, "v")
 	e.save(u, id)
 	kol := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}
-	want := map[string]any{"folder_id": id, "name": "folder", "kol": kol, "saved_at": at(e.now), "video_count": 1.0, "pinned": false, "has_update": false, "seen_at": at(e.now)}
+	want := map[string]any{"folder_id": id, "name": "folder", "kol": kol, "saved_at": at(e.now), "video_count": 1.0,
+		"pinned": false, "has_update": false, "seen_at": at(e.now)}
 	if s := e.saved(u, id); fmt.Sprint(s) != fmt.Sprint(want) {
 		t.Fatalf("saved %v, want %v", s, want)
 	}

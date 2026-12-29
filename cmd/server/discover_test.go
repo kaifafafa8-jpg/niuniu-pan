@@ -97,7 +97,8 @@ func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	e.pass(b, id)
 	film := e.kolFeed(b)[0]
 	object := objectOf(film["video_url"])
-	if film["id"] != id || film["media_type"] != 2.0 || object != "posts/"+id+"/"+string(e.static.Get(object))+".mp4" || string(e.picture(film["video_poster_url"])) != "poster" ||
+	if film["id"] != id || film["media_type"] != 2.0 || object != "posts/"+id+"/"+string(e.static.Get(object))+".mp4" ||
+		string(e.picture(film["video_poster_url"])) != "poster" ||
 		fmt.Sprint(film["image_urls"], film["image_small_urls"], film["media_sizes"]) != "[] [] [map[height:10 width:100]]" {
 		t.Fatalf("film = %v", film)
 	}
@@ -140,7 +141,8 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 	u := e.createUser()
 	token := e.discoverToken(u)
 	// On the drive domain it is no credential at all.
-	for _, c := range []call{{method: "GET", path: "/api/v1/me"}, {method: "GET", path: "/api/v1/saves"}, {method: "POST", path: "/api/v1/saves", body: map[string]string{"folder_id": "1"}}} {
+	for _, c := range []call{{method: "GET", path: "/api/v1/me"}, {method: "GET", path: "/api/v1/saves"},
+		{method: "POST", path: "/api/v1/saves", body: map[string]string{"folder_id": "1"}}} {
 		c.token = token
 		st, out := e.do(c)
 		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
@@ -246,7 +248,8 @@ func TestAC49_FollowedKols(t *testing.T) {
 	follows(a, c)
 	e.exec(`UPDATE kols SET avatar_key = 'a1', name = '新名字' WHERE id = ?`, c.id)
 	k := items(e.must(find("/follows", e.discoverToken(u)), http.StatusOK))[1]
-	if want := map[string]any{"id": c.id, "name": "新名字", "avatar_url": k["avatar_url"], "has_new": false}; fmt.Sprint(k) != fmt.Sprint(want) || objectOf(k["avatar_url"]) != "kols/"+c.id+"/a1.bin" {
+	want := map[string]any{"id": c.id, "name": "新名字", "avatar_url": k["avatar_url"], "has_new": false}
+	if fmt.Sprint(k) != fmt.Sprint(want) || objectOf(k["avatar_url"]) != "kols/"+c.id+"/a1.bin" {
 		t.Fatalf("kol = %v", k)
 	}
 }

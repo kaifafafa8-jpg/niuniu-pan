@@ -475,7 +475,8 @@ func TestRule_VerdictValidation(t *testing.T) {
 	if n := e.rows(`SELECT 1 FROM verdicts WHERE kol_id = ?`, k.id); n != 1 {
 		t.Fatalf("%d verdicts, want the one that put a post online", n)
 	}
-	e.desk("PUT", "/queue/"+id, map[string]any{"stamp": stamp, "grade": 0, "reason": " " + strings.Repeat("字", 50) + " ", "videos": map[string]string{v: " y "}}, http.StatusNoContent)
+	trimmed := map[string]any{"stamp": stamp, "grade": 0, "reason": " " + strings.Repeat("字", 50) + " ", "videos": map[string]string{v: " y "}}
+	e.desk("PUT", "/queue/"+id, trimmed, http.StatusNoContent)
 	videoReason := e.list(k.token, "/api/v1/kol/posts/"+id+"/videos")[0]["reason"]
 	if p := e.post(k, id); p["reason"] != strings.Repeat("字", 50) || videoReason != "y" {
 		t.Fatalf("the KOL reads %v and %v", p["reason"], videoReason)

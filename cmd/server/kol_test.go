@@ -33,7 +33,8 @@ func TestAC17_KolEditsProfileAndSeesFans(t *testing.T) {
 		e.follow(e.createUser(), k)
 	}
 	me := e.kolDo(k, "PATCH", "/me", map[string]string{"name": "  新名字 ", "bio": " 简介 "}, http.StatusOK)
-	want := map[string]any{"id": k.id, "account": k.account, "name": "新名字", "bio": "简介", "avatar_url": nil, "fans_base": 7.0, "fans": 10.0, "find": "https://" + findHost}
+	want := map[string]any{"id": k.id, "account": k.account, "name": "新名字", "bio": "简介", "avatar_url": nil,
+		"fans_base": 7.0, "fans": 10.0, "find": "https://" + findHost}
 	if fmt.Sprint(me) != fmt.Sprint(want) || fmt.Sprint(e.kolDo(k, "GET", "/me", nil, http.StatusOK)) != fmt.Sprint(want) {
 		t.Fatalf("me = %v, want %v", me, want)
 	}
@@ -138,7 +139,8 @@ func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 		field string
 		value any // nil: left out
 	}{
-		{"key", nil}, {"key", ""}, {"key", strings.Repeat("a", 31)}, {"key", strings.Repeat("a", 33)}, {"key", strings.Repeat("A", 32)}, {"key", strings.Repeat("g", 32)},
+		{"key", nil}, {"key", ""}, {"key", strings.Repeat("a", 31)}, {"key", strings.Repeat("a", 33)},
+		{"key", strings.Repeat("A", 32)}, {"key", strings.Repeat("g", 32)},
 		{"folder_name", nil}, {"folder_name", " "}, {"folder_name", strings.Repeat("字", 65)},
 		{"text", " "}, {"text", strings.Repeat("字", 2001)},
 		{"media_type", nil}, {"media_type", -1}, {"media_type", 3},
@@ -151,7 +153,8 @@ func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 		e.kolRefused(k, "POST", "/posts", body, c.field)
 	}
 	for _, c := range []struct{ mediaType, count int }{{1, 0}, {1, 10}, {2, 0}, {2, 2}} {
-		e.kolRefused(k, "POST", "/posts", map[string]any{"key": newKey(), "folder_name": "g", "text": "x", "media_type": c.mediaType, "media_count": c.count}, "media_count")
+		body := map[string]any{"key": newKey(), "folder_name": "g", "text": "x", "media_type": c.mediaType, "media_count": c.count}
+		e.kolRefused(k, "POST", "/posts", body, "media_count")
 	}
 	e.kolRefused(k, "POST", "/posts", map[string]any{"key": 1}, "body")
 	if n := e.rows(`SELECT 1 FROM posts WHERE kol_id = ?`, k.id); n != 5 {
@@ -288,10 +291,12 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 
 	v, up := e.kolVideo(k, id, " IMG_2033.mp4 ", 4<<30)
 	c, err := sign.ParseUploadToken(sign.Key(testSignMaster, "upload"), up["token"].(string), e.now)
-	if want := (sign.UploadClaims{Kind: sign.KindVideo, TargetID: v, MaxBytes: 4 << 30, Exp: e.now.Add(24 * time.Hour).Unix()}); err != nil || c != want || up["max_bytes"] != float64(4<<30) {
-		t.Fatalf("upload = %v: %+v %v, want %+v", up, c, err, want)
+	claims := sign.UploadClaims{Kind: sign.KindVideo, TargetID: v, MaxBytes: 4 << 30, Exp: e.now.Add(24 * time.Hour).Unix()}
+	if err != nil || c != claims || up["max_bytes"] != float64(4<<30) {
+		t.Fatalf("upload = %v: %+v %v, want %+v", up, c, err, claims)
 	}
-	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "cover_url": nil, "status": 1.0, "size_bytes": float64(4 << 30), "created_at": at(e.now), "reason": nil}
+	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "cover_url": nil, "status": 1.0,
+		"size_bytes": float64(4 << 30), "created_at": at(e.now), "reason": nil}
 	if got := e.list(k.token, "/api/v1/kol/posts/"+id+"/videos"); fmt.Sprint(got) != fmt.Sprint([]any{want}) {
 		t.Fatalf("videos = %v, want %v", got, want)
 	}
@@ -300,7 +305,8 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 		t.Fatalf("video = %v, want %v", got, want)
 	}
 	cover := e.kolDo(k, "POST", "/videos/"+v+"/cover-upload", nil, http.StatusOK)["upload"].(map[string]any)
-	if c, err := sign.ParseUploadToken(sign.Key(testSignMaster, "upload"), cover["token"].(string), e.now); err != nil || c.Kind != sign.KindCover || c.TargetID != v || c.MaxBytes != 20<<20 {
+	c, err = sign.ParseUploadToken(sign.Key(testSignMaster, "upload"), cover["token"].(string), e.now)
+	if err != nil || c.Kind != sign.KindCover || c.TargetID != v || c.MaxBytes != 20<<20 {
 		t.Fatalf("cover token = %+v %v", c, err)
 	}
 

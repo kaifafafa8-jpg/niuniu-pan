@@ -122,7 +122,8 @@ func TestAC105_StatsCountPostOnce(t *testing.T) {
 		t.Fatalf("never logged in: %s", mine)
 	}
 	e.exec(`UPDATE kols SET last_login_at = ? WHERE id = ?`, e.now, k.id)
-	for _, c := range [][3]string{{"by=day", "2027-01-01", ""}, {"by=day&back=4", "2026-12-28", "2026-12-28: 1 1 0 [0 1 0] 1 1"}, {"by=week&back=1", "2026-12-21", "2026-12-21: 3 1 2 [1 0 0] 0 0"},
+	for _, c := range [][3]string{{"by=day", "2027-01-01", ""}, {"by=day&back=4", "2026-12-28", "2026-12-28: 1 1 0 [0 1 0] 1 1"},
+		{"by=week&back=1", "2026-12-21", "2026-12-21: 3 1 2 [1 0 0] 0 0"},
 		{"by=month&back=0", "2027-01-01", ""}, {"by=month&back=1", "2026-12-01", "2026-12-01: 4 2 2 [1 1 0] 1 1"}, {"by=month&back=999", "1943-10-01", ""}} {
 		if from, mine := all(c[0]); from != c[1] || mine != c[2] {
 			t.Errorf("%s: from %s: %s, want %s: %s", c[0], from, mine, c[1], c[2])
