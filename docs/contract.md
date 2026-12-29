@@ -595,7 +595,8 @@ CDN 和对象存储只负责传输和保存，看不到图片内容。
 | reason | VARCHAR(50) | NULL | 不通过、下架的原因 |
 | text | VARCHAR(2000) | NOT NULL | 当时看到的正文。下一次审核拿它比出改了什么，已审记录按它搜索 |
 | videos | JSON | NULL | `[[id, 标题, 之前的状态, 单独标的原因或 null], …]`。action 1：当时审核员看得到的全部视频，下一次审核靠它认出新视频、列出被删掉的，R6 靠它把标记还原。action 5：那一个视频。其余是 NULL |
-| media | JSON | NULL | 当时看到的帖子文件：`key`，按顺序。只有 action 1 有，下面两列也是 |
+| media\_type | TINYINT | NULL | 当时看到的是图片还是短片，同 `versions.media_type`。只有 action 1 有，下面三列也是 |
+| media | JSON | NULL | 当时看到的帖子文件：`key`，按顺序 |
 | sent\_at | DATETIME(6) | NULL | 这一次送审，KOL 是什么时候点的提交 |
 | stamp | BINARY(8) | NULL | 他判的是哪一份（见“戳”）。R6 靠它确认内容没动过 |
 | undone\_at | DATETIME | NULL | 这次不通过被撤回的时间 |
@@ -805,7 +806,7 @@ KOL 发一条帖子（正文，图片或短片，加一个文件夹的视频）�
 | K11 | 删视频 | 在等审核时，视频不是状态 2、5 | 删掉视频 |
 | K12 | 视频标题；视频顺序 | 标题：视频不是状态 6 | `title`；`position` |
 | R1 | 审核台的结论：`stamp`、`grade`、原因、单独标的视频 | 戳一样；能审；标的视频是状态 3 或 5；通过一条没上线过的帖子时，至少有一个没标的状态 3 或 5 的视频 | 标的视频：状态 6，`reason`。**不通过：**帖子的 `reason`。**通过：**帖子的 `reason = NULL`；有修改版时它成为 `live_id`，`draft_id = NULL`，删掉旧的线上版；没标的状态 5 的视频变为 3；`grade`；`down_reason = NULL`；`published_at` 按规则 18。**都做：**`sent_at = NULL`，插入 `verdicts`（action 1） |
-| R2 | 改等级 | 上线过 | `grade`；`verdicts`（action 4） |
+| R2 | 改等级 | 上线过，并且等级和现在的不一样 | `grade`；`verdicts`（action 4） |
 | R3 | 下架 | 在线上 | `down_reason`；`verdicts`（action 2） |
 | R4 | 恢复 | 下架着 | `down_reason = NULL`；`verdicts`（action 3） |
 | R5 | 单个视频 | 判不通过：状态 3；放回：状态 6 | 3 → 6 并写 `reason`，或者 6 → 3 并清掉 `reason`；`verdicts`（action 5） |
@@ -817,7 +818,7 @@ KOL 发一条帖子（正文，图片或短片，加一个文件夹的视频）�
 | T3 | 转码机：封面、头像 | 封面：视频不是状态 6 | `cover_key`、`avatar_key` |
 | U1 | 用户保存 | 帖子满足规则 2；或者他已经保存过，并且帖子在线上。否则 `NOT_FOUND` | 第一次：插入，`seen_at` 同 U2。再一次：只改 `saved_at` |
 | U2 | 用户打开文件夹、打开 KOL 主页 | 读成功 | `seen_at` 改成这次给他看的视频里最晚的 `ready_at`，一个都没有时当作 1970-01-01；只会往后走 |
-| U3 | 关注、取消关注、删除保存的文件夹、置顶保存的文件夹 |  | 和以前一样；关注时 `seen_at` 同 U2，所以已有的视频不亮红点 |
+| U3 | 关注、取消关注、删除保存的文件夹、置顶保存的文件夹 |  | 和以前一样；关注时 `seen_at` 是这个 KOL 全部视频里最晚的 `ready_at`（现在看不到的也算，比如隐藏着的帖子里的），一个都没有时当作 1970-01-01，所以已有的视频以后也不亮红点 |
 
 R1 到 R6 各插一行 `logs`。R2 到 R5 不查戳：每个只改一件事，条件就是那件事。代价：用没刷新的页面改等级，会盖掉别人刚改的。
 
@@ -895,7 +896,7 @@ R1 到 R6 各插一行 `logs`。R2 到 R5 不查戳：每个只改一件事，�
 **和上次比改了什么。** `Item`（见 M7）里的“变了什么”都是拿现在和上一次审核那一行记录比出来的，没有上一次审核时全是 `null`：
 
 - `text_before`：上一次的 `text`，和现在一样时是 `null`。
-- 图片和短片的 `change`：它的 `key` 在上一次的 `media` 里是 `same`，不在是 `new`。重新选同一张图也算 `new`：文件确实换了，不为了认出“其实一样”去比内容。上一次有、现在没有的图片只给个数 `pictures_gone`。
+- 图片和短片的 `change`：它的 `key` 在上一次的 `media` 里是 `same`，不在是 `new`。重新选同一张图也算 `new`：文件确实换了，不为了认出“其实一样”去比内容。上一次有、现在没有的只给个数：图片是 `pictures_gone`，短片是 `films_gone`（0 或 1）。
 - 视频的 `change`：id 在上一次的 `videos` 里是 `same`，不在是 `new`。`videos_gone` 是上一次有、现在已经不存在的视频的标题。
 - `rejected`：上一次审核是不通过时，给出原因、时间和审核员。
 
@@ -1271,7 +1272,7 @@ R1 到 R6 各插一行 `logs`。R2 到 R5 不查戳：每个只改一件事，�
 - **`Item`**，两个接口给的是同一个对象：
   - 都有：`id`, `kol: KolBrief`, `folder`（名字）, `online`, `grade`（没有是 null）, `published_at`, `down_reason`, `hidden`（KOL 隐藏了是 `"kol"`，随停用隐藏了是 `"stopped"`，否则 null）, `saves`（保存了它的用户数，下架之前先看一眼影响多少人）, `waiting_since`（在等审核时是 `sent_at`）, `text`, `pictures[]`, `film`, `videos[]`。
   - `pictures[]`：`{small_url, url, change}`；`film`：`{url, poster_url, change}` 或 null；`videos[]`：`{id, title, status, duration_sec, cover_url, change, reason}`，只有状态 3、5、6 的，按 KOL 定的顺序，`reason` 只在状态 6 时有。没有视频的播放地址：页面用视频 id 拼出 `/review/hls/{id}.m3u8`。
-  - `GET /queue/{id}` 的内容是 W，另外有：`stamp`, `label`（`new` 新帖、`again` 重新提交、`change` 修改）, `rejected`, `text_before`, `pictures_gone`, `videos_gone[]`，以及上面的 `change`，见“和上次比改了什么”。页面上“通过后的发布时间”照规则 18 现算：已有发布时间、并且没有要通过的新视频时是 `published_at`，否则是 `waiting_since`。
+  - `GET /queue/{id}` 的内容是 W，另外有：`stamp`, `label`（`new` 新帖、`again` 重新提交、`change` 修改）, `rejected`, `text_before`, `pictures_gone`, `films_gone`, `videos_gone[]`，以及上面的 `change`，见“和上次比改了什么”。页面上“通过后的发布时间”照规则 18 现算：已有发布时间、并且没有要通过的新视频时是 `published_at`，否则是 `waiting_since`。
   - `GET /posts/{id}` 给已审记录用，内容是线上版（从没上线过的是修改版），上面那几项都是 null 或空。另外有 `refusal`：最新的一条 action 1 是不通过时，`{id, reason, at, by, undo}`，否则 null。`undo` 说能不能撤回，照 R6 的条件从上往下取第一个：`"undone"` 已撤回过，`"waiting"` 已重新提交，`"changed"` KOL 已改动内容或已下架/恢复，`"yes"` 能。
 - **已审记录（`GET /verdicts`）：** 每行一条 `verdicts`。`action` 是 1 到 5；`label` 只有 action 1 有；`video` 是 action 5 那个视频的标题；`undone` 是 `{at, by}` 或 null。`kol`、`folder`、`by` 是现在的名字；帖子已被 KOL 删除时（只有从没上线过的会这样）`folder` 和 `post_id` 都是 null，页面不给“打开”的入口。`q` 在 KOL 名字、正文、文件夹名、审核员名字里找，`grade` 只留这个等级的（0 到 3，0 是不通过和下架）。
   - 点一行打开这条帖子**现在**的样子，四种纠正和撤回都在那里做。能做什么由页面按 R2 到 R5 的条件画按钮。撤回按钮在 `undo` 是 `yes` 时有，不是时写明原因；从一条更早的不通过点进来的（它不是 `refusal`），写“后面已有新的结论”。
@@ -1456,7 +1457,7 @@ R1 到 R6 各插一行 `logs`。R2 到 R5 不查戳：每个只改一件事，�
 
 每条验收标准至少对应一个集成测试，测试名为 `TestAC编号_行为`（第 100、109、129 条除外，见下）。本契约里的安全和并发规则，也要有对应的 `TestRule_*` 测试；一条规则就是某条标准时只写一个测试，用标准的编号命名，也列在下面的表里。
 
-**发帖、审核、用户看到什么，按 `docs/cases.md` 的情况清单验收**，编号从 1.1 到 13.7。每一条是后端测试 `TestCases` 的一个子测试，名字就是编号：从头搭出那个情况，走真的接口，再逐列核对 KOL、审核员、用户三边看到的。只在页面上的部分（留着没发出的结论、编辑框里打的字）在 `web/backend/e2e`，测试名以编号开头。清单里有而哪边都没有测试的编号，由 `TestRule_EveryCaseTested` 报出来。清单和“24 条规则”对不上时，先改契约再改代码。
+**发帖、审核、用户看到什么，按 `docs/cases.md` 的情况清单验收**，编号从 1.1 到 13.7。每一条是后端测试 `TestCases` 的一个子测试，名字就是编号：从头搭出那个情况，走真的接口，再逐列核对 KOL、审核员、用户三边看到的。只有 3.6、3.7、3.10 不在里面：那是审核台页面自己的事，服务器上什么都没发生，测试在 `web/backend/e2e`，名字以编号开头。别的编号里只有页面知道的部分（比如编辑框里打的字）也在那里，是另外加的，不顶替 `TestCases`。缺了的编号由 `TestRule_EveryCaseTested` 报出来。清单和“24 条规则”对不上时，先改契约再改代码。
 
 **以上三类测试都是合并代码的前提。** 第 2、28–37、40、41 条是外壳网页的行为，测试是 `web/shell/e2e` 里的端到端测试，名为 `AC编号_行为`，规则测试名为 `Rule_名称`。第 48–57 条的接口部分在后端测试，页面部分在 `web/shell/e2e`（51–56）和 `web/discover/e2e`（48–50、56、57）。第 3、4、24、25 条的前端部分在 `web/shell/e2e`。第 58–63 条在 `web/shell/e2e`，第 64、65 条在后端，第 66–68 条两边都有。第 82 条起在后端；页面的部分：82、101、109、110、129 人工验收，100 由 `Rule_HeldVerdict` 守住，102 在 `web/backend/e2e`，108、127 在 `web/discover/e2e`。三个后台的页面除了 `web/backend/e2e` 里的那些，都靠人工对照演示验收，它们依赖的规则都在后端测。第 69–76 条和第 80、81 条在 `web/shell/e2e`，用两个本地地址当新旧两个 drive；第 69、76、81 条在 `android/e2e` 里再测一遍，在真的 Android 系统上装真的安装包；第 77–79 条在后端。桌面图标、跳转后是否全屏、手机把存储留多久，自动测试测不了，只能在真机上验，见“换域名”的“还没有验证的”。
 
@@ -1568,8 +1569,8 @@ R1 到 R6 各插一行 `logs`。R2 到 R5 不查戳：每个只改一件事，�
 
 | 规则测试 | 内容 |
 | --- | --- |
-| `TestCases` | `docs/cases.md` 的每一条，一条一个子测试 |
-| `TestRule_EveryCaseTested` | `docs/cases.md` 里的每个编号，在 `TestCases` 或 `web/backend/e2e` 里都有测试；测试里没有清单上不存在的编号 |
+| `TestCases` | `docs/cases.md` 的每一条，一条一个子测试（3.6、3.7、3.10 除外） |
+| `TestRule_EveryCaseTested` | `docs/cases.md` 里的每个编号在 `TestCases` 里都有测试，3.6、3.7、3.10 在 `web/backend/e2e` 里；测试里没有清单上不存在的编号 |
 | `TestRule_SingleSession` | 新登录让旧凭证返回 401，旧 sid 签发的 m3u8 和密钥返回 `SIGNATURE_INVALID` |
 | `TestRule_BanOnHLS` | 封禁后，已签发的 m3u8 和密钥立即返回 `USER_BANNED` |
 | `TestRule_DiscoverTokenScope` | `discover_token` 在 drive 上返回 401；在 find 上只能用于关注、取关、读自己的关注，以及带着它打开 KOL 主页时记下看过 |
