@@ -21,7 +21,6 @@ type Object struct {
 // domain, and tests, which reach neither, use mediatest.Bucket.
 type Bucket interface {
 	Put(ctx context.Context, key string, body io.ReadSeeker, contentType string) error
-	Copy(ctx context.Context, from, to string) error
 	Delete(ctx context.Context, keys []string) error
 	List(ctx context.Context, prefix string, fn func(Object) error) error
 }
@@ -48,10 +47,7 @@ func DeleteKeys(ctx context.Context, b Bucket, keys []string) error {
 }
 
 // COS is a Tencent COS bucket. UNVERIFIED against a live bucket until spike T9.
-type COS struct {
-	c    *cos.Client
-	host string
-}
+type COS struct{ c *cos.Client }
 
 // NewCOS takes the bucket URL as shown in the COS console, e.g. https://name-1250000000.cos.ap-shanghai.myqcloud.com
 func NewCOS(bucketURL, secretID, secretKey string) (*COS, error) {
@@ -59,7 +55,7 @@ func NewCOS(bucketURL, secretID, secretKey string) (*COS, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &COS{host: u.Host, c: cos.NewClient(&cos.BaseURL{BucketURL: u}, &http.Client{
+	return &COS{c: cos.NewClient(&cos.BaseURL{BucketURL: u}, &http.Client{
 		Timeout:   10 * time.Minute,
 		Transport: &cos.AuthorizationTransport{SecretID: secretID, SecretKey: secretKey},
 	})}, nil
@@ -91,12 +87,6 @@ func (b *COS) Read(ctx context.Context, key string) ([]byte, error) {
 	}
 	defer res.Body.Close()
 	return io.ReadAll(io.LimitReader(res.Body, 1<<20))
-}
-
-// Copy duplicates an object inside the bucket; its content type is copied with it.
-func (b *COS) Copy(ctx context.Context, from, to string) error {
-	_, _, err := b.c.Object.Copy(ctx, to, b.host+"/"+from, nil)
-	return err
 }
 
 func (b *COS) Delete(ctx context.Context, keys []string) error {

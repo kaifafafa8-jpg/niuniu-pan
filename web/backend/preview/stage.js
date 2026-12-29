@@ -1,7 +1,7 @@
 // Preview only: the page around the three back offices. The dark bar on top is not part of the product.
 (function () {
   const W = window.__WORLD__
-  const names = { review: '审核后台', admin: '管理后台', kol: 'KOL 后台' }
+  const names = { kol: 'KOL 后台', review: '审核后台', admin: '管理后台' }
   window.__STORES__ = Object.fromEntries(Object.entries(W.first).map(([office, person]) => [office, { [`${office}_token`]: W.enter(office, person) }]))
 
   const bar = document.getElementById('bar'), frames = {}, tabs = {}
@@ -17,6 +17,7 @@
     for (const o in frames) {
       frames[o].hidden = o !== office
       tabs[o].classList.toggle('on', o === office)
+      frames[o].contentDocument.dispatchEvent(new Event('visibilitychange')) // as when somebody leaves a page or comes back to it
     }
     acts.forEach(b => (b.hidden = office !== 'review'))
     out(office)
@@ -53,7 +54,7 @@
     said.textContent = text
     timer = setTimeout(() => (said.textContent = ''), 12000)
   }
-  const acts = [['又来一条新帖', 'more'], ['KOL 改了正在审的这条', 'edit'], ['KOL 删了这条', 'remove'], ['同事抢先审了这条', 'other']].map(([text, act]) =>
+  const acts = [['又来一条新帖', 'more'], ['KOL 取消后改了又提交', 'edit'], ['KOL 取消了送审', 'cancel'], ['同事抢先审了这条', 'other']].map(([text, act]) =>
     add(text, 'act', () => {
       const id = onDesk()
       if (act !== 'more' && !id) return say('先打开【待审核】。')
@@ -100,5 +101,5 @@
     w.document.dispatchEvent(new w.KeyboardEvent('keydown', { code: e.code, key: e.key, bubbles: true, cancelable: true }))
   })
   Object.keys(names).forEach(load)
-  open('review')
+  open('kol')
 })()

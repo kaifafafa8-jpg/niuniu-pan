@@ -5,9 +5,8 @@ import { when } from '../../shared/format'
 
 type Row = { id: string; at: string; who: string; what: string }
 const rows = ref<Row[]>([])
-const error = ref('')
 const q = ref('')
-const { load, more, next, again } = pager(() => `/log?q=${encodeURIComponent(q.value)}`, rows, error)
+const { load, error, more, next, again } = pager(() => `/log?q=${encodeURIComponent(q.value)}`, rows)
 onMounted(load)
 watch(q, again)
 </script>
@@ -21,7 +20,7 @@ watch(q, again)
       <tr><th>时间</th><th>谁</th><th>做了什么</th></tr>
       <tr v-for="r in rows" :key="r.id"><td>{{ when(r.at) }}</td><td>{{ r.who }}</td><td class="wrap">{{ r.what }}</td></tr>
     </table></div>
-    <p v-else class="empty">没有符合的记录。</p>
+    <p v-else-if="more !== undefined" class="empty">没有符合的记录。</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 </template>

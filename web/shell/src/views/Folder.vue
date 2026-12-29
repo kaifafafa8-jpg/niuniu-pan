@@ -13,10 +13,11 @@ const route = useRoute()
 // A folder lies over 网盘, also after a reload, when the shell would start with 发现.
 tab.value = 'drive'
 // These come with the history entry, so they survive a reload of this page or of the player.
-const { name = '', seen } = (history.state ?? {}) as { name?: string; seen?: string }
+const { name = '', seen = '' } = (history.state ?? {}) as { name?: string; seen?: string }
 // The server forgets the last visit as soon as this one asks for the videos, so the page goes by the time it
-// was given on the way in: what is new stays marked until the folder is opened the next time.
-const fresh = (v: Video) => !!seen && v.ready_at > seen
+// was given on the way in: what is new stays marked until the folder is opened the next time. As numbers: the times
+// differ in how many digits they have. Without one (NaN) nothing is new.
+const fresh = (v: Video) => Date.parse(v.ready_at) > Date.parse(seen)
 
 const videos = ref<Video[] | null>(null)
 const error = ref('')
@@ -24,10 +25,10 @@ const close = () => back(router, '/')
 // An answer that arrives after this page was left must not move the page the user is on by then.
 let gone = false
 onBeforeUnmount(() => (gone = true))
-// NOT_FOUND: the KOL deleted the folder, or this user's save is gone (AC 11).
+// NOT_FOUND: this user has deleted the save, and came back with the browser's forward or a link (AC 35).
 const load = loader(`/saves/${props.fid}/videos`, videos, error, () => {
   if (gone) return
-  notify('该文件夹已被作者删除')
+  notify('该文件夹已不在你的网盘里')
   close()
 })
 load()
@@ -75,7 +76,7 @@ async function play(vid: string) {
     // Buying lies over the page the user is on, and a player with nothing to show gives its place to it.
     if (dead) return void router.replace({ path: `/folders/${props.fid}`, query: { sheet: 'buy', vid }, state: { name, seen } })
     openSheet(router, { sheet: 'buy', vid })
-  } else notify(code === 'NOT_FOUND' ? '视频已被作者删除' : errorText(failure, '播放失败，请重试'))
+  } else notify(code === 'NOT_FOUND' ? '视频已下架' : errorText(failure, '播放失败，请重试'))
   if (dead) return closePlayer()
   if (code === 'NOT_FOUND') load()
   // Left and come back while waiting, the player lost the link it had.

@@ -11,6 +11,11 @@
       { ownKeys: () => Object.keys(store), getOwnPropertyDescriptor: (_, k) => (k in store ? { value: store[k], enumerable: true, configurable: true } : undefined) }),
   })
 
+  if (OFFICE === 'kol' && !location.hash) history.replaceState(null, '', '#/posts') // what the demo is about
+
+  // Behind another tab of the demo it is out of sight, as behind another tab of the browser.
+  Object.defineProperty(document, 'hidden', { get: () => parent.document.hidden || frameElement.hidden })
+
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {
     const prefix = `/api/v1/${OFFICE}`
@@ -28,6 +33,7 @@
       const d = frame.contentDocument
       d.open()
       frame.contentWindow.__DEMO_AT__ = url.split('#')[1]
+      frame.contentWindow.__DEMO_USER__ = OFFICE !== 'kol'
       d.write(FIND)
       d.close()
     }, { once: true })
@@ -36,6 +42,11 @@
   const setAttribute = HTMLIFrameElement.prototype.setAttribute
   HTMLIFrameElement.prototype.setAttribute = function (name, value) {
     name === 'src' ? show(this, value) : setAttribute.call(this, name, value)
+  }
+
+  // What is sent of a file keeps its name: the server of the demo goes by it.
+  File.prototype.slice = function (...range) {
+    return Object.assign(Blob.prototype.slice.apply(this, range), { name: this.name })
   }
 
   // A minimal tus server behind XMLHttpRequest, slowed down so that the progress can be seen.

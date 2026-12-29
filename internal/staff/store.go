@@ -123,7 +123,7 @@ func Reset(ctx context.Context, tx *sql.Tx, a Accounts, id uint64) (account, nam
 	return account, name, password, err
 }
 
-// SetStopped locks the account's row first: for a KOL, a verdict holds it FOR SHARE (concurrency rule 6).
+// SetStopped locks the account's row and answers with its name.
 func SetStopped(ctx context.Context, tx *sql.Tx, a Accounts, id uint64, stopped bool) (name string, err error) {
 	err = tx.QueryRowContext(ctx, `SELECT name FROM `+a.table+` WHERE id = ? AND `+a.who+` FOR UPDATE`, id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {

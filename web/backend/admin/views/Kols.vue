@@ -6,9 +6,8 @@ import { accountState, type Kol, type Login } from '../types'
 import LoginCard from './LoginCard.vue'
 
 const kols = ref<Kol[]>([])
-const error = ref('')
 const q = ref('')
-const { load, more, next, again } = pager(() => `/kols?q=${encodeURIComponent(q.value)}`, kols, error)
+const { load, error, more, next, again } = pager(() => `/kols?q=${encodeURIComponent(q.value)}`, kols)
 onMounted(load)
 watch(q, again)
 
@@ -46,14 +45,14 @@ async function create() {
         <td style="width: 52px"><img v-if="k.avatar_url" v-picture="k.avatar_url" class="face" alt="" /><div v-else class="face" /></td>
         <td class="wrap"><RouterLink :to="`/kols/${k.id}`">{{ k.name }}</RouterLink></td>
         <td>{{ k.account }}</td>
-        <td :class="{ err: k.state === 3, muted: k.state === 1 }">{{ accountState[k.state] }}<div v-if="k.posts_hidden" class="muted">帖子也隐藏了</div></td>
+        <td :class="{ err: k.state === 3, muted: k.state === 1 }">{{ accountState[k.state] }}<div v-if="k.hide_posts" class="muted">帖子也隐藏了</div></td>
         <td>{{ (k.fans_base + k.follows).toLocaleString() }}</td>
         <td>{{ k.follows.toLocaleString() }}</td>
         <td>{{ k.posts }}</td>
         <td class="muted">{{ k.last_login_at ? when(k.last_login_at) : '还没登录过' }}</td>
       </tr>
     </table></div>
-    <p v-else class="empty">没有找到。</p>
+    <p v-else-if="more !== undefined" class="empty">{{ q ? '没有找到。' : '还没有 KOL。' }}</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 
@@ -61,11 +60,11 @@ async function create() {
     <h3>创建 KOL</h3>
     <form @submit.prevent="create">
       <label for="account">账号（登录用，建好后不能改）</label>
-      <input id="account" v-model="fresh.account" type="text" pattern="[a-z0-9_]{3,32}" title="3 到 32 个小写字母、数字或下划线" required />
+      <input id="account" v-model="fresh.account" type="text" pattern="[a-z0-9_]{3,32}" data-rule="3 到 32 个小写字母、数字或下划线" required />
       <label for="name">名字（用户看到的）</label>
       <input id="name" v-model="fresh.name" type="text" maxlength="32" required />
       <label for="base">冷启动粉丝数</label>
-      <input id="base" v-model.number="fresh.fans_base" type="number" min="0" max="100000000" required />
+      <input id="base" v-model.number="fresh.fans_base" type="number" min="0" max="100000000" required data-rule="0 到 1 亿之间的整数" />
       <p class="muted">密码由系统生成。头像和简介可以建好后再填，也可以让 KOL 自己填。</p>
       <p v-if="refused" class="err">{{ refused }}</p>
       <p class="row"><button class="primary">创建</button><button type="button" @click="dialog!.close()">取消</button></p>

@@ -31,12 +31,15 @@ const plainFilms = {
     destroy() { this.video.removeAttribute('src'), this.video.load() }
   }` : null),
 }
+// The phone of the demo has a user, so that 【关注】 can be compared with 【推荐】. At the real desk nobody is logged in there, as
+// here in the KOL's own back office.
+const loggedIn = { name: 'preview-user', transform: (code, id) => (id.endsWith('discover/src/shell.ts') ? `${code}\nsetTimeout(() => window.__DEMO_USER__ && (token.value = 'demo'))` : null) }
 
 // Builds one app and returns its page as one HTML text, with this script ahead of the app.
 async function page(root, configFile, name, before) {
   const dist = join(tmp, name)
   // ancestorOrigins: no shell is around the 发现 page here.
-  await build({ root, configFile, plugins: [plainPictures, plainFilms], define: { 'location.ancestorOrigins': '[]' }, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true } })
+  await build({ root, configFile, plugins: [plainPictures, plainFilms, loggedIn], define: { 'location.ancestorOrigins': '[]' }, logLevel: 'warn', build: { outDir: dist, emptyOutDir: true, rollupOptions: { output: { codeSplitting: false } } } })
   const assets = join(dist, 'assets')
   const read = ext => readFileSync(join(assets, readdirSync(assets).find(f => f.endsWith(ext))), 'utf8')
   return readFileSync(join(dist, 'index.html'), 'utf8')

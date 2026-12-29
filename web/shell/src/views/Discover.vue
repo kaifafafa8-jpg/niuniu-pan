@@ -25,6 +25,7 @@ function start() {
   if (state.value === 'loading') timer = window.setTimeout(() => (state.value = 'failed'), 10000)
 }
 watch(find, start)
+start() // not once it is mounted: the frame would be there by then, on its way, and be made anew
 
 function receive(e: MessageEvent) {
   const page = frame.value?.contentWindow
@@ -44,10 +45,7 @@ watch(() => route.name, (_, before) => {
   if (before === 'save') frame.value?.contentWindow?.postMessage({ type: tab.value === 'discover' ? 'resume' : 'home' }, find.value!)
 })
 
-onMounted(() => {
-  addEventListener('message', receive)
-  start()
-})
+onMounted(() => addEventListener('message', receive))
 onBeforeUnmount(() => {
   removeEventListener('message', receive)
   clearTimeout(timer)

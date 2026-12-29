@@ -9,5 +9,5 @@ start('review', '审核后台', App, [
   { path: '/', component: Desk },
   { path: '/live', component: Live },
   { path: '/history', component: History },
-  { path: '/folders/:id', component: Record, props: true },
+  { path: '/posts/:id', component: Record, props: true },
 ])

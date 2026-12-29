@@ -1,5 +1,5 @@
-// Package media derives object-storage locations from ids (the database stores no paths) and
-// seals or opens per-video content keys.
+// Package media derives object-storage locations from ids and the random names of files (the database stores no paths)
+// and seals or opens per-video content keys.
 package media
 
 import (
@@ -7,7 +7,9 @@ import (
 	"crypto/cipher"
 	"crypto/md5"
 	"crypto/rand"
+	"database/sql/driver"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -26,33 +28,73 @@ func CoverObject(videoID uint64, coverKey string) string {
 	return CoverPrefix(videoID) + coverKey + ".bin"
 }
 
-// Post media types (posts.media_type).
+// Media types of a post (versions.media_type).
 const (
 	PostText   = 0
 	PostImages = 1
 	PostVideo  = 2
 )
 
-// PostPrefix holds every object of one post; dir is sign.PostDir of the post id.
-func PostPrefix(postID uint64, dir string) string {
-	return "posts/" + strconv.FormatUint(postID, 10) + "-" + dir + "/"
+// File is a file of a post that has arrived. Key is its random name: nothing stored under one is ever changed, so a file
+// that stays is only named again. Width and Height are those of the picture, or of the film's poster.
+type File struct {
+	Key    string `json:"key"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
-// PostImageObject is image n (0-based, the upload slot) of a post in full size.
-func PostImageObject(prefix string, n int) string {
-	return prefix + "img/" + strconv.Itoa(n) + "-large.bin"
+// Files is versions.media: an entry for each upload slot, nil while its file has not arrived.
+type Files []*File
+
+func (f *Files) Scan(src any) error {
+	b, ok := src.([]byte)
+	if !ok { // NULL: there is no such version
+		*f = nil
+		return nil
+	}
+	return json.Unmarshal(b, f)
 }
 
-// PostSmallImageObject is image n in the size the lists show.
-func PostSmallImageObject(prefix string, n int) string {
-	return prefix + "img/" + strconv.Itoa(n) + "-small.bin"
+func (f Files) Value() (driver.Value, error) {
+	if f == nil {
+		return "[]", nil
+	}
+	b, err := json.Marshal([]*File(f))
+	return string(b), err
 }
 
-// PostVideoObject is the faststart mp4 of a video post.
-func PostVideoObject(prefix string) string { return prefix + "video.mp4" }
+// Keys are the names of the files that have arrived, in their order.
+func (f Files) Keys() []string {
+	keys := []string{}
+	for _, file := range f {
+		if file != nil {
+			keys = append(keys, file.Key)
+		}
+	}
+	return keys
+}
 
-// PostPosterObject is the first frame of a video post, shown until the video plays.
-func PostPosterObject(prefix string) string { return prefix + "poster.bin" }
+// PostPrefix holds every object of one post.
+func PostPrefix(postID uint64) string { return "posts/" + strconv.FormatUint(postID, 10) + "/" }
+
+// PostImageObject is an image of a post in full size, PostSmallImageObject in the size the lists show.
+func PostImageObject(postID uint64, key string) string {
+	return PostPrefix(postID) + key + "-large.bin"
+}
+func PostSmallImageObject(postID uint64, key string) string {
+	return PostPrefix(postID) + key + "-small.bin"
+}
+
+// PostVideoObject is the faststart mp4 of a video post, PostPosterObject its first frame, shown until it plays.
+func PostVideoObject(postID uint64, key string) string { return PostPrefix(postID) + key + ".mp4" }
+func PostPosterObject(postID uint64, key string) string {
+	return PostPrefix(postID) + key + "-poster.bin"
+}
+
+// PostObjects are all objects that a file of a post can have; which of them it has goes by the media type.
+func PostObjects(postID uint64, key string) []string {
+	return []string{PostImageObject(postID, key), PostSmallImageObject(postID, key), PostVideoObject(postID, key), PostPosterObject(postID, key)}
+}
 
 // VideoPrefix holds every object of one paid video.
 func VideoPrefix(videoID uint64) string { return "videos/" + strconv.FormatUint(videoID, 10) + "/" }

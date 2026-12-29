@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"strconv"
 	"time"
 )
 
@@ -31,14 +32,12 @@ var (
 	ErrForbiddenOrigin  = &AppError{Code: "FORBIDDEN_ORIGIN", Status: http.StatusForbidden, Message: "来源不允许"}
 	ErrSignatureInvalid = &AppError{Code: "SIGNATURE_INVALID", Status: http.StatusForbidden, Message: "签名无效或已过期"}
 	ErrNotFound         = &AppError{Code: "NOT_FOUND", Status: http.StatusNotFound, Message: "不存在"}
-	ErrNotSavable       = &AppError{Code: "NOT_SAVABLE", Status: http.StatusConflict, Message: "该文件夹暂不可保存"}
 	ErrRateLimited      = &AppError{Code: "RATE_LIMITED", Status: http.StatusTooManyRequests, Message: "请求太频繁"}
 	ErrLoginFailed      = &AppError{Code: "LOGIN_FAILED", Status: http.StatusUnauthorized, Message: "账号或密码错误"}
 	ErrCodeWrong        = &AppError{Code: "CODE_WRONG", Status: http.StatusUnauthorized, Message: "验证码不对"}
 	ErrAccountDisabled  = &AppError{Code: "ACCOUNT_DISABLED", Status: http.StatusForbidden, Message: "账号已停用"}
 	ErrAccountTaken     = &AppError{Code: "ACCOUNT_TAKEN", Status: http.StatusConflict, Message: "账号名已经有人用了"}
 	ErrNotReachable     = &AppError{Code: "NOT_REACHABLE", Status: http.StatusConflict, Message: "新地址没有通过检查"}
-	ErrFolderHasPost    = &AppError{Code: "FOLDER_HAS_POST", Status: http.StatusConflict, Message: "文件夹已挂了帖子"}
 	ErrInvalidState     = &AppError{Code: "INVALID_STATE", Status: http.StatusConflict, Message: "当前状态不允许这个操作"}
 	errInternal         = &AppError{Code: "INTERNAL", Status: http.StatusInternalServerError, Message: "服务端错误"}
 )
@@ -66,14 +65,35 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	WriteJSON(w, ae.Status, map[string]any{"error": body})
 }
 
+// Respond is how a handler ends: with the error, with nothing to say (204), or with the body.
+func Respond(w http.ResponseWriter, r *http.Request, status int, body any, err error) {
+	switch {
+	case err != nil:
+		WriteError(w, r, err)
+	case status == http.StatusNoContent:
+		w.WriteHeader(status)
+	default:
+		WriteJSON(w, status, body)
+	}
+}
+
+// PathID is the {id} of a path. One that does not parse names nothing, so it is NOT_FOUND.
+func PathID(r *http.Request) (uint64, error) {
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, ErrNotFound
+	}
+	return id, nil
+}
+
 // DecodeJSON reads a small JSON body; request bodies in this API are never more than a few fields.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return decodeJSON(w, r, v, 4<<10)
 }
 
-// DecodeLargeJSON is DecodeJSON for the large bodies (32KB): a new or edited post, whose 2000 characters
-// of text JSON may escape to 12 bytes each (a \uXXXX surrogate pair), and a folder's video order, about
-// 10 bytes per video.
+// DecodeLargeJSON is DecodeJSON for the large bodies (32KB): a new or edited post, whose 2000 characters of text JSON may
+// escape to 12 bytes each (a \uXXXX surrogate pair), the order of a folder's videos, about 10 bytes each, and a verdict
+// with videos refused on their own.
 func DecodeLargeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return decodeJSON(w, r, v, 32<<10)
 }

@@ -1,12 +1,12 @@
-// Preview only: runs in the frame of the 发现 page, before its app: the feed as anybody sees it who is not logged in.
+// Preview only: runs in the frame of the 发现 page, before its app.
 (function () {
   const W = parent.__WORLD__
   if (window.__DEMO_AT__) history.replaceState(null, '', '#' + window.__DEMO_AT__)
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init = {}) => {
     if (/^(blob|data):/.test(input)) return realFetch(input, init) // a picture
-    const { status, body } = await W.answer('find', 'GET', String(input).replace('/api/v1', ''))
-    return new Response(body, { status, headers: { 'Content-Type': 'application/json' } })
+    const { status, body } = await W.answer('find', init.method ?? 'GET', String(input).replace('/api/v1', ''), null, init.headers.Authorization)
+    return new Response(status === 204 ? null : body, { status, headers: { 'Content-Type': 'application/json' } })
   }
   // A mouse cannot swipe: let it drag the rows of pictures.
   let row = null, x = 0, from = 0, moved = false

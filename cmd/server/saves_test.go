@@ -1,163 +1,96 @@
 package main
 
 import (
-	"database/sql/driver"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 )
 
-// M4 (KOL back office) does not exist yet, so KOL-side state is written straight into the tables.
-
-func (e *env) exec(query string, args ...any) uint64 {
+// saved is a folder as it stands in the drive of a user who has saved it.
+func (e *env) saved(u account, id string) map[string]any {
 	e.t.Helper()
-	res, err := testDB.Exec(query, args...)
-	if err != nil {
-		e.t.Fatal(err)
+	for _, s := range e.list(u.token, "/api/v1/saves") {
+		if s["folder_id"] == id {
+			return s
+		}
 	}
-	id, _ := res.LastInsertId()
-	return uint64(id)
+	e.t.Fatalf("folder %s is not in the drive", id)
+	return nil
 }
 
-var kolSeq int
-
-// folderWithPost creates a KOL, a folder and, unless postStatus is 0, its post in that status.
-func (e *env) folderWithPost(postStatus int) (kolID, folderID string) {
+func (e *env) unsave(u account, id string) {
 	e.t.Helper()
-	kolSeq++
-	k := e.exec(`INSERT INTO kols (account, password_hash, name, created_at) VALUES (?, 'x', ?, ?)`,
-		fmt.Sprintf("kol%d-%d", kolSeq, time.Now().UnixNano()), fmt.Sprintf("KOL %d", kolSeq), e.now)
-	f := e.exec(`INSERT INTO folders (kol_id, name, created_at) VALUES (?, 'folder', ?)`, k, e.now)
-	if postStatus != 0 {
-		e.addPost(fmt.Sprint(k), fmt.Sprint(f), postStatus)
-	}
-	return fmt.Sprint(k), fmt.Sprint(f)
+	e.must(call{method: "DELETE", path: "/api/v1/saves/" + id, token: u.token}, http.StatusNoContent)
 }
 
-// addPost inserts a text post in any status, those that only a verdict gives included.
-func (e *env) addPost(kolID, folderID string, status int) string {
+func (e *env) pinFolder(u account, id string, pinned bool, want int) {
 	e.t.Helper()
-	var publishedAt, grade any
-	if status == 5 || status == 6 || status == 8 {
-		publishedAt, grade = e.now, 4
+	method := "DELETE"
+	if pinned {
+		method = "PUT"
 	}
-	return fmt.Sprint(e.exec(`INSERT INTO posts (kol_id, folder_id, text, media_type, media_count, status, published_at, grade, created_at)
-		VALUES (?, ?, 't', 0, 0, ?, ?, ?, ?)`, kolID, folderID, status, publishedAt, grade, e.now))
+	e.must(call{method: method, path: "/api/v1/saves/" + id + "/pin", token: u.token}, want)
 }
 
-func (e *env) addVideo(folderID, title string, status int) string {
+// preview is the sheet that 获得资源 opens.
+func (e *env) preview(u account, id string, want int) map[string]any {
 	e.t.Helper()
-	var readyAt any
-	if status == 3 {
-		readyAt = e.now
-	}
-	return fmt.Sprint(e.exec(`INSERT INTO videos (folder_id, title, status, size_bytes, duration_sec, created_at, ready_at)
-		VALUES (?, ?, ?, 1, 60, ?, ?)`, folderID, title, status, e.now, readyAt))
-}
-
-func (e *env) save(token, folderID string) (int, map[string]any) {
-	e.t.Helper()
-	return e.do(call{method: "POST", path: "/api/v1/saves", token: token, body: map[string]string{"folder_id": folderID}})
-}
-
-func (e *env) list(token, path string) []map[string]any {
-	e.t.Helper()
-	st, out := e.do(call{method: "GET", path: path, token: token})
-	if st != http.StatusOK {
-		e.t.Fatalf("GET %s = %d %v", path, st, out)
-	}
-	var items []map[string]any
-	for _, it := range out["items"].([]any) {
-		items = append(items, it.(map[string]any))
-	}
-	return items
-}
-
-func ids(items []map[string]any, key string) string {
-	var s []string
-	for _, it := range items {
-		s = append(s, it[key].(string))
-	}
-	return strings.Join(s, ",")
-}
-
-func expectSaved(t *testing.T, st int, out map[string]any) {
-	t.Helper()
-	if st != http.StatusNoContent {
-		t.Fatalf("save = %d %v, want 204", st, out)
-	}
+	return e.must(call{method: "GET", path: "/api/v1/folders/" + id, token: u.token}, want)
 }
 
 func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	e := newEnv(t)
-	u := e.createUser()
-	k := e.newKol()
-	f := e.kolFolder(k, "folder")
-	e.livePost(k, f, 0, 0)
-	st, out := e.save(u.token, f)
-	expectSaved(t, st, out)
-
-	items := e.list(u.token, "/api/v1/saves")
-	if len(items) != 1 || items[0]["folder_id"] != f || items[0]["name"] != "folder" ||
-		items[0]["saved_at"] != e.now.Format(time.RFC3339) {
-		t.Fatalf("saves = %v", items)
+	k, u := e.newKol(), e.createUser()
+	id, _ := e.published(k, "v")
+	e.save(u, id)
+	kol := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}
+	want := map[string]any{"folder_id": id, "name": "folder", "kol": kol, "saved_at": at(e.now), "video_count": 1.0,
+		"pinned": false, "has_update": false, "seen_at": at(e.now)}
+	if s := e.saved(u, id); fmt.Sprint(s) != fmt.Sprint(want) {
+		t.Fatalf("saved %v, want %v", s, want)
 	}
-	if kb := items[0]["kol"].(map[string]any); kb["id"] != k.id || kb["name"] != "KOL "+k.account || kb["avatar_url"] != nil {
-		t.Fatalf("kol = %v, want id %s and no avatar yet", kb, k.id)
-	}
-
-	// The KOL renames the folder and itself in the back office; the avatar key is the transcoder's (AC17).
-	e.kolDo(k, "PATCH", "/folders/"+f, map[string]string{"name": "新名字"}, http.StatusOK)
+	e.kolDo(k, "PATCH", "/posts/"+id, map[string]string{"folder_name": "新名字"}, http.StatusOK)
 	e.kolDo(k, "PATCH", "/me", map[string]string{"name": "新KOL"}, http.StatusOK)
-	e.exec(`UPDATE kols SET avatar_key = 'a1' WHERE id = ?`, k.id)
-	items = e.list(u.token, "/api/v1/saves")
-	kb := items[0]["kol"].(map[string]any)
-	if items[0]["name"] != "新名字" || kb["name"] != "新KOL" ||
-		objectOf(kb["avatar_url"]) != "kols/"+k.id+"/a1.bin" {
-		t.Fatalf("rename must show at once, got %v", items[0])
-	}
-	if folders := e.list(k.token, "/api/v1/kol/folders"); folders[0]["name"] != "新名字" {
-		t.Fatalf("back office folders = %v", folders)
+	e.exec(`UPDATE kols SET avatar_key = 'a1' WHERE id = ?`, k.id) // as the transcoder does with a new picture
+	s := e.saved(u, id)
+	if kol := s["kol"].(map[string]any); s["name"] != "新名字" || kol["name"] != "新KOL" || objectOf(kol["avatar_url"]) != "kols/"+k.id+"/a1.bin" {
+		t.Fatalf("renamed: %v", s)
 	}
 }
 
-// AC7: a folder saved again moves to the first place, as a new one would, and is still listed once.
 func TestAC07_RepeatedSaveMovesToTop(t *testing.T) {
 	e := newEnv(t)
-	u := e.createUser()
-	_, f := e.folderWithPost(5)
-	_, g := e.folderWithPost(5)
-	for i, folder := range []string{f, g, f} {
+	k, u := e.newKol(), e.createUser()
+	a, _ := e.published(k, "v")
+	b, _ := e.published(k, "v")
+	for i, id := range []string{a, b, a} {
 		e.now = e.now.Add(time.Minute)
-		st, out := e.save(u.token, folder)
-		expectSaved(t, st, out)
-		items := e.list(u.token, "/api/v1/saves")
-		if want := []string{f, g + "," + f, f + "," + g}[i]; ids(items, "folder_id") != want || items[0]["saved_at"] != rfc(e.now) {
-			t.Fatalf("saves = %v, want %s", items, want)
+		e.save(u, id)
+		s := e.list(u.token, "/api/v1/saves")
+		if want := []string{a, b + "," + a, a + "," + b}[i]; ids(s, "folder_id") != want || s[0]["saved_at"] != at(e.now) {
+			t.Fatalf("saves = %v, want %s", s, want)
 		}
 	}
-	st, out := e.save(u.token, f) // again in the same second
-	expectSaved(t, st, out)
+	e.save(u, a) // again in the same second
 
-	// Concurrent first saves of one folder all succeed, and one row exists.
-	_, h := e.folderWithPost(5)
-	const n = 20
-	codes := make([]int, n)
+	c, _ := e.published(k, "v")
 	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() { codes[i], _ = e.save(u.token, h) })
+	for range 20 {
+		wg.Go(func() {
+			if st, out := e.trySave(u, c); st != http.StatusNoContent {
+				t.Errorf("one of twenty saves at once = %d %v", st, out)
+			}
+		})
 	}
 	wg.Wait()
-	for _, c := range codes {
-		if c != http.StatusNoContent {
-			t.Fatalf("concurrent saves = %v", codes)
-		}
-	}
-	if got := ids(e.list(u.token, "/api/v1/saves"), "folder_id"); got != h+","+f+","+g {
+	if got := ids(e.list(u.token, "/api/v1/saves"), "folder_id"); got != c+","+a+","+b {
 		t.Fatalf("saves = %s", got)
 	}
 }
@@ -165,491 +98,397 @@ func TestAC07_RepeatedSaveMovesToTop(t *testing.T) {
 func TestAC08_UnsaveAffectsOnlyThisUser(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.createUser(), e.createUser()
-	_, f := e.folderWithPost(5)
-	e.save(a.token, f)
-	e.save(b.token, f)
-
-	for range 2 { // the second delete finds nothing and still answers 204
-		if st, out := e.do(call{method: "DELETE", path: "/api/v1/saves/" + f, token: a.token}); st != http.StatusNoContent {
-			t.Fatalf("DELETE = %d %v", st, out)
-		}
+	id, _ := e.published(e.newKol(), "v")
+	e.save(a, id)
+	e.save(b, id)
+	e.unsave(a, id)
+	e.unsave(a, id) // nothing to delete is no error
+	if s := e.list(a.token, "/api/v1/saves"); len(s) != 0 {
+		t.Fatalf("still there: %v", s)
 	}
-	if got := e.list(a.token, "/api/v1/saves"); len(got) != 0 {
-		t.Fatalf("A's saves = %v, want empty", got)
-	}
-	if got := ids(e.list(b.token, "/api/v1/saves"), "folder_id"); got != f {
-		t.Fatalf("B's saves = %s, want %s", got, f)
-	}
-	st, out := e.do(call{method: "DELETE", path: "/api/v1/saves/abc", token: a.token})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	e.saved(b, id)
+	e.must(call{method: "DELETE", path: "/api/v1/saves/abc", token: a.token}, http.StatusNotFound)
 }
 
 func TestAC09_HiddenPostKeepsSaversAndBlocksNewSaves(t *testing.T) {
 	e := newEnv(t)
-	a, b := e.createUser(), e.createUser()
-	_, f := e.folderWithPost(5)
-	v := e.addPlayableVideo(f, 3)
-	e.setExpiry(a.id, e.now.Add(time.Hour))
-	e.save(a.token, f)
-	e.exec(`UPDATE posts SET status = 6 WHERE folder_id = ?`, f)
-
-	// The saver keeps the folder, its videos and playback.
-	saverKeeps := func() {
-		t.Helper()
-		if got := ids(e.list(a.token, "/api/v1/saves"), "folder_id"); got != f {
-			t.Fatalf("saver must still see the folder, got %s", got)
-		}
-		if got := ids(e.list(a.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v {
-			t.Fatalf("saver must still see the videos, got %s", got)
-		}
-		expectKey(t, e.fetch(keyURLOf(t, expectM3u8(t, e.fetch(e.playURL(a.token, v)), 3))))
+	k, saver, other := e.newKol(), e.createUser(), e.createUser()
+	e.setExpiry(saver.id, e.now.Add(time.Hour))
+	id, videos := e.published(k, "v")
+	e.save(saver, id)
+	e.hide(k, id, true)
+	expectM3u8(t, e.fetch(e.playURL(saver.token, videos[0])), 2)
+	if got := ids(e.open(saver, id), "id"); got != videos[0] {
+		t.Fatalf("a saver sees %s", got)
 	}
-	saverKeeps()
-	st, out := e.save(a.token, f)
-	expectSaved(t, st, out)
-	st, out = e.save(b.token, f)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
-
-	for _, status := range []int{1, 2, 3} {
-		_, g := e.folderWithPost(status)
-		st, out := e.save(b.token, g)
-		expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
+	for _, never := range []string{id, e.kolFolder(k, "draft"), "999999999", "0"} {
+		st, out := e.trySave(other, never)
+		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
-	_, noPost := e.folderWithPost(0)
-	st, out = e.save(b.token, noPost)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
-	st, out = e.save(b.token, "999999999")
+	for _, bad := range []any{"", "abc", "-1", "1.5", nil} {
+		e.refused(call{method: "POST", path: "/api/v1/saves", token: other.token, body: map[string]any{"folder_id": bad}}, "folder_id")
+	}
+
+	// Taken down it is gone for everybody, and back in its old place when it is online again.
+	later, _ := e.published(k, "v")
+	e.now = e.now.Add(time.Minute)
+	e.save(saver, later)
+	issued := e.playURL(saver.token, videos[0])
+	e.takeDown(id)
+	if got := ids(e.list(saver.token, "/api/v1/saves"), "folder_id"); got != later {
+		t.Fatalf("taken down, the drive holds %s", got)
+	}
+	if got := e.open(saver, id); len(got) != 0 {
+		t.Fatalf("taken down, it holds %v", got)
+	}
+	st, out := e.play(saver.token, videos[0])
 	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	for _, bad := range []string{"", "abc", "-1", "1.5"} {
-		st, out = e.save(b.token, bad)
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-		if out["error"].(map[string]any)["field"] != "folder_id" {
-			t.Fatalf("field = %v, want folder_id", out)
-		}
+	expectHLSErr(t, e.fetch(issued), http.StatusNotFound, "NOT_FOUND")
+	st, out = e.trySave(saver, id)
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	e.putBack(id)
+	if got := ids(e.list(saver.token, "/api/v1/saves"), "folder_id"); got != later+","+id {
+		t.Fatalf("put back, the drive holds %s", got)
 	}
-	st, out = e.do(call{method: "POST", path: "/api/v1/saves", token: b.token, body: map[string]int{"folder_id": 1}})
-	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-
-	// A deleted post is the same as a hidden one for savers (D8); the folder cannot be saved anew.
-	e.exec(`DELETE FROM posts WHERE folder_id = ?`, f)
-	saverKeeps()
-	st, out = e.save(a.token, f)
-	expectSaved(t, st, out)
-	st, out = e.save(b.token, f)
-	expectErr(t, st, out, http.StatusConflict, "NOT_SAVABLE")
+	expectM3u8(t, e.fetch(issued), 2)
 }
 
 func TestAC10_NewVideosShowForSavers(t *testing.T) {
 	e := newEnv(t)
-	u, other := e.createUser(), e.createUser()
-	_, f := e.folderWithPost(5)
-	e.save(u.token, f)
-	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos"); len(got) != 0 {
-		t.Fatalf("empty folder lists %v", got)
+	k, u := e.newKol(), e.createUser()
+	id, videos := e.published(k, "one")
+	e.save(u, id)
+	e.now = e.now.Add(time.Minute)
+	two := e.addVideo(k, id, "two", post.VideoFresh)
+	e.addVideo(k, id, "failed", post.VideoFailed)
+	e.pass(k, id)
+	want := []map[string]any{
+		{"id": videos[0], "title": "one", "duration_sec": 4.0, "cover_url": nil, "ready_at": at(e.now.Add(-time.Minute))},
+		{"id": two, "title": "two", "duration_sec": 4.0, "cover_url": nil, "ready_at": at(e.now)},
 	}
-	v1 := e.addVideo(f, "one", 3)
-	e.addVideo(f, "transcoding", 2)
-	e.addVideo(f, "failed", 4)
-	v2 := e.addVideo(f, "two", 3)
-	items := e.list(u.token, "/api/v1/saves/"+f+"/videos")
-	if ids(items, "id") != v1+","+v2 || items[0]["title"] != "one" || items[0]["duration_sec"] != 60.0 {
-		t.Fatalf("videos = %v, want only playable %s,%s in id order", items, v1, v2)
+	if got := e.open(u, id); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("videos %v, want %v", got, want)
 	}
-	// Not saved: indistinguishable from a folder that does not exist, so ids cannot be probed.
-	st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos", token: other.token})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	// Not saved is told like not there, so nobody finds out which folders exist.
+	for _, id := range []string{id, "999999999", "abc"} {
+		e.must(call{method: "GET", path: "/api/v1/saves/" + id + "/videos", token: e.createUser().token}, http.StatusNotFound)
+	}
 }
 
-// Only the video half of AC11: deleting a folder is M4's cascade transaction, and its test lives there.
+// A deleted video is gone for those who saved the folder too, with its files. The folder stays, even empty.
 func TestAC11_DeletedVideoDisappearsForSavers(t *testing.T) {
 	e := newEnv(t)
-	u := e.createUser()
-	_, f := e.folderWithPost(5)
-	v1, v2 := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
-	e.save(u.token, f)
-	e.exec(`DELETE FROM videos WHERE id = ?`, v1)
-	if got := ids(e.list(u.token, "/api/v1/saves/"+f+"/videos"), "id"); got != v2 {
-		t.Fatalf("videos = %s, want %s", got, v2)
+	k, u := e.newKol(), e.createUser()
+	id, videos := e.published(k, "v")
+	v := videos[0]
+	e.save(u, id)
+	e.videos.Seed("videos/"+v+"/0.ts", []byte("ts"), e.now)
+	e.static.Seed("covers/"+v+"/c.bin", []byte("cover"), e.now)
+	e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNoContent)
+	if s := e.saved(u, id); s["video_count"] != 0.0 || len(e.open(u, id)) != 0 {
+		t.Fatalf("a saver sees %v", s)
 	}
+	st, out := e.play(u.token, v)
+	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
+	waitGone(t, func() []string { return append(e.videos.Keys("videos/"+v+"/"), e.static.Keys("covers/"+v+"/")...) })
+	e.kolDo(k, "DELETE", "/videos/"+v, nil, http.StatusNotFound)
 }
 
-// Concurrency rule 2: a save takes the folder row FOR SHARE, so it waits for a folder delete holding
-// FOR UPDATE and then sees the folder gone, instead of inserting a save that points at nothing.
-func TestRule_SaveWaitsForFolderDelete(t *testing.T) {
-	e := newEnv(t)
-	u := e.createUser()
-	_, f := e.folderWithPost(5)
-	tx, err := testDB.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	var id uint64
-	if err := tx.QueryRow(`SELECT id FROM folders WHERE id = ? FOR UPDATE`, f).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan int, 1)
-	go func() {
-		r := httptest.NewRequest("POST", "http://"+driveHost+"/api/v1/saves", strings.NewReader(`{"folder_id":"`+f+`"}`))
-		r.Header.Set("Authorization", "Bearer "+u.token)
-		w := httptest.NewRecorder()
-		e.h.ServeHTTP(w, r)
-		done <- w.Code
-	}()
-	select {
-	case code := <-done:
-		t.Fatalf("save finished with %d while the folder was locked for delete", code)
-	case <-time.After(300 * time.Millisecond):
-	}
-	for _, q := range []string{`DELETE FROM posts WHERE folder_id = ?`, `DELETE FROM videos WHERE folder_id = ?`,
-		`DELETE FROM user_saves WHERE folder_id = ?`, `DELETE FROM folders WHERE id = ?`} {
-		if _, err := tx.Exec(q, f); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if code := <-done; code != http.StatusNotFound {
-		t.Fatalf("save after the delete = %d, want 404", code)
-	}
-	var rows int
-	testDB.QueryRow(`SELECT COUNT(*) FROM user_saves WHERE folder_id = ?`, f).Scan(&rows)
-	if rows != 0 {
-		t.Fatalf("%d orphan saves left", rows)
-	}
-}
-
-func TestRule_Pagination(t *testing.T) {
-	e := newEnv(t)
-	u := e.createUser()
-	var folders []string
-	for range 5 { // all saved in the same second: ties break on folder_id
-		_, f := e.folderWithPost(5)
-		e.save(u.token, f)
-		folders = append([]string{f}, folders...)
-	}
-	_, later := e.folderWithPost(5)
-	e.now = e.now.Add(time.Second)
-	e.save(u.token, later)
-	want := append([]string{later}, folders...)
-
-	walk := func(path string, key string) []string {
-		var got []string
-		cursor := ""
-		for page := 0; page < 100; page++ {
-			st, out := e.do(call{method: "GET", path: path + "?limit=2" + cursor, token: u.token})
-			if st != http.StatusOK {
-				t.Fatalf("%s = %d %v", path, st, out)
-			}
-			for _, it := range out["items"].([]any) {
-				got = append(got, it.(map[string]any)[key].(string))
-			}
-			if out["next_cursor"] == nil {
-				return got
-			}
-			cursor = "&cursor=" + out["next_cursor"].(string)
-		}
-		t.Fatalf("%s never ended", path)
-		return nil
-	}
-	if got := walk("/api/v1/saves", "folder_id"); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("saves pages = %v, want %v", got, want)
-	}
-
-	f := folders[0]
-	var vids []string
-	for i := range 101 {
-		vids = append(vids, e.addVideo(f, fmt.Sprint(i), 3))
-	}
-	if got := walk("/api/v1/saves/"+f+"/videos", "id"); strings.Join(got, ",") != strings.Join(vids, ",") {
-		t.Fatalf("video pages = %v, want %v", got, vids)
-	}
-	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos"); len(got) != 20 {
-		t.Fatalf("default limit gave %d items, want 20", len(got))
-	}
-	if got := e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=200"); len(got) != 100 {
-		t.Fatalf("limit=200 gave %d items, want 100", len(got))
-	}
-	// "MQ" is "1", the one-field cursor of before v1.5; the list's cursor is (position, id) now.
-	for _, q := range []string{"limit=0", "limit=abc", "limit=-1", "cursor=!!!", "cursor=eA", "cursor=MQ", "cursor=MXwyfDM"} {
-		st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos?" + q, token: u.token})
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-	}
-	// Well-formed but outside DATETIME's range: must be 400, not a driver error turned into 500.
-	for _, cur := range []string{"eA", "OTk5OTk5OTk5OTk5OTl8MQ", "LTF8MQ", "MjUzNDAyMzAwODAwfDE"} {
-		st, out := e.do(call{method: "GET", path: "/api/v1/saves?cursor=" + cur, token: u.token})
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-	}
-}
-
-// AC51: the save sheet's content. Looking is not opening: seen_at stays.
 func TestAC51_FolderShownBeforeSaving(t *testing.T) {
 	e := newEnv(t)
-	u := e.createUser()
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	e.livePost(k, f, 0, 0)
-	var vids []string
+	k, u := e.newKol(), e.createUser()
+	id := e.kolFolder(k, "f")
+	var order []string
 	for i := range 21 {
-		vids = append(vids, e.addVideo(f, fmt.Sprint(i), 3))
+		order = append(order, e.addVideo(k, id, fmt.Sprint(i), post.VideoFresh))
 	}
-	vids[0], vids[20] = vids[20], vids[0]
-	order := append([]string{e.addVideo(f, "transcoding", 2), e.addVideo(f, "failed", 4)}, vids...)
-	if st, out := e.setOrder(k, f, order...); st != http.StatusNoContent {
-		t.Fatalf("order = %d %v", st, out)
+	e.pass(k, id)
+	slices.Reverse(order)
+	notReady := e.addVideo(k, id, "in the works", post.VideoProcessing)
+	e.kolDo(k, "PUT", "/posts/"+id+"/video-order", map[string]any{"video_ids": append([]string{notReady}, order...)}, http.StatusNoContent)
+	sheet := e.preview(u, id, http.StatusOK)
+	if kol := sheet["kol"].(map[string]any); kol["id"] != k.id || kol["name"] != "KOL "+k.account || sheet["video_count"] != 21.0 {
+		t.Fatalf("sheet = %v", sheet)
 	}
-	st, out := e.do(call{method: "GET", path: "/api/v1/folders/" + f, token: u.token})
-	if st != http.StatusOK || out["kol"].(map[string]any)["name"] != "KOL "+k.account || out["video_count"] != 21.0 {
-		t.Fatalf("folder = %d %v", st, out)
+	var shown []string
+	for _, v := range sheet["videos"].([]any) {
+		shown = append(shown, v.(map[string]any)["id"].(string))
 	}
-	var got []string
-	for _, v := range out["videos"].([]any) {
-		got = append(got, v.(map[string]any)["id"].(string))
+	if !slices.Equal(shown, order[:20]) {
+		t.Fatalf("videos %v, want the first 20 of %v", shown, order)
 	}
-	if strings.Join(got, ",") != strings.Join(vids[:20], ",") {
-		t.Fatalf("videos = %v, want the first 20 of %v", got, vids)
+	first := map[string]any{"id": order[0], "title": "20", "duration_sec": 4.0, "cover_url": nil, "ready_at": at(e.now)}
+	if v := sheet["videos"].([]any)[0]; fmt.Sprint(v) != fmt.Sprint(first) {
+		t.Fatalf("video %v, want %v", v, first)
 	}
-	if v := out["videos"].([]any)[0].(map[string]any); v["title"] != "20" || v["duration_sec"] != 60.0 || v["cover_url"] != nil {
-		t.Fatalf("video = %v", v)
-	}
-	st, out = e.save(u.token, f)
-	expectSaved(t, st, out)
 }
 
+// What cannot be saved cannot be looked at either, by anybody but those who have saved it; and looking is not opening.
 func TestRule_FolderPreview(t *testing.T) {
 	e := newEnv(t)
-	saver, other := e.createUser(), e.createUser()
-	preview := func(u account, folder string) (int, map[string]any) {
-		return e.do(call{method: "GET", path: "/api/v1/folders/" + folder, token: u.token})
-	}
-	_, f := e.folderWithPost(5)
-	st, out := preview(other, f)
-	if st != http.StatusOK || out["video_count"] != 0.0 || len(out["videos"].([]any)) != 0 {
-		t.Fatalf("empty folder = %d %v", st, out)
-	}
-	e.save(saver.token, f)
+	k, saver, other := e.newKol(), e.createUser(), e.createUser()
+	id, _ := e.published(k, "v")
+	e.save(saver, id)
 	e.now = e.now.Add(time.Minute)
-	e.addVideo(f, "new", 3)
-
-	// Hidden or deleted, only those who saved it can still look, as only they can still save.
-	for _, change := range []string{`UPDATE posts SET status = 6 WHERE folder_id = ?`, `DELETE FROM posts WHERE folder_id = ?`} {
-		e.exec(change, f)
-		if st, out := preview(saver, f); st != http.StatusOK || out["video_count"] != 1.0 {
-			t.Fatalf("saver after %q = %d %v", change, st, out)
+	e.addVideo(k, id, "new", post.VideoFresh)
+	e.pass(k, id)
+	draft, waiting, refused := e.kolFolder(k, "draft"), e.kolFolder(k, "waiting"), e.kolFolder(k, "refused")
+	for _, sent := range []string{waiting, refused} {
+		e.addVideo(k, sent, "v", post.VideoFresh)
+		e.send(k, sent)
+	}
+	e.judge(refused, 0, nil)
+	never := func(u account, folders ...string) {
+		t.Helper()
+		for _, id := range folders {
+			e.preview(u, id, http.StatusNotFound)
+			st, out := e.trySave(u, id)
+			expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 		}
-		st, out := preview(other, f)
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 	}
-	for _, status := range []int{0, 1, 2, 3, 4, 7, 8} {
-		_, g := e.folderWithPost(status)
-		st, out := preview(saver, g)
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	}
-	for _, id := range []string{"999999999", "0", "abc"} {
-		st, out := preview(saver, id)
-		expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	}
-	// Taken down, it is empty for those who saved it too.
-	k := e.newKol()
-	g := e.folderOfPost(e.published(k))
-	e.addVideo(g, "v", 3)
-	e.save(saver.token, g)
-	e.change(g, 0)
-	if st, out := preview(saver, g); st != http.StatusOK || out["video_count"] != 0.0 || len(out["videos"].([]any)) != 0 {
-		t.Fatalf("taken down = %d %v", st, out)
-	}
-	e.exec(`DELETE FROM user_saves WHERE folder_id = ?`, g)
-	// Looking is not opening.
-	if s := e.list(saver.token, "/api/v1/saves")[0]; s["has_update"] != true || s["seen_at"] != s["saved_at"] {
-		t.Fatalf("after the previews: %v", s)
-	}
-}
+	never(other, draft, waiting, refused, "999999999", "0")
+	e.preview(other, "abc", http.StatusNotFound)
 
-func (e *env) pinFolder(u account, folderID string, pinned bool) (int, map[string]any) {
-	e.t.Helper()
-	method := "DELETE"
-	if pinned {
-		method = "PUT"
+	e.hide(k, id, true)
+	never(other, id)
+	if sheet := e.preview(saver, id, http.StatusOK); sheet["video_count"] != 2.0 {
+		t.Fatalf("a saver of a hidden post sees %v", sheet)
 	}
-	return e.do(call{method: method, path: "/api/v1/saves/" + folderID + "/pin", token: u.token})
+	if s := e.saved(saver, id); s["has_update"] != true || s["seen_at"] != at(e.now.Add(-time.Minute)) {
+		t.Fatalf("the preview has opened it: %v", s)
+	}
+	e.save(saver, id)
+	e.hide(k, id, false)
+	e.takeDown(id)
+	never(other, id)
+	never(saver, id)
+
+	// A folder that lost its videos is still there.
+	empty, videos := e.published(k, "v")
+	e.kolDo(k, "DELETE", "/videos/"+videos[0], nil, http.StatusNoContent)
+	if sheet := e.preview(other, empty, http.StatusOK); sheet["video_count"] != 0.0 || len(sheet["videos"].([]any)) != 0 {
+		t.Fatalf("empty folder = %v", sheet)
+	}
+	e.save(other, empty)
 }
 
 func TestAC53_PinnedFolders(t *testing.T) {
 	e := newEnv(t)
-	u, other := e.createUser(), e.createUser()
-	_, f := e.folderWithPost(5)
-	_, g := e.folderWithPost(5)
-	for _, folder := range []string{f, g} {
+	k, u, other := e.newKol(), e.createUser(), e.createUser()
+	f, _ := e.published(k, "v")
+	g, _ := e.published(k, "v")
+	for _, id := range []string{f, g} {
 		e.now = e.now.Add(time.Second)
-		e.save(u.token, folder)
-		e.save(other.token, folder)
-	}
-	pins := func(u account) string {
-		t.Helper()
-		var out []string
-		for _, s := range e.list(u.token, "/api/v1/saves") {
-			out = append(out, fmt.Sprintf("%v:%v", s["folder_id"], s["pinned"]))
-		}
-		return strings.Join(out, ",")
+		e.save(u, id)
+		e.save(other, id)
 	}
 	for _, step := range []struct {
-		folder     string
+		id         string
 		pinned     bool
-		pinF, pinG bool
-	}{{f, true, true, false}, {f, true, true, false}, {g, true, true, true}, {f, false, false, true}, {f, false, false, true}} {
-		if st, out := e.pinFolder(u, step.folder, step.pinned); st != http.StatusNoContent {
-			t.Fatalf("%v = %d %v", step, st, out)
-		}
-		// The order is still by saved_at: the page puts the pinned ones on top.
-		if want := fmt.Sprintf("%s:%v,%s:%v", g, step.pinG, f, step.pinF); pins(u) != want {
-			t.Fatalf("after %v: %s, want %s", step, pins(u), want)
+		pinG, pinF bool
+	}{{f, true, false, true}, {f, true, false, true}, {g, true, true, true}, {f, false, true, false}, {f, false, true, false}} {
+		e.pinFolder(u, step.id, step.pinned, http.StatusNoContent)
+		// The order is still that of saving: the page puts the pinned ones on top.
+		s := e.list(u.token, "/api/v1/saves")
+		if ids(s, "folder_id") != g+","+f || s[0]["pinned"] != step.pinG || s[1]["pinned"] != step.pinF {
+			t.Fatalf("after %v: %v", step, s)
 		}
 	}
-	if want := g + ":false," + f + ":false"; pins(other) != want {
-		t.Fatalf("another user's folders = %s, want %s", pins(other), want)
+	if e.saved(other, g)["pinned"] != false {
+		t.Fatal("pinned for another user too")
 	}
-	_, unsaved := e.folderWithPost(5)
+	unsaved, _ := e.published(k, "v")
 	for _, id := range []string{unsaved, "999999999", "abc"} {
-		for _, pinned := range []bool{true, false} {
-			st, out := e.pinFolder(u, id, pinned)
-			expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-		}
+		e.pinFolder(u, id, true, http.StatusNotFound)
+		e.pinFolder(u, id, false, http.StatusNotFound)
 	}
 }
 
-// AC54 and AC55 as the API answers them: has_update until the folder is opened, and ready_at against the
-// seen_at the list gave before that tells which videos are new.
 func TestAC54_UpdateMarkUntilOpened(t *testing.T) {
 	e := newEnv(t)
-	u, other := e.createUser(), e.createUser()
-	_, f := e.folderWithPost(5)
-	first := e.addVideo(f, "first", 3)
+	k, u, other := e.newKol(), e.createUser(), e.createUser()
+	id, _ := e.published(k, "v")
+	e.save(u, id)
+	e.save(other, id)
 	e.now = e.now.Add(time.Minute)
-	saved := e.now
-	e.save(u.token, f)
-	e.save(other.token, f)
-	folder := func(u account) map[string]any {
+	e.addVideo(k, id, "new", post.VideoFresh)
+	expect := func(when string, u account, want bool) {
 		t.Helper()
-		return e.list(u.token, "/api/v1/saves")[0]
-	}
-	if s := folder(u); s["has_update"] != false || s["seen_at"] != rfc(saved) {
-		t.Fatalf("just saved: %v", s)
-	}
-	e.now = e.now.Add(time.Minute)
-	ready := e.now
-	second := e.addVideo(f, "second", 3)
-	e.now = e.now.Add(time.Minute)
-	s := folder(u)
-	if s["has_update"] != true || s["seen_at"] != rfc(saved) || s["video_count"] != 2.0 {
-		t.Fatalf("after a new video: %v", s)
-	}
-	items := e.list(u.token, "/api/v1/saves/"+f+"/videos?limit=1")
-	if items[0]["id"] != first || items[0]["ready_at"].(string) > s["seen_at"].(string) {
-		t.Fatalf("the old video counts as new: %v", items)
-	}
-	opened := e.now
-	if s := folder(u); s["has_update"] != false || s["seen_at"] != rfc(opened) {
-		t.Fatalf("after it was opened: %v", s)
-	}
-	if s := folder(other); s["has_update"] != true {
-		t.Fatalf("another user's folder: %v", s)
-	}
-	// The next page of the list is not another opening.
-	e.now = e.now.Add(time.Minute)
-	st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos?limit=1", token: u.token})
-	opened = e.now
-	e.now = e.now.Add(time.Minute)
-	st, out = e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos?limit=1&cursor=" + out["next_cursor"].(string), token: u.token})
-	if v := out["items"].([]any)[0].(map[string]any); st != http.StatusOK || v["id"] != second || v["ready_at"] != rfc(ready) {
-		t.Fatalf("second page = %d %v", st, out)
-	}
-	if s := folder(u); s["seen_at"] != rfc(opened) {
-		t.Fatalf("seen_at = %v, want %s", s["seen_at"], rfc(opened))
-	}
-}
-
-// Only a video that became playable is an update.
-func TestRule_UpdateMark(t *testing.T) {
-	e := newEnv(t)
-	u := e.createUser()
-	k := e.newKol()
-	f := e.kolFolder(k, "f")
-	e.livePost(k, f, 0, 0)
-	a, b := e.addVideo(f, "a", 3), e.addVideo(f, "b", 3)
-	c := e.addVideo(f, "transcoding", 2) // its upload began before the save, and will not be ready until after it
-	e.save(u.token, f)
-	e.now = e.now.Add(time.Minute)
-	mark := func() bool { return e.list(u.token, "/api/v1/saves")[0]["has_update"].(bool) }
-	e.kolDo(k, "PATCH", "/folders/"+f, map[string]string{"name": "renamed"}, http.StatusOK)
-	e.kolDo(k, "PATCH", "/videos/"+a, map[string]string{"title": "renamed"}, http.StatusOK)
-	e.exec(`UPDATE videos SET cover_key = 'c' WHERE id = ?`, a)
-	if st, out := e.setOrder(k, f, c, b, a); st != http.StatusNoContent {
-		t.Fatalf("reorder = %d %v", st, out)
-	}
-	e.addVideo(f, "failed", 4)
-	e.exec(`DELETE FROM videos WHERE id = ?`, b)
-	if mark() {
-		t.Fatal("marked without a new playable video")
-	}
-	e.exec(`UPDATE videos SET status = 3, ready_at = ? WHERE id = ?`, e.now, c)
-	if !mark() {
-		t.Fatal("not marked after a video became playable")
-	}
-	e.exec(`DELETE FROM videos WHERE folder_id = ?`, f)
-	if mark() {
-		t.Fatal("marked although the new video is gone")
-	}
-	// Nobody opens a folder they did not save.
-	stranger := e.createUser()
-	st, out := e.do(call{method: "GET", path: "/api/v1/saves/" + f + "/videos", token: stranger.token})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-}
-
-// A video that becomes playable while the folder is being opened must not be lost: at worst it is marked although the
-// page has just shown it.
-func TestRule_UpdateMarkWhileOpening(t *testing.T) {
-	e := newEnv(t)
-	db := newFaultDB(t)
-	e.serve(db.DB)
-	u := e.createUser()
-	_, f := e.folderWithPost(5)
-	v := e.addVideo(f, "v", 2)
-	e.save(u.token, f)
-	db.setFault(func(q string, _ []driver.NamedValue) (bool, error) {
-		if strings.HasPrefix(q, "SELECT id, position, title") {
-			e.now = e.now.Add(time.Minute)
-			e.exec(`UPDATE videos SET status = 3, ready_at = ? WHERE id = ?`, e.now, v)
+		if s := e.saved(u, id); s["has_update"] != want {
+			t.Fatalf("%s: %v", when, s)
 		}
-		return true, nil
-	})
-	e.list(u.token, "/api/v1/saves/"+f+"/videos")
-	if s := e.list(u.token, "/api/v1/saves")[0]; s["has_update"] != true {
-		t.Fatalf("after the opening: %v", s)
+	}
+	expect("not judged yet", u, false)
+	e.pass(k, id)
+	expect("passed", u, true)
+	// A second page is no opening: the user may have come to it from the player, long after the first.
+	e.list(u.token, "/api/v1/saves/"+id+"/videos?cursor="+httpx.Cursor("0", "0"))
+	expect("another page read", u, true)
+	e.open(u, id)
+	expect("opened", u, false)
+	expect("opened by another user", other, true)
+}
+
+// The page marks a video as new when it was ready after the folder was seen last, by the two times the API gives.
+func TestAC55_NewVideosTellByTime(t *testing.T) {
+	e := newEnv(t)
+	k, u := e.newKol(), e.createUser()
+	id, videos := e.published(k, "old")
+	e.kolDo(k, "DELETE", "/videos/"+videos[0], nil, http.StatusNoContent)
+	e.save(u, id)
+	if s := e.saved(u, id); s["seen_at"] != at(time.Unix(0, 0)) {
+		t.Fatalf("saved without a video: %v", s)
+	}
+	news := func() string {
+		t.Helper()
+		seen, err := time.Parse(time.RFC3339Nano, e.saved(u, id)["seen_at"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var titles []string
+		for _, v := range e.open(u, id) {
+			ready, err := time.Parse(time.RFC3339Nano, v["ready_at"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ready.After(seen) {
+				titles = append(titles, v["title"].(string))
+			}
+		}
+		return strings.Join(titles, " ")
+	}
+	add := func(title string) {
+		t.Helper()
+		e.now = e.now.Add(time.Minute)
+		e.addVideo(k, id, title, post.VideoFresh)
+		e.pass(k, id)
+	}
+	add("a")
+	if got := news(); got != "a" {
+		t.Fatalf("new: %q", got)
+	}
+	add("b")
+	add("c")
+	if got := news(); got != "b c" {
+		t.Fatalf("new since: %q", got)
+	}
+	if got := news(); got != "" {
+		t.Fatalf("still new: %q", got)
 	}
 }
 
 func TestRule_RepeatSaveKeepsPinAndUpdate(t *testing.T) {
 	e := newEnv(t)
-	u, other := e.createUser(), e.createUser()
-	_, f := e.folderWithPost(5)
-	e.save(u.token, f)
-	e.save(other.token, f)
-	e.pinFolder(u, f, true)
-	first := e.now
+	k, u, other := e.newKol(), e.createUser(), e.createUser()
+	id, _ := e.published(k, "v")
+	e.save(u, id)
+	e.save(other, id)
+	e.pinFolder(u, id, true, http.StatusNoContent)
 	e.now = e.now.Add(time.Minute)
-	e.addVideo(f, "new", 3)
+	e.addVideo(k, id, "new", post.VideoFresh)
+	e.pass(k, id)
+	before, others := e.saved(u, id), e.saved(other, id)
 	e.now = e.now.Add(time.Minute)
-	e.save(u.token, f)
-	if s := e.list(u.token, "/api/v1/saves")[0]; s["pinned"] != true || s["has_update"] != true || s["seen_at"] != rfc(first) || s["saved_at"] != rfc(e.now) {
-		t.Fatalf("saved again: %v", s)
+	e.save(u, id)
+	before["saved_at"] = at(e.now)
+	if s := e.saved(u, id); s["pinned"] != true || s["has_update"] != true || fmt.Sprint(s) != fmt.Sprint(before) {
+		t.Fatalf("saved again: %v, want %v", s, before)
 	}
-	if s := e.list(other.token, "/api/v1/saves")[0]; s["saved_at"] != rfc(first) {
-		t.Fatalf("saved again by another user: %v", s)
+	if s := e.saved(other, id); fmt.Sprint(s) != fmt.Sprint(others) {
+		t.Fatalf("saved again by another user: %v, before %v", s, others)
 	}
-	e.do(call{method: "DELETE", path: "/api/v1/saves/" + f, token: u.token})
-	e.save(u.token, f)
-	if s := e.list(u.token, "/api/v1/saves")[0]; s["pinned"] != false || s["has_update"] != false || s["seen_at"] != rfc(e.now) {
-		t.Fatalf("deleted, then saved: %v", s)
+	e.unsave(u, id)
+	e.save(u, id)
+	if s := e.saved(u, id); s["pinned"] != false || s["has_update"] != false || s["seen_at"] != at(e.now.Add(-time.Minute)) {
+		t.Fatalf("deleted and saved: %v", s)
+	}
+}
+
+// with is a GET with this in its query; "" takes it out.
+func (c call) with(key, value string) call {
+	c.method, c.path = "GET", setQuery(c.path, key, value)
+	return c
+}
+
+// walk reads a list to its end, so many items to a page.
+func (e *env) walk(c call, limit int) []map[string]any {
+	e.t.Helper()
+	out := []map[string]any{}
+	for {
+		page := e.must(c.with("limit", fmt.Sprint(limit)), http.StatusOK)
+		if len(items(page)) > limit || page["next_cursor"] != nil && len(items(page)) < limit {
+			e.t.Fatalf("%s: a page of %d for a limit of %d, next %v", c.path, len(items(page)), limit, page["next_cursor"])
+		}
+		out = append(out, items(page)...)
+		if page["next_cursor"] == nil {
+			return out
+		}
+		if len(out) > 10000 {
+			e.t.Fatalf("%s has no end", c.path)
+		}
+		c = c.with("cursor", page["next_cursor"].(string))
+	}
+}
+
+// Every list is the same whatever the size of its pages, and whether or not what it is sorted by is the same for some.
+func TestRule_Pagination(t *testing.T) {
+	e := newEnv(t)
+	k, u := e.newKol(), e.createUser()
+	discover := e.discoverToken(u)
+	e.follow(u, k)
+	reviewer, boss := e.anyReviewer(), e.newStaff("admin")
+	var posts, drafts, videos []string
+	for i := range 5 {
+		id, vs := e.published(k, "a", "b", "c", "d", "e")
+		e.save(u, id)
+		posts, drafts, videos = append([]string{id}, posts...), append([]string{e.kolFolder(k, "draft")}, drafts...), vs
+		if i%2 == 1 {
+			e.now = e.now.Add(time.Second) // the first two are of the same time, the next two, and the last
+		}
+	}
+	e.exec(`UPDATE videos SET position = 0 WHERE post_id = ? AND title IN ('a', 'b', 'c')`, posts[0]) // as before v1.5: the id decides
+	rows := func(from string) string {
+		return e.text(`SELECT /*+ SET_VAR(group_concat_max_len = 1000000) */ GROUP_CONCAT(id ORDER BY id DESC) FROM ` + from)
+	}
+	const tooLate, tooEarly = "253402300800000000", "-1" // 10000-01-01 and before 1970: no DATETIME holds them, and the driver would fail
+	const byID, byPlace, byTime, byPin = "id", "place and id", "time and id", "pin, time and id"
+	wrong := map[string][]string{
+		byID:    {"x", "-1", "1 1"},
+		byPlace: {"1", "x 1", "1 x", "4294967296 1", "1 1 1"},
+		byTime:  {"1", "x 1", "1 x", tooLate + " 1", tooEarly + " 1", "1 1 1"},
+		byPin:   {"1 1", "x 1 1", "1 1 x", "-1 1 1", "0 " + tooLate + " 1", "0 " + tooEarly + " 1"},
+	}
+	for _, c := range []struct {
+		call
+		key, want, cursor string
+	}{
+		{call{path: "/api/v1/saves", token: u.token}, "folder_id", strings.Join(posts, ","), byTime},
+		{call{path: "/api/v1/saves/" + posts[0] + "/videos", token: u.token}, "id", strings.Join(videos, ","), byPlace},
+		{call{path: "/api/v1/feed?kol_id=" + k.id, host: findHost}, "id", strings.Join(posts, ","), byPin},
+		{call{path: "/api/v1/feed?following=1", host: findHost, token: discover}, "id", strings.Join(posts, ","), byTime},
+		{call{path: "/api/v1/kol/posts?list=published", token: k.token}, "id", strings.Join(posts, ","), byTime},
+		{call{path: "/api/v1/kol/posts?list=draft", token: k.token}, "id", strings.Join(drafts, ","), byTime},
+		{call{path: "/api/v1/kol/posts/" + posts[0] + "/videos", token: k.token}, "id", strings.Join(videos, ","), byPlace},
+		{call{path: "/api/v1/review/verdicts?q=" + k.account, token: reviewer.token}, "post_id", strings.Join(posts, ","), byID},
+		{call{path: "/api/v1/review/live", token: reviewer.token}, "id", ids(e.feed("", ""), "id"), byTime},
+		{call{path: "/api/v1/admin/kols", token: boss.token}, "id", rows(`kols`), byID},
+		{call{path: "/api/v1/admin/reviewers", token: boss.token}, "id", rows(`staff WHERE NOT admin`), byID},
+		{call{path: "/api/v1/admin/log", token: boss.token}, "id", rows(`logs`), byID},
+	} {
+		for _, limit := range []int{2, 5, 100} {
+			if got := ids(e.walk(c.call, limit), c.key); got != c.want {
+				t.Errorf("%s, %d to a page:\n%s, want\n%s", c.path, limit, got, c.want)
+			}
+		}
+		if n, all := len(items(e.must(c.with("limit", "99999999999999999999"), http.StatusOK))), strings.Count(c.want, ",")+1; n != min(all, 100) {
+			t.Errorf("%s: %d of %d items for no end of a limit", c.path, n, all)
+		}
+		for _, limit := range []string{"0", "-1", "x"} {
+			e.refused(c.with("limit", limit), "limit")
+		}
+		e.refused(c.with("cursor", "!!"), "cursor")
+		for _, fields := range wrong[c.cursor] {
+			e.refused(c.with("cursor", httpx.Cursor(strings.Split(fields, " ")...)), "cursor")
+		}
 	}
 }

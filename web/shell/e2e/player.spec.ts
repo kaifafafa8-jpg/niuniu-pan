@@ -127,7 +127,7 @@ test('AC35_看到一半视频被删_重试时提示并退回列表', async ({ pa
   api.folders[0].videos.shift()
   await broken(page)
   await page.getByRole('button', { name: '重试' }).click()
-  await expect(page.getByRole('status')).toHaveText('视频已被作者删除')
+  await expect(page.getByRole('status')).toHaveText('视频已下架')
   await expect(page.locator('.player')).toHaveCount(0)
   await expect(page.locator('.cards').getByText('第1集.mp4')).toHaveCount(0)
 })

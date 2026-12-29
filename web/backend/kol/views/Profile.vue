@@ -57,7 +57,7 @@ async function pickAvatar(ev: Event) {
 
 <template>
   <section v-if="me">
-    <h2>基本资料</h2>
+    <h2>基本信息</h2>
     <div class="row" style="gap: 20px">
       <img v-if="me.avatar_url" v-picture="me.avatar_url" alt="头像" class="avatar" />
       <div v-else class="avatar" />
@@ -73,7 +73,7 @@ async function pickAvatar(ev: Event) {
     </div>
     <p class="muted" style="margin: 20px 0 0">账号：{{ me.account }}　粉丝：{{ me.fans }}（其中冷启动 {{ me.fans_base }}）</p>
     <form @submit.prevent="save">
-      <label>名称</label>
+      <label>名字</label>
       <input v-model="name" type="text" maxlength="32" required />
       <label>简介</label>
       <textarea v-model="bio" maxlength="500" />

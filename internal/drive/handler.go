@@ -59,13 +59,8 @@ func (h *Handler) kolBrief(k kolRow) kolBrief {
 	return kolBrief{ID: strconv.FormatUint(k.ID, 10), Name: k.Name, AvatarURL: h.URLs.Avatar(k.ID, k.AvatarKey)}
 }
 
-func (h *Handler) videos(rows []videoRow) []video {
-	out := []video{}
-	for _, v := range rows {
-		out = append(out, video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec,
-			CoverURL: h.URLs.Cover(v.ID, v.CoverKey), ReadyAt: v.ReadyAt})
-	}
-	return out
+func (h *Handler) video(v videoRow) video {
+	return video{ID: strconv.FormatUint(v.ID, 10), Title: v.Title, DurationSec: v.DurationSec, CoverURL: h.URLs.Cover(v.ID, v.CoverKey), ReadyAt: v.ReadyAt}
 }
 
 // previewVideos is how many videos the save sheet shows; of the rest it only says how many there are.
@@ -78,14 +73,15 @@ func (h *Handler) GetFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := h.Store.Preview(r.Context(), user.FromContext(r.Context()).ID, folderID, previewVideos)
-	if err == nil && p == nil {
-		err = httpx.ErrNotFound
-	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"kol": h.kolBrief(p.Kol), "video_count": p.VideoCount, "videos": h.videos(p.Videos)})
+	videos := []video{}
+	for _, v := range p.Videos {
+		videos = append(videos, h.video(v))
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"kol": h.kolBrief(p.Kol), "video_count": p.VideoCount, "videos": videos})
 }
 
 func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
@@ -101,17 +97,11 @@ func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.InvalidArgument("folder_id"))
 		return
 	}
-	res, err := h.Store.Save(r.Context(), user.FromContext(r.Context()).ID, folderID, h.now())
-	switch {
-	case err != nil:
+	if err := h.Store.Save(r.Context(), user.FromContext(r.Context()).ID, folderID, h.now()); err != nil {
 		httpx.WriteError(w, r, err)
-	case res == saveNotFound:
-		httpx.WriteError(w, r, httpx.ErrNotFound)
-	case res == saveNotSavable:
-		httpx.WriteError(w, r, httpx.ErrNotSavable)
-	default:
-		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // now is the current time as DATETIME columns store it.
@@ -125,28 +115,19 @@ func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
 	}
 	var after *savedRow
 	if p.Cursor != nil {
-		sec, err1 := strconv.ParseInt(p.Cursor[0], 10, 64)
-		id, err2 := strconv.ParseUint(p.Cursor[1], 10, 64)
-		if err1 != nil || err2 != nil || sec < 0 || sec > httpx.MaxDatetimeUnix {
-			httpx.WriteError(w, r, httpx.InvalidArgument("cursor"))
-			return
-		}
-		after = &savedRow{SavedAt: time.Unix(sec, 0).UTC(), FolderID: id}
+		after = &savedRow{}
+		after.SavedAt, after.FolderID, err = httpx.ParseTimeCursor(p.Cursor[0], p.Cursor[1])
 	}
-	rows, err := h.Store.Saves(r.Context(), user.FromContext(r.Context()).ID, after, p.Limit+1)
+	var rows []savedRow
+	if err == nil {
+		rows, err = h.Store.Saves(r.Context(), user.FromContext(r.Context()).ID, after, p.Limit+1)
+	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	out := httpx.List[savedFolder]{Items: []savedFolder{}}
-	if len(rows) > p.Limit {
-		rows = rows[:p.Limit]
-		last := rows[len(rows)-1]
-		c := httpx.Cursor(strconv.FormatInt(last.SavedAt.Unix(), 10), strconv.FormatUint(last.FolderID, 10))
-		out.NextCursor = &c
-	}
-	for _, s := range rows {
-		out.Items = append(out.Items, savedFolder{
+	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(s savedRow) []string { return httpx.TimeCursor(s.SavedAt, s.FolderID) }, func(s savedRow) savedFolder {
+		return savedFolder{
 			FolderID:   strconv.FormatUint(s.FolderID, 10),
 			Name:       s.Name,
 			Kol:        h.kolBrief(s.Kol),
@@ -155,9 +136,8 @@ func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
 			Pinned:     s.Pinned,
 			HasUpdate:  s.HasUpdate,
 			SeenAt:     s.SeenAt,
-		})
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+		}
+	}))
 }
 
 // DeleteSave answers 204 whether or not the save existed.
@@ -181,19 +161,13 @@ func (h *Handler) setPinned(w http.ResponseWriter, r *http.Request, pinned bool)
 	if !ok {
 		return
 	}
-	saved, err := h.Store.SetPinned(r.Context(), user.FromContext(r.Context()).ID, folderID, pinned)
-	if err == nil && !saved {
-		err = httpx.ErrNotFound
-	}
-	if err != nil {
+	if err := h.Store.SetPinned(r.Context(), user.FromContext(r.Context()).ID, folderID, pinned); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ListVideos is also how the server learns that the user opened the folder: the first page marks it as seen.
-// The mark comes before the read, so a video that becomes playable in between is still an update next time.
 func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 	folderID, ok := pathID(w, r)
 	if !ok {
@@ -204,7 +178,7 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	var after videoRow
+	var after *videoRow
 	if p.Cursor != nil {
 		pos, err1 := strconv.ParseUint(p.Cursor[0], 10, 32)
 		id, err2 := strconv.ParseUint(p.Cursor[1], 10, 64)
@@ -212,33 +186,16 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, r, httpx.InvalidArgument("cursor"))
 			return
 		}
-		after = videoRow{Position: uint32(pos), ID: id}
+		after = &videoRow{Position: uint32(pos), ID: id}
 	}
-	userID := user.FromContext(r.Context()).ID
-	if p.Cursor == nil {
-		if err := h.Store.MarkSeen(r.Context(), userID, folderID, h.now()); err != nil {
-			httpx.WriteError(w, r, err)
-			return
-		}
-	}
-	rows, saved, err := h.Store.Videos(r.Context(), userID, folderID, after, p.Limit+1)
+	rows, err := h.Store.Open(r.Context(), user.FromContext(r.Context()).ID, folderID, after, p.Limit+1)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if !saved {
-		httpx.WriteError(w, r, httpx.ErrNotFound)
-		return
-	}
-	var out httpx.List[video]
-	if len(rows) > p.Limit {
-		rows = rows[:p.Limit]
-		last := rows[len(rows)-1]
-		c := httpx.Cursor(strconv.FormatUint(uint64(last.Position), 10), strconv.FormatUint(last.ID, 10))
-		out.NextCursor = &c
-	}
-	out.Items = h.videos(rows)
-	httpx.WriteJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(v videoRow) []string {
+		return []string{strconv.FormatUint(uint64(v.Position), 10), strconv.FormatUint(v.ID, 10)}
+	}, h.video))
 }
 
 // pathID reads {folder_id}; an id that does not parse names no resource, so it is NOT_FOUND.
@@ -269,13 +226,8 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := user.FromContext(r.Context())
-	found, err := h.Store.SavedPlayableVideo(r.Context(), u.ID, videoID)
-	if err != nil {
+	if err := h.Store.CanPlay(r.Context(), u.ID, videoID); err != nil {
 		httpx.WriteError(w, r, err)
-		return
-	}
-	if !found {
-		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}
 	now := h.now()
@@ -292,70 +244,80 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HLS serves /hls/{id}.m3u8 and /hls/{id}.key; ServeMux wildcards cannot carry a suffix, so one route
-// dispatches on it. Any origin may call it (third-party players, rule 13): the URL signature is the only auth.
+// hlsName takes the name of an HLS address apart: {id}.m3u8 or {id}.key. ServeMux wildcards cannot carry a suffix.
+func hlsName(r *http.Request) (videoID string, isKey, ok bool) {
+	name := r.PathValue("name")
+	if id, ok := strings.CutSuffix(name, ".m3u8"); ok {
+		return id, false, true
+	}
+	id, ok := strings.CutSuffix(name, ".key")
+	return id, true, ok
+}
+
+// HLS serves the playlist and the key of a video. Any origin may call it (third-party players): the URL signature
+// is the only auth.
 func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	name := r.PathValue("name")
-	if s, ok := strings.CutSuffix(name, ".m3u8"); ok {
-		h.m3u8(w, r, s)
-	} else if s, ok := strings.CutSuffix(name, ".key"); ok {
-		h.key(w, r, s)
-	} else {
-		httpx.WriteError(w, r, httpx.ErrNotFound)
-	}
-}
-
-func (h *Handler) m3u8(w http.ResponseWriter, r *http.Request, idStr string) {
-	p := hlsParams(r, idStr)
-	if !h.authorizeHLS(w, r, p, sign.Verify(h.M3u8Key, p.sig, idStr, p.uid, p.sid, p.exp)) {
-		return
-	}
-	playlist, err := h.Store.Playlist(r.Context(), p.videoID)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	if playlist == nil {
+	id, isKey, ok := hlsName(r)
+	if !ok {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}
+	signKey := h.M3u8Key
+	if isKey {
+		signKey = h.KeyKey
+	}
+	p := hlsParams(r, id)
+	if !h.authorizeHLS(w, r, p, sign.Verify(signKey, p.sig, id, p.uid, p.sid, p.exp)) {
+		return
+	}
+	playlist, key, err := h.Store.Film(r.Context(), p.videoID)
 	// The key URL inherits the play window, so nothing a play URL leads to outlives it.
-	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, idStr, p.uid, p.sid, p.exp)}}
-	keyURL := "https://" + r.Host + "/api/v1/hls/" + idStr + ".key?" + kq.Encode()
-	videoHost := h.VideoHost()
-	out, err := RewritePlaylist(*playlist, keyURL, func(n int) string {
-		return media.SegmentURL(videoHost, h.VideoAuthKey, p.videoID, n, p.expAt)
-	})
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	w.Write([]byte(out))
+	kq := url.Values{"uid": {p.uid}, "sid": {p.sid}, "exp": {p.exp}, "sig": {sign.Sign(h.KeyKey, id, p.uid, p.sid, p.exp)}}
+	h.film(w, r, film{p.videoID, playlist, key, "https://" + r.Host + "/api/v1/hls/" + id + ".key?" + kq.Encode(), p.expAt}, isKey, err)
 }
 
-func (h *Handler) key(w http.ResponseWriter, r *http.Request, idStr string) {
-	p := hlsParams(r, idStr)
-	if !h.authorizeHLS(w, r, p, sign.Verify(h.KeyKey, p.sig, idStr, p.uid, p.sid, p.exp)) {
-		return
+// OfficeHLS is HLS for a back office, whose login is the auth: the addresses need no signature. kolID says whose videos may
+// be played, 0 means everybody's.
+func (h *Handler) OfficeHLS(kolID func(r *http.Request) uint64) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, isKey, ok := hlsName(r)
+		videoID, err := strconv.ParseUint(id, 10, 64)
+		if !ok || err != nil {
+			httpx.WriteError(w, r, httpx.ErrNotFound)
+			return
+		}
+		playlist, key, err := h.Store.OfficeFilm(r.Context(), kolID(r), videoID)
+		h.film(w, r, film{videoID, playlist, key, "https://" + r.Host + strings.TrimSuffix(r.URL.Path, ".m3u8") + ".key", h.now().Add(PlayTTL)}, isKey, err)
 	}
-	sealed, err := h.Store.EncKey(r.Context(), p.videoID)
+}
+
+// film is a video about to be played.
+type film struct {
+	videoID  uint64
+	playlist string // as stored
+	key      []byte // sealed
+	keyURL   string
+	exp      time.Time // of the segments' addresses
+}
+
+// film answers with the key of a video or its playlist; err is what came of reading them.
+func (h *Handler) film(w http.ResponseWriter, r *http.Request, f film, isKey bool, err error) {
+	contentType, body := "application/octet-stream", []byte(nil)
+	if err == nil && isKey {
+		body, err = media.OpenContentKey(h.ContentKey, f.videoID, f.key)
+	} else if err == nil {
+		host := h.VideoHost()
+		var list string
+		list, err = RewritePlaylist(f.playlist, f.keyURL, func(n int) string { return media.SegmentURL(host, h.VideoAuthKey, f.videoID, n, f.exp) })
+		contentType, body = "application/vnd.apple.mpegurl", []byte(list)
+	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if sealed == nil {
-		httpx.WriteError(w, r, httpx.ErrNotFound)
-		return
-	}
-	k, err := media.OpenContentKey(h.ContentKey, p.videoID, sealed)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Write(k)
+	w.Header().Set("Content-Type", contentType)
+	w.Write(body)
 }
 
 // hlsParam holds the signed query of an HLS URL as sent (for re-signing) and parsed (for lookups).

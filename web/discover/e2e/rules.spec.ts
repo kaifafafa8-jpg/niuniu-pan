@@ -41,7 +41,7 @@ test('Rule_ShellIsTheEmbedder_换一个外壳的域名不用重新构建', async
     await page.goto(shell)
     await expect(posts(app).locator('.follow')).toHaveText('关注')
     await posts(app).getByRole('button', { name: '获得资源' }).click()
-    await expect.poll(() => heard(page)).toEqual([{ type: 'ready' }, { type: 'save', folder_id: api.posts[0].folder.id }])
+    await expect.poll(() => heard(page)).toEqual([{ type: 'ready' }, { type: 'save', folder_id: api.posts[0].id }])
   }
 })
 
@@ -198,6 +198,26 @@ test('Rule_返回键逐个关掉大图和主页_列表停在原处', async ({ pa
   await expect(app.locator('.sub')).toHaveCount(0)
   expect(await place()).toBe(before)
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
+})
+
+// The phone in the back offices. Chrome holds a sandboxed frame back by itself, Firefox does not: so here without one.
+test('Rule_直接打开主页时点返回_外面的页面不动', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [words(a, '饺子')]
+  await open(page)
+  await page.evaluate(([app, id]) => {
+    location.hash = 'before'
+    location.hash = 'office'
+    const frame = document.createElement('iframe')
+    frame.src = `${app}/#/kols/${id}`
+    document.querySelector('iframe')!.replaceWith(frame)
+  }, [APP, a.id])
+  await expect(app.locator('.sub .words')).toHaveText('饺子')
+  await settled(page)
+  await app.getByRole('button', { name: '返回' }).click()
+  await settled(page)
+  expect(new URL(page.url()).hash).toBe('#office')
+  await expect(app.locator('.sub .words')).toHaveText('饺子')
 })
 
 test('Rule_连点两下返回_第二下不会落到下面的推荐上', async ({ page, app, api }) => {
@@ -359,5 +379,5 @@ test('Rule_列表里点获得资源_告诉外壳是哪个文件夹', async ({ pa
   api.posts = [words(a, '饺子'), clip(a, '包子')]
   await open(page)
   await posts(app).nth(1).getByRole('button', { name: '获得资源' }).click()
-  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[1].folder.id })
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[1].id })
 })

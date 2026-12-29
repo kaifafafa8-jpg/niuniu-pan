@@ -7,94 +7,94 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Contract M8: the admin office, the figures and the log.
+// Contract M8: accounts, domains and the log. The figures are in stats_test.go.
 
 // AC87: accounts are made here, each with a temporary password that is shown once.
 func TestAC87_AdminMakesAccounts(t *testing.T) {
 	e := newEnv(t)
-	boss, reviewer := e.newStaff("admin"), e.newStaff("review")
+	boss := e.newStaff("admin")
 	admin := func(method, path string, body any, want int) map[string]any {
 		t.Helper()
 		return e.staffDo("admin", boss, method, path, body, want)
 	}
-	name := fmt.Sprintf("new_%d", time.Now().UnixNano())
-	for office, c := range map[string]struct {
-		path, host string
-		body       map[string]any
-	}{
-		"kol":    {"/kols", kolHost, map[string]any{"account": " " + name + " ", "name": "新人 100%", "fans_base": 12000}},
-		"review": {"/reviewers", reviewHost, map[string]any{"account": name, "name": "新人 100%"}},
-	} {
-		out := admin("POST", c.path, c.body, http.StatusCreated)
+	refused := func(method, path string, body any, field string) {
+		t.Helper()
+		e.refused(call{method: method, path: "/api/v1/admin" + path, token: boss.token, body: body}, field)
+	}
+	account := e.uniqueName("new")
+	for office, c := range map[string]struct{ path, host string }{"kol": {"/kols", kolHost}, "review": {"/reviewers", reviewHost}} {
+		body := map[string]any{"account": " " + account + " ", "name": " 新人 100% "}
+		out := admin("POST", c.path, body, http.StatusCreated)
 		password := out["password"].(string)
-		if out["url"] != "https://"+c.host || out["account"] != name || len(password) != 14 {
+		if out["url"] != "https://"+c.host || out["account"] != account || len(password) != 14 {
 			t.Fatalf("%s: %v", office, out)
 		}
-		m := &member{e: e, office: office, account: name, password: password, ip: "10.30.0.1"}
+		m := &member{e: e, office: office, account: account, password: password, ip: "10.30.0.1"}
 		m.enter("password")
-		st, body := e.do(call{method: "POST", path: "/api/v1/admin" + c.path, token: boss.token, body: c.body})
-		expectErr(t, st, body, http.StatusConflict, "ACCOUNT_TAKEN")
-		list := e.raw(call{method: "GET", path: "/api/v1/admin" + c.path, token: boss.token}).Body.String()
-		if !strings.Contains(list, name) || strings.Contains(list, password) {
-			t.Fatalf("%s: %s", office, list)
+		if code := errCode(admin("POST", c.path, body, http.StatusConflict)); code != "ACCOUNT_TAKEN" {
+			t.Fatalf("%s, the same account: %s", office, code)
 		}
-		for _, account := range []string{"", "ab", "Upper", "with space", "中文名字", strings.Repeat("a", 33)} {
-			c.body["account"] = account
-			if out := admin("POST", c.path, c.body, http.StatusBadRequest); out["error"].(map[string]any)["field"] != "account" {
-				t.Fatalf("account %q: %v", account, out)
-			}
+		list := admin("GET", c.path, nil, http.StatusOK)
+		if made := items(list)[0]; made["account"] != account || made["name"] != "新人 100%" || strings.Contains(fmt.Sprint(list), password) {
+			t.Fatalf("%s: %v", office, list)
 		}
-		c.body["account"], c.body["name"] = name+"x", " "
-		if out := admin("POST", c.path, c.body, http.StatusBadRequest); out["error"].(map[string]any)["field"] != "name" {
-			t.Fatalf("no name: %v", out)
+		for _, bad := range []string{"", "ab", "Upper", "with space", "中文名字", strings.Repeat("a", 33)} {
+			refused("POST", c.path, map[string]any{"account": bad, "name": "x"}, "account")
+		}
+		for _, bad := range []string{" ", strings.Repeat("字", 33)} {
+			refused("POST", c.path, map[string]any{"account": account + "x", "name": bad}, "name")
 		}
 	}
 
-	found := admin("GET", "/kols?q="+name, nil, http.StatusOK)["items"].([]any)
-	k := found[0].(map[string]any)
-	if len(found) != 1 || k["state"] != 1.0 || k["last_login_at"] != nil || k["fans_base"] != 12000.0 || k["posts"] != 0.0 || k["posts_hidden"] != false {
+	found := items(admin("GET", "/kols?q="+account, nil, http.StatusOK))
+	if len(found) != 1 {
 		t.Fatalf("found %v", found)
 	}
-	path := "/kols/" + k["id"].(string)
-	k = admin("PATCH", path, map[string]any{"name": " 改名 ", "bio": " 简介 ", "fans_base": 3}, http.StatusOK)
-	if page := e.kolPage(k["id"].(string), ""); k["name"] != "改名" || k["bio"] != "简介" || page["name"] != "改名" || page["fans"] != 3.0 {
-		t.Fatalf("changed to %v, shown as %v", k, page)
+	id := found[0]["id"].(string)
+	path := "/kols/" + id
+	want := map[string]any{"id": id, "account": account, "name": "新人 100%", "state": 1.0, "last_login_at": nil, "avatar_url": nil, "bio": "",
+		"fans_base": 0.0, "follows": 0.0, "posts": 0.0, "hide_posts": false}
+	if got := admin("GET", path, nil, http.StatusOK); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(found[0], want) {
+		t.Fatalf("a new KOL is %v, in the list %v, want %v", got, found[0], want)
 	}
-	if got := admin("GET", path, nil, http.StatusOK); fmt.Sprint(got) != fmt.Sprint(k) {
-		t.Fatalf("GET %v, PATCH %v", got, k)
+	if got := items(admin("GET", "/kols?q=n%25"+account[4:], nil, http.StatusOK)); len(got) != 0 {
+		t.Fatalf("a %% is a wildcard: %v", got)
 	}
-	// What is left out is not taken for empty or 0.
-	for field, body := range map[string]map[string]any{"bio": {"name": "x", "fans_base": 3}, "fans_base": {"name": "x", "bio": "x"}, "name": {"bio": "x", "fans_base": 3}} {
-		if out := admin("PATCH", path, body, http.StatusBadRequest); out["error"].(map[string]any)["field"] != field {
-			t.Fatalf("without %s: %v", field, out)
-		}
+	want["name"], want["bio"], want["fans_base"] = "改名", "简介", 3.0
+	if got := admin("PATCH", path, map[string]any{"name": " 改名 ", "bio": " 简介 ", "fans_base": 3}, http.StatusOK); !reflect.DeepEqual(got, want) {
+		t.Fatalf("changed to %v, want %v", got, want)
 	}
-	if items := admin("GET", "/kols?q=n%25"+name[4:], nil, http.StatusOK)["items"].([]any); len(items) != 0 {
-		t.Fatalf("a %% is a wildcard: %v", items)
+	if page := e.kolPage(e.createUser(), kolAccount{id: id}); page["name"] != "改名" || page["bio"] != "简介" || page["fans"] != 3.0 {
+		t.Fatalf("users see %v", page)
 	}
+	// What is left out is not taken for empty, 0 or false.
+	for _, field := range []string{"name", "bio", "fans_base"} {
+		body := map[string]any{"name": "x", "bio": "x", "fans_base": 3}
+		delete(body, field)
+		refused("PATCH", path, body, field)
+	}
+	refused("PUT", path+"/stopped", map[string]any{}, "stopped")
 
 	// Admins are not to be found or touched here, or one of them could lock out all the others.
-	for _, r := range admin("GET", "/reviewers?limit=100", nil, http.StatusOK)["items"].([]any) {
-		if r.(map[string]any)["id"] == boss.id {
+	for _, r := range e.walk(call{path: "/api/v1/admin/reviewers", token: boss.token}, 100) {
+		if r["id"] == boss.id {
 			t.Fatal("an admin is in the list")
 		}
 	}
 	admin("POST", "/reviewers/"+boss.id+"/reset", nil, http.StatusNotFound)
 	admin("PUT", "/reviewers/"+boss.id+"/stopped", map[string]bool{"stopped": true}, http.StatusNotFound)
-	for _, c := range [][2]string{{"GET", ""}, {"POST", "/reset"}, {"POST", "/avatar-upload"}, {"GET", "/stats?by=day"}} {
-		admin(c[0], "/kols/999999999"+c[1], nil, http.StatusNotFound)
-		admin(c[0], "/kols/x"+c[1], nil, http.StatusNotFound)
+	for _, id := range []string{"999999999", "x"} {
+		admin("GET", "/kols/"+id, nil, http.StatusNotFound)
+		admin("PATCH", "/kols/"+id, map[string]any{"name": "x", "bio": "", "fans_base": 0}, http.StatusNotFound)
+		admin("PUT", "/kols/"+id+"/stopped", map[string]bool{"stopped": true}, http.StatusNotFound)
 	}
-	if out := admin("PUT", path+"/stopped", map[string]any{}, http.StatusBadRequest); out["error"].(map[string]any)["field"] != "stopped" {
-		t.Fatalf("stopped is missing: %v", out)
-	}
-	e.expectIn("review", reviewer.token)
 }
 
 // An admin changes a KOL's picture through the transcoder, as the KOL does.
@@ -103,165 +103,18 @@ func TestRule_AdminSetsAvatar(t *testing.T) {
 	_, png := samples(t)
 	k, boss := we.newKol(), we.newStaff("admin")
 	up := we.staffDo("admin", boss, "POST", "/kols/"+k.id+"/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)
-	we.uploadAll([]string{up["token"].(string)}, png, "")
-	a, b := we.staffDo("admin", boss, "GET", "/kols/"+k.id, nil, http.StatusOK)["avatar_url"], we.kolPage(k.id, "")["avatar_url"]
+	if rec := we.upload(up["token"].(string), png); rec.Code != http.StatusNoContent {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	a, b := we.staffDo("admin", boss, "GET", "/kols/"+k.id, nil, http.StatusOK)["avatar_url"], we.kolPage(we.createUser(), k)["avatar_url"]
 	if a == nil || a != b || we.picture(a) == nil {
 		t.Fatalf("avatar %v for the admin, %v for users", a, b)
 	}
 }
 
-// AC105, and what each figure counts: a folder once, at the time it was first sent in, with the verdict that stands now.
-func TestAC105_StatsCountFolderOnce(t *testing.T) {
-	e := newEnv(t)
-	boss, k, u := e.newStaff("admin"), e.newKol(), e.createUser()
-	e.exec(`UPDATE kols SET last_login_at = ? WHERE id = ?`, e.now, k.id)
-	stats := func(by string) []any {
-		t.Helper()
-		items := e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by="+by, nil, http.StatusOK)["items"].([]any)
-		own := e.kolDo(k, "GET", "/stats?by="+by, nil, http.StatusOK)["items"].([]any)
-		for i, it := range items {
-			mine, his := own[i].(map[string]any), it.(map[string]any)
-			for _, key := range []string{"from", "posts", "passed", "rejected", "fans", "saves"} {
-				if mine[key] != his[key] {
-					t.Fatalf("%s of %v: the KOL sees %v, the admin %v", key, his["from"], mine[key], his[key])
-				}
-			}
-			if _, ok := mine["grades"]; ok || his["grades"] == nil {
-				t.Fatalf("grades: the KOL sees %v, the admin %v", mine, his)
-			}
-		}
-		return items
-	}
-	// posts passed rejected [grades] fans saves of the periods that have any.
-	show := func(items []any) string {
-		var out []string
-		for _, it := range items {
-			f := it.(map[string]any)
-			if s := fmt.Sprint(f["posts"], f["passed"], f["rejected"], f["grades"], f["fans"], f["saves"]); s != "0 0 0 [0 0 0 0] 0 0" {
-				out = append(out, fmt.Sprint(f["from"], ": ", s))
-			}
-		}
-		return strings.Join(out, "; ")
-	}
-	expect := func(when, want string) {
-		t.Helper()
-		if got := show(stats("day")); got != want {
-			t.Fatalf("%s:\n%s, want\n%s", when, got, want)
-		}
-	}
-	at := func(s string) {
-		t.Helper()
-		var err error
-		if e.now, err = time.ParseInLocation("2006-01-02 15:04", s, time.FixedZone("", 8*3600)); err != nil {
-			t.Fatal(err)
-		}
-		e.now = e.now.UTC()
-	}
-	send := func() string {
-		f := e.kolFolder(k, "f")
-		e.kolPost(k, f, "t", 0, 0)
-		return f
-	}
-	// 2026-12-27 is a Sunday. In Beijing the day ends at 16:00 UTC.
-	at("2026-12-27 23:59")
-	a := send()
-	expect("sent in", "2026-12-27: 1 0 0 [0 0 0 0] 0 0")
-	at("2026-12-28 00:00")
-	b := send()
-	e.follow("PUT", k.id, e.discoverToken(u))
-	e.judge(a, 1)
-	e.judge(b, 0)
-	e.save(u.token, a)
-	expect("judged", "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-27: 1 1 0 [1 0 0 0] 0 0")
-
-	at("2026-12-29 10:00")
-	e.edit(k, e.postOf(a), "x", 0, 0)
-	e.judge(a, 0) // the post stands as it was
-	e.addVideo(a, "v", 5)
-	e.judge(a, 0)
-	e.edit(k, e.postOf(b), "x", 0, 0)
-	expect("edited, videos added, sent in again", "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-27: 1 1 0 [1 0 0 0] 0 0")
-	e.judge(b, 3)
-	e.repost(k, a)
-	expect("passed the second time, posted again", "2026-12-28: 1 1 0 [0 0 1 0] 1 1; 2026-12-27: 1 1 0 [1 0 0 0] 0 0")
-	e.pass(a)
-	e.change(b, 2)
-	expect("another grade", "2026-12-28: 1 1 0 [0 1 0 0] 1 1; 2026-12-27: 1 1 0 [0 0 0 1] 0 0")
-	e.change(b, 0)
-	expect("taken down", "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-27: 1 1 0 [0 0 0 1] 0 0")
-
-	// Weeks begin on Monday, the 28th; months are calendar months.
-	if got, want := show(stats("week")), "2026-12-28: 1 0 1 [0 0 0 0] 1 1; 2026-12-21: 1 1 0 [0 0 0 1] 0 0"; got != want {
-		t.Fatalf("weeks %s, want %s", got, want)
-	}
-	if got, want := show(stats("month")), "2026-12-01: 2 1 1 [0 0 0 1] 1 1"; got != want {
-		t.Fatalf("months %s, want %s", got, want)
-	}
-	all := func(query string) string {
-		t.Helper()
-		out := e.staffDo("admin", boss, "GET", "/stats?"+query, nil, http.StatusOK)
-		for _, it := range out["items"].([]any) {
-			if it := it.(map[string]any); it["id"] == k.id {
-				if it["name"] != "KOL "+k.account || it["from"] != out["from"] {
-					t.Fatalf("%v", it)
-				}
-				return out["from"].(string) + "|" + show([]any{it})
-			}
-		}
-		t.Fatalf("the KOL is not in %v", out)
-		return ""
-	}
-	for query, want := range map[string]string{
-		"by=day": "2026-12-29|", "by=day&back=1": "2026-12-28|2026-12-28: 1 0 1 [0 0 0 0] 1 1", "by=week&back=1": "2026-12-21|2026-12-21: 1 1 0 [0 0 0 1] 0 0",
-		"by=month": "2026-12-01|2026-12-01: 2 1 1 [0 0 0 1] 1 1", "by=month&back=12": "2025-12-01|",
-	} {
-		if got := all(query); got != want {
-			t.Errorf("%s: %s, want %s", query, got, want)
-		}
-	}
-	for _, query := range []string{"", "by=year", "by=day&back=x", "by=day&back=-1", "by=day&back=1000"} {
-		e.staffDo("admin", boss, "GET", "/stats?"+query, nil, http.StatusBadRequest)
-	}
-	e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by=year", nil, http.StatusBadRequest)
-	e.kolDo(k, "GET", "/stats", nil, http.StatusBadRequest)
-	if n := len(stats("day")); n != 14 {
-		t.Fatalf("%d days", n)
-	}
-	if n := len(stats("month")); n != 12 || stats("month")[11].(map[string]any)["from"] != "2026-01-01" {
-		t.Fatalf("%d months", n)
-	}
-}
-
-// Deleting what was judged changes no figure and no record.
-func TestRule_VerdictsOutliveFolder(t *testing.T) {
-	e := newEnv(t)
-	boss, k := e.newStaff("admin"), e.newKol()
-	f := e.kolFolder(k, "gone")
-	e.kolPost(k, f, "t", 0, 0)
-	e.judge(f, 0)
-	stats := func() string {
-		t.Helper()
-		return fmt.Sprint(e.staffDo("admin", boss, "GET", "/kols/"+k.id+"/stats?by=day", nil, http.StatusOK)["items"].([]any)[0])
-	}
-	before := stats()
-	if !strings.Contains(before, "rejected:1") {
-		t.Fatal(before)
-	}
-	e.deletePost(k, f)
-	e.kolDo(k, "DELETE", "/folders/"+f, nil, http.StatusNoContent)
-	if after := stats(); after != before {
-		t.Fatalf("figures %s, before %s", after, before)
-	}
-	v := e.desk("GET", "/verdicts?q="+k.account, nil, http.StatusOK)["items"].([]any)[0].(map[string]any)
-	if v["folder_id"] != nil || v["folder"] != nil || v["text"] != "t" || v["reason"] != "画质差" {
-		t.Fatalf("the record %v", v)
-	}
-	e.desk("GET", "/folders/"+f, nil, http.StatusNotFound)
-}
-
-// internet makes every named domain reach this server and all others dead.
+// internet makes the named domains reach this server and all others dead.
 func (e *env) internet(hosts ...string) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { e.h.ServeHTTP(w, r) }))
+	srv := httptest.NewTLSServer(e.h)
 	old := http.DefaultTransport
 	http.DefaultTransport = &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // cmd/admin tests what a bad certificate does
@@ -269,7 +122,7 @@ func (e *env) internet(hosts ...string) {
 			if host, _, _ := net.SplitHostPort(addr); !slices.Contains(hosts, host) {
 				return nil, &net.DNSError{Err: "no such host", Name: addr, IsNotFound: true}
 			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 		},
 	}
 	e.t.Cleanup(func() { http.DefaultTransport = old; srv.Close() })
@@ -279,185 +132,164 @@ func (e *env) internet(hosts ...string) {
 func TestAC106_DomainPage(t *testing.T) {
 	e := newEnv(t)
 	boss := e.newStaff("admin")
-	show := func() string {
+	expect := func(when string, want ...string) {
 		t.Helper()
-		var out []string
+		var got []string
 		for _, it := range e.staffDo("admin", boss, "GET", "/domains", nil, http.StatusOK)["items"].([]any) {
 			it := it.(map[string]any)
-			out = append(out, fmt.Sprint(it["key"], " ", it["now"], " ", it["spare"], " ", it["adopted"]))
+			got = append(got, fmt.Sprint(it["key"], " ", it["now"], " ", it["spare"], " ", it["adopted"]))
 		}
-		return strings.Join(out, "\n")
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s:\n%s, want\n%s", when, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
-	want := func(drive, spareDrive, find, spareFind, static, mail, spareMail string, adopted ...bool) string {
-		return fmt.Sprintf("drive %s [%s] %v\nfind %s [%s] %v\nstatic %s <nil> %v\nvideo %s <nil> %v\nmail %s [%s] %v",
-			drive, spareDrive, adopted[0], find, spareFind, adopted[1], static, adopted[2], videoHost, adopted[3], mail, spareMail, adopted[4])
-	}
-	first := want(driveHost, driveHost2, findHost, findHost2, staticHost, helpMail, "help@example.org", true, true, true, true, true)
-	if got := show(); got != first {
-		t.Fatalf("domains\n%s, want\n%s", got, first)
-	}
-	set := func(key, to string, code int) string {
+	set := func(key, to string, want int) string {
 		t.Helper()
-		return errCode(e.staffDo("admin", boss, "PUT", "/domains/"+key, map[string]string{"to": to}, code))
+		return errCode(e.staffDo("admin", boss, "PUT", "/domains/"+key, map[string]string{"to": to}, want))
 	}
+	refresh := func() {
+		t.Helper()
+		if err := e.domains.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const otherMail = "help@example.org"
+	first := []string{"drive " + driveHost + " [" + driveHost2 + "] true", "find " + findHost + " [" + findHost2 + "] true", "static " + staticHost + " <nil> true",
+		"video " + videoHost + " <nil> true", "mail " + helpMail + " [" + otherMail + "] true"}
+	expect("at first", first...)
+
 	e.internet("static2.test")
 	for _, c := range []struct {
-		key, to, code string
-		status        int
+		key, to string
+		status  int
+		code    string
 	}{
-		{"drive", "drive-c.test", "INVALID_ARGUMENT", 400}, {"drive", "", "INVALID_ARGUMENT", 400}, {"find", "https://" + findHost2, "INVALID_ARGUMENT", 400},
-		{"mail", "someone@example.com", "INVALID_ARGUMENT", 400}, {"static", "https://static2.test", "INVALID_ARGUMENT", 400}, {"backup", "x.test", "NOT_FOUND", 404},
-		{"drive", driveHost2, "NOT_REACHABLE", 409}, {"find", findHost2, "NOT_REACHABLE", 409}, {"video", "dead.test", "NOT_REACHABLE", 409},
+		{"drive", "drive-c.test", 400, "INVALID_ARGUMENT"}, {"drive", "", 400, "INVALID_ARGUMENT"}, {"find", "https://" + findHost2, 400, "INVALID_ARGUMENT"},
+		{"mail", "someone@example.com", 400, "INVALID_ARGUMENT"}, {"static", "https://static2.test", 400, "INVALID_ARGUMENT"}, {"backup", "x.test", 404, "NOT_FOUND"},
+		{"drive", driveHost2, 409, "NOT_REACHABLE"}, {"find", findHost2, 409, "NOT_REACHABLE"}, {"video", "dead.test", 409, "NOT_REACHABLE"},
 	} {
-		if got := set(c.key, c.to, c.status); got != c.code {
-			t.Errorf("%s to %q: %s, want %s", c.key, c.to, got, c.code)
+		if code := set(c.key, c.to, c.status); code != c.code {
+			t.Errorf("%s to %q: %s, want %s", c.key, c.to, code, c.code)
 		}
 	}
-	if got := show(); got != first {
-		t.Fatalf("after nothing but refusals\n%s", got)
-	}
+	refresh()
+	expect("after nothing but refusals", first...)
+
 	e.internet("static2.test", driveHost2, findHost2)
-	set("static", "Static2.test", http.StatusNoContent)
+	set("static", " Static2.test ", http.StatusNoContent)
 	set("drive", driveHost2, http.StatusNoContent)
-	set("mail", "help@example.org", http.StatusNoContent)
-	if got, want := show(), want(driveHost2, driveHost, findHost, findHost2, "static2.test", "help@example.org", helpMail, false, true, false, true, false); got != want {
-		t.Fatalf("before the service has looked\n%s, want\n%s", got, want)
-	}
-	if err := e.domains.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	set("mail", otherMail, http.StatusNoContent)
+	expect("before the service has looked", "drive "+driveHost2+" ["+driveHost+"] false", "find "+findHost+" ["+findHost2+"] true", "static static2.test <nil> false",
+		"video "+videoHost+" <nil> true", "mail "+otherMail+" ["+helpMail+"] false")
+	refresh()
 	set("find", findHost2, http.StatusNoContent)
-	if err := e.domains.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := show(), want(driveHost2, driveHost, findHost2, findHost, "static2.test", "help@example.org", helpMail, true, true, true, true, true); got != want {
-		t.Fatalf("after it has\n%s, want\n%s", got, want)
-	}
-	lines := func() string { return e.text(`SELECT COUNT(*) FROM logs WHERE staff_id = ?`, boss.id) }
-	before := lines()
-	if set("find", findHost2, http.StatusNoContent); lines() != before {
-		t.Fatal("a line about a change that was none")
-	}
-	if got := e.staffDo("review", boss, "GET", "/queue", nil, http.StatusUnauthorized); got == nil {
-		t.Fatal("no answer")
-	}
+	refresh()
+	expect("after it has", "drive "+driveHost2+" ["+driveHost+"] true", "find "+findHost2+" ["+findHost+"] true", "static static2.test <nil> true",
+		"video "+videoHost+" <nil> true", "mail "+otherMail+" ["+helpMail+"] true")
 	if find := e.desk("GET", "/queue", nil, http.StatusOK)["find"]; find != "https://"+findHost2 {
 		t.Fatalf("the desk frames %v", find)
+	}
+	set("find", findHost2, http.StatusNoContent) // it is so already
+	if n := e.text(`SELECT COUNT(*) FROM logs WHERE staff_id = ?`, boss.id); n != "4" {
+		t.Fatalf("%s lines about four changes", n)
 	}
 }
 
 // AC107: what is done in the two offices is in one book, one line each, and what fails is not.
 func TestAC107_LogWithWrite(t *testing.T) {
 	e := newEnv(t)
-	boss, k := e.newStaff("admin"), e.newKol()
-	reviewer := e.newStaff("review")
-	f, g := e.kolFolder(k, "《书》"), e.folderOfPost(e.published(k))
-	v := e.addVideo(g, "片子", 3)
-	e.kolPost(k, f, "t", 0, 0)
+	boss, other, k := e.newStaff("admin"), e.newStaff("review"), e.newKol()
+	kol, account := "KOL "+k.account, k.account+"b"
+	f := e.kolFolder(k, "《书》")
+	e.addVideo(k, f, "v", 5)
+	bad := e.addVideo(k, f, "w", 5)
+	e.send(k, f)
+	online, videos := e.published(k, "片子")
 	e.internet("static2.test")
-	newest := func() (n int, line string) {
-		t.Helper()
-		n = int(e.parseUint(e.text(`SELECT COUNT(*) FROM logs`)))
-		it := e.staffDo("admin", boss, "GET", "/log?limit=1", nil, http.StatusOK)["items"].([]any)[0].(map[string]any)
-		if it["at"] != rfc(e.now) {
-			t.Fatalf("at %v", it)
-		}
-		return n, fmt.Sprint(it["who"], " ", it["what"])
-	}
-	kol := "KOL " + k.account
+
 	var secrets []string
-	e.staffDo("admin", boss, "POST", "/kols/"+k.id+"/avatar-upload", nil, http.StatusOK) // so that there is a line
-	version := func(folder string) any { return e.item(folder)["version"] }
-	for _, c := range []struct {
-		s            staffAccount
-		method, path string
-		body         func() any
-		want         int
-		line         string
-	}{
-		{boss, "POST", "/kols", func() any { return map[string]any{"account": k.account + "b", "name": "小明"} }, 201, "创建 KOL 小明（" + k.account + "b）"},
-		{boss, "POST", "/kols", func() any { return map[string]any{"account": k.account + "b", "name": "小明"} }, 409, ""},
-		{boss, "PATCH", "/kols/" + k.id, func() any { return map[string]any{"name": kol, "bio": "", "fans_base": 5} }, 200, "修改 KOL " + kol + " 的资料，冷启动粉丝 5"},
-		{boss, "PATCH", "/kols/999999999", func() any { return map[string]any{"name": "x", "bio": "", "fans_base": 5} }, 404, ""},
-		{boss, "POST", "/kols/" + k.id + "/avatar-upload", nil, 200, "上传 KOL " + kol + " 的新头像"},
-		{boss, "POST", "/kols/999999999/avatar-upload", nil, 404, ""},
-		{boss, "POST", "/kols/" + k.id + "/reset", nil, 200, "重置 KOL " + kol + " 的密码和二步验证"},
-		{boss, "POST", "/kols/999999999/reset", nil, 404, ""},
-		{boss, "POST", "/reviewers", func() any { return map[string]any{"account": k.account, "name": "小红"} }, 201, "创建审核员 小红（" + k.account + "）"},
-		{boss, "POST", "/reviewers", func() any { return map[string]any{"account": k.account, "name": "小红"} }, 409, ""},
-		{boss, "POST", "/reviewers/" + reviewer.id + "/reset", nil, 200, "重置审核员 " + reviewer.name + " 的密码和二步验证"},
-		{boss, "PUT", "/domains/static", func() any { return map[string]any{"to": "static2.test"} }, 204, "换域名：图片换成 static2.test"},
-		{boss, "PUT", "/domains/static", func() any { return map[string]any{"to": "dead.test"} }, 409, ""},
-		{e.reviewer, "PUT", "/queue/" + f, func() any { return map[string]any{"version": version(f), "grade": 0, "reason": "画质差"} }, 204, "审核 " + kol + " 的《《书》》：不通过（画质差）"},
-		{e.reviewer, "PUT", "/queue/" + f, func() any { return map[string]any{"version": version(f), "grade": 1} }, 409, ""},
-		{e.reviewer, "POST", "/folders/" + f + "/again", func() any { return map[string]any{"version": version(f)} }, 204, "放回待审核 " + kol + " 的《《书》》"},
-		{e.reviewer, "POST", "/folders/" + f + "/again", func() any { return map[string]any{"version": version(f)} }, 409, ""},
-		{e.reviewer, "PUT", "/queue/" + f, func() any { return map[string]any{"version": version(f), "grade": 1} }, 204, "审核 " + kol + " 的《《书》》：夯"},
-		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 3} }, 204, "改等级 " + kol + " 的《f》：人上人"},
-		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": "old", "grade": 3} }, 409, ""},
-		{e.reviewer, "PUT", "/videos/" + v + "/verdict", func() any { return map[string]any{"reason": "x"} }, 204, "单个视频 " + kol + " 的《f》里的《片子》：不通过（x）"},
-		{e.reviewer, "PUT", "/videos/" + v + "/verdict", func() any { return map[string]any{"reason": "x"} }, 409, ""},
-		{e.reviewer, "PUT", "/videos/" + v + "/verdict", func() any { return map[string]any{"reason": nil} }, 204, "单个视频 " + kol + " 的《f》里的《片子》：恢复"},
-		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 0, "reason": "y"} }, 204, "下架 " + kol + " 的《f》：不通过（y）"},
-		{e.reviewer, "PUT", "/folders/" + g + "/verdict", func() any { return map[string]any{"version": version(g), "grade": 4} }, 204, "恢复 " + kol + " 的《f》：NPC"},
-		{boss, "PUT", "/kols/" + k.id + "/stopped", func() any { return map[string]any{"stopped": true, "hide_posts": true} }, 204, "停用 KOL " + kol + "（同时隐藏帖子）"},
-		{boss, "POST", "/kols/" + k.id + "/reset", nil, 409, ""},
-		{boss, "PUT", "/kols/" + k.id + "/stopped", func() any { return map[string]any{"stopped": false} }, 204, "恢复 KOL " + kol},
-		{boss, "PUT", "/reviewers/" + reviewer.id + "/stopped", func() any { return map[string]any{"stopped": true} }, 204, "停用审核员 " + reviewer.name},
-		{boss, "PUT", "/reviewers/" + reviewer.id + "/stopped", func() any { return map[string]any{"stopped": false} }, 204, "恢复审核员 " + reviewer.name},
-	} {
-		office := "review"
-		var body any
-		if c.body != nil {
-			body = c.body()
-		}
-		if c.s.id == boss.id {
-			office = "admin"
-		} else {
-			c.s = e.reviewer // sat down with the first version read above
-		}
+	// line is what the log says of the write, "" of one that fails.
+	expect := func(office string, s staffAccount, method, path string, body any, want int, line string) {
+		t.Helper()
 		e.now = e.now.Add(time.Second)
-		before := e.text(`SELECT COUNT(*) FROM logs`)
-		out := e.staffDo(office, c.s, c.method, c.path, body, c.want)
-		if p, ok := out["password"].(string); ok {
+		before := e.rows(`SELECT id FROM logs`)
+		if p, ok := e.staffDo(office, s, method, path, body, want)["password"].(string); ok {
 			secrets = append(secrets, p)
 		}
-		if c.line == "" {
-			if after := e.text(`SELECT COUNT(*) FROM logs`); after != before {
-				t.Errorf("%s %s failed, and %s lines became %s", c.method, c.path, before, after)
-			}
-			continue
-		}
-		if n, line := newest(); fmt.Sprint(n-1) != before || line != c.s.name+" "+c.line {
-			t.Errorf("%s %s: %s lines became %d, the last\n%s, want\n%s", c.method, c.path, before, n, line, c.s.name+" "+c.line)
+		more := e.rows(`SELECT id FROM logs`) - before
+		last := items(e.staffDo("admin", boss, "GET", "/log?limit=1", nil, http.StatusOK))[0]
+		if line == "" && more != 0 || line != "" && (more != 1 || last["who"] != s.name || last["what"] != line || last["at"] != at(e.now)) {
+			t.Errorf("%s %s: %d lines, the last\n%v, want\n%s", method, path, more, last, line)
 		}
 	}
-	all := fmt.Sprint(e.staffDo("admin", boss, "GET", "/log?limit=100", nil, http.StatusOK))
+	type body = map[string]any
+	admin := func(method, path string, b any, want int, line string) {
+		t.Helper()
+		expect("admin", boss, method, path, b, want, line)
+	}
+	desk := func(method, path string, b any, want int, line string) {
+		t.Helper()
+		expect("review", e.anyReviewer(), method, path, b, want, line)
+	}
+
+	admin("POST", "/kols", body{"account": account, "name": "小明"}, 201, "创建 KOL 小明（"+account+"）")
+	admin("POST", "/kols", body{"account": account, "name": "小明"}, 409, "")
+	admin("PATCH", "/kols/"+k.id, body{"name": kol, "bio": "", "fans_base": 5}, 200, "修改 KOL "+kol+" 的资料，冷启动粉丝 5")
+	admin("PATCH", "/kols/999999999", body{"name": "x", "bio": "", "fans_base": 5}, 404, "")
+	admin("POST", "/kols/"+k.id+"/avatar-upload", nil, 200, "上传 KOL "+kol+" 的新头像")
+	admin("POST", "/kols/999999999/avatar-upload", nil, 404, "")
+	admin("POST", "/reviewers", body{"account": account, "name": "小红"}, 201, "创建审核员 小红（"+account+"）")
+	admin("POST", "/reviewers", body{"account": account, "name": "小红"}, 409, "")
+	admin("POST", "/reviewers/"+other.id+"/reset", nil, 200, "重置审核员 "+other.name+" 的密码和二步验证")
+	admin("PUT", "/reviewers/"+other.id+"/stopped", body{"stopped": true}, 204, "停用审核员 "+other.name)
+	admin("POST", "/reviewers/"+other.id+"/reset", nil, 409, "")
+	admin("PUT", "/reviewers/"+other.id+"/stopped", body{"stopped": false}, 204, "恢复审核员 "+other.name)
+	admin("PUT", "/domains/static", body{"to": "static2.test"}, 204, "换域名：图片换成 static2.test")
+	admin("PUT", "/domains/static", body{"to": "dead.test"}, 409, "")
+
+	stamp := e.item(f)["stamp"]
+	desk("PUT", "/queue/"+f, body{"stamp": stamp, "grade": 0, "reason": "画质差"}, 204, "审核 "+kol+" 的《《书》》：不通过（画质差）")
+	desk("PUT", "/queue/"+f, body{"stamp": stamp, "grade": 1}, 409, "")
+	refusal := "/verdicts/" + e.refusal(f)["id"].(string)
+	desk("POST", refusal+"/undo", nil, 204, "撤回 "+kol+" 的《《书》》的不通过，放回队列")
+	desk("POST", refusal+"/undo", nil, 409, "")
+	desk("PUT", "/queue/"+f, body{"stamp": e.item(f)["stamp"], "grade": 1, "videos": body{bad: "花屏"}}, 204, "审核 "+kol+" 的《《书》》：顶级，其中 1 个视频不通过")
+	desk("PUT", "/posts/"+online+"/grade", body{"grade": 2}, 204, "改等级 "+kol+" 的《folder》：人上人")
+	desk("PUT", "/posts/"+online+"/grade", body{"grade": 4}, 400, "")
+	desk("PUT", "/videos/"+videos[0]+"/verdict", body{"reason": "花屏"}, 204, "把 "+kol+" 的《folder》里的《片子》判为不通过：花屏")
+	desk("PUT", "/videos/"+videos[0]+"/verdict", body{"reason": "花屏"}, 409, "")
+	desk("PUT", "/videos/"+videos[0]+"/verdict", body{"reason": nil}, 204, "把 "+kol+" 的《folder》里的《片子》放回")
+	desk("PUT", "/posts/"+online+"/down", body{"reason": "侵权"}, 204, "下架 "+kol+" 的《folder》：侵权")
+	desk("PUT", "/posts/"+online+"/down", body{"reason": "侵权"}, 409, "")
+	desk("PUT", "/posts/"+online+"/down", body{"reason": nil}, 204, "恢复 "+kol+" 的《folder》")
+
+	admin("POST", "/kols/"+k.id+"/reset", nil, 200, "重置 KOL "+kol+" 的密码和二步验证")
+	admin("PUT", "/kols/"+k.id+"/stopped", body{"stopped": true, "hide_posts": true}, 204, "停用 KOL "+kol+"（同时隐藏帖子）")
+	admin("POST", "/kols/"+k.id+"/reset", nil, 409, "")
+	admin("PUT", "/kols/"+k.id+"/stopped", body{"stopped": false}, 204, "恢复 KOL "+kol)
+	admin("PUT", "/kols/"+k.id+"/stopped", body{"stopped": true}, 204, "停用 KOL "+kol)
+	admin("PUT", "/kols/999999999/stopped", body{"stopped": true}, 404, "")
+
+	log := func(query string) []map[string]any {
+		t.Helper()
+		return items(e.staffDo("admin", boss, "GET", "/log?limit=100"+query, nil, http.StatusOK))
+	}
+	if len(secrets) != 4 {
+		t.Fatalf("%d passwords", len(secrets))
+	}
+	all := fmt.Sprint(log(""))
 	for _, s := range append(secrets, boss.token, e.reviewer.token) {
 		if strings.Contains(all, s) {
 			t.Errorf("%s is in the log", s)
 		}
 	}
-	if len(secrets) != 4 {
-		t.Errorf("%d passwords", len(secrets))
-	}
-	for query, want := range map[string]int{"小红": 1, e.reviewer.name: 9, k.account + "b": 1, k.account + "%25": 0} {
-		if got := len(e.staffDo("admin", boss, "GET", "/log?limit=100&q="+query, nil, http.StatusOK)["items"].([]any)); got != want {
+	for query, want := range map[string]int{e.reviewer.name: 9, account: 2, other.name: 3, k.account + "%25": 0} {
+		if got := len(log("&q=" + query)); got != want {
 			t.Errorf("%q found %d lines, want %d", query, got, want)
 		}
 	}
-}
-
-// The transcoder opens files from outside. Whoever breaks into it reads no password, no secret of a phone and no verdict,
-// and deletes nothing. All other tests with a transcoder show that the rights it has are enough.
-func TestRule_TranscoderGrants(t *testing.T) {
-	we := newWorkerEnv(t)
-	for _, q := range []string{
-		`SELECT password_hash FROM kols`, `SELECT totp_secret FROM kols`, `SELECT * FROM kols`, `UPDATE kols SET stopped = 1`, `DELETE FROM posts`, `DELETE FROM videos`,
-		`INSERT INTO posts (kol_id) VALUES (1)`, `SELECT 1 FROM staff`, `SELECT 1 FROM verdicts`, `SELECT 1 FROM logs`, `SELECT 1 FROM users`, `SELECT 1 FROM domains`,
-	} {
-		if _, err := we.db.Exec(q); err == nil || !strings.Contains(err.Error(), "denied") {
-			t.Errorf("%s: %v", q, err)
-		}
+	e.exec(`INSERT INTO logs (what, created_at) VALUES ('创建管理员', ?)`, e.now)
+	if got := log("&q=服务器命令")[0]; got["who"] != "服务器命令" || got["what"] != "创建管理员" {
+		t.Errorf("a command on the server: %v", got)
 	}
 }

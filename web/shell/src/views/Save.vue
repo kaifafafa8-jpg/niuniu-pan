@@ -16,9 +16,9 @@ type Folder = { kol: { name: string }; video_count: number; videos: Video[] }
 const folder = ref<Folder>()
 const error = ref('')
 const gone = ref(false)
-// NOT_FOUND: the post was hidden or deleted while the feed still showed it (AC 9).
+// NOT_FOUND: the post was hidden or taken down while the feed still showed it (AC 9).
 function fail(e: unknown, text: string) {
-  gone.value = e instanceof ApiError && (e.code === 'NOT_FOUND' || e.code === 'NOT_SAVABLE')
+  gone.value = e instanceof ApiError && e.code === 'NOT_FOUND'
   error.value = gone.value ? '内容已下架，无法保存' : errorText(e, text)
 }
 async function load() {

@@ -26,9 +26,6 @@ func TestOSS(t *testing.T) {
 		}
 		q := r.URL.Query()
 		switch {
-		case r.Method == "PUT" && r.Header.Get("x-oss-copy-source") != "":
-			got = append(got, fmt.Sprintf("copy %s to %s", r.Header.Get("x-oss-copy-source"), r.URL.Path))
-			io.WriteString(w, `<CopyObjectResult><ETag>"x"</ETag></CopyObjectResult>`)
 		case r.Method == "PUT":
 			got = append(got, fmt.Sprintf("put %s %s %q %q", r.URL.Path, r.Header.Get("Content-Type"), r.Header.Get("Cache-Control"), body))
 		case r.Method == "POST" && q.Has("delete"):
@@ -64,9 +61,6 @@ func TestOSS(t *testing.T) {
 	if err := b.Put(ctx, "a/b.bin", strings.NewReader("data"), PictureType); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Copy(ctx, "a/b.bin", "c/d.bin"); err != nil {
-		t.Fatal(err)
-	}
 	if err := b.Delete(ctx, []string{"x", "y"}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +74,6 @@ func TestOSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `put /a/b.bin application/octet-stream "public, max-age=31536000, immutable" "data"
-copy /bucket/a/b.bin to /c/d.bin
 delete x
 delete y
 delete z

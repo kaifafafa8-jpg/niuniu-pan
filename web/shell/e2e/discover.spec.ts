@@ -91,6 +91,16 @@ test('Rule_发现页不在眼前就移出屏幕_里面的视频才会停', async
   expect(await edge()).toBe(390)
 })
 
+test('Rule_每次启动只加载一次发现页_先答到它的地址也一样', async ({ page, api }) => {
+  await openDiscover(page)
+  api.hold = call => (call === 'GET /me' ? page.waitForTimeout(300) : undefined)
+  let loads = 0
+  page.on('request', r => { if (r.url().startsWith(api.find)) loads++ })
+  await page.reload()
+  await expect(page.frameLocator('iframe').locator('h1')).toBeVisible()
+  expect(loads).toBe(1)
+})
+
 test('Rule_在文件夹里重新载入_返回到网盘', async ({ page, api }) => {
   const f = folder('家常菜合集', video('红烧肉.mp4'))
   api.folders = [f]
@@ -150,7 +160,7 @@ test('Rule_内容已下架_浮窗里不能保存', async ({ page, api }) => {
   api.published = [f]
   await say(page, { type: 'save', folder_id: f.id })
   await expect(go(page)).toBeEnabled()
-  api.fail = call => (call === 'POST /saves' ? [409, 'NOT_SAVABLE'] : undefined)
+  api.published = []
   await go(page).click()
   await expect(page.locator('.sheet')).toContainText('内容已下架，无法保存')
   await expect(go(page)).toBeDisabled()
@@ -283,6 +293,21 @@ test('AC55_新视频有红点_播放页也有_回来还在_下次打开就没有
   await names(page).click()
   await expect(page.locator('.cards li')).toHaveCount(3)
   await expect(page.locator('.cards .new')).toHaveCount(0)
+})
+
+test('AC55_保存时还没有视频_之后的第一个视频是新的', async ({ page, api }) => {
+  const f = folder('家常菜合集')
+  api.published = [f]
+  await openSheet(page, f)
+  await go(page).click()
+  await go(page).getByText('立即查看').click()
+  await expect(page.locator('.rows .muted')).toHaveText('0 个视频')
+  f.videos.push(newVideo('红烧肉.mp4'))
+  await tab(page, '发现')
+  await tab(page, '网盘')
+  await expect(page.locator('.rows .muted')).toHaveText('1 个视频有更新')
+  await names(page).click()
+  await expect(page.locator('.cards .new')).toHaveText('红烧肉.mp4')
 })
 
 test('AC55_列表还没刷新就再点进去_也没有红点', async ({ page, api }) => {

@@ -1,23 +1,38 @@
 export type Me = {
   id: string; account: string; name: string; bio: string; avatar_url: string | null; fans_base: number; fans: number
+  find: string // where 发现 is now, https://find.example
 }
 
-export type Folder = { id: string; name: string; post_id: string | null; created_at: string }
-
-// reason: why a reviewer turned it down, only in status 6.
+// status: 1 uploading, 2 processing, 3 passed, 4 failed, 5 not judged yet, 6 refused by a reviewer, and reason says why.
 export type KolVideo = {
   id: string; title: string; duration_sec: number | null; cover_url: string | null; status: number; size_bytes: number
   created_at: string; reason: string | null
 }
-export const videoStatus: Record<number, string> = { 1: '上传中', 2: '转码中', 3: '可播放', 4: '失败', 5: '未审核', 6: '不通过' }
 
-export type KolPost = {
-  id: string; text: string; media_type: number; image_small_urls: string[]; video_url: string | null
-  folder: { id: string; name: string }; published_at: string | null; pinned: boolean; status: number
-  // The last edit, while its new files are uploaded (1), processed (2) or reviewed (4), or after they failed (3) or were
-  // turned down (7). Until it has passed, everything above is the version readers still see.
-  edit_status: number | null
-  // Why a reviewer turned down the post (status 7) or its last edit (edit_status 7).
-  reason: string | null
+export const lists = { draft: '草稿', waiting: '待审核', rejected: '未通过', published: '已发布', hidden: '已隐藏' }
+export type List = keyof typeof lists
+export type Counts = Record<List, { count: number; red: boolean }>
+// The videos of a post, on its page.
+export const tabs = { live: '已通过', todo: '待提交', waiting: '待审核', refused: '未通过', failed: '处理失败' }
+export type Tab = keyof typeof tabs
+
+// What the KOL wrote, as saved once. status: 1 its files are being uploaded, 2 processed, 3 one is broken, 4 all there.
+// null in the place of a file: it has not arrived.
+export type Version = {
+  status: number; text: string; media_type: number
+  image_urls: (string | null)[]; image_small_urls: (string | null)[]; video_url: string | null
 }
-export const postStatus: Record<number, string> = { 1: '上传中', 2: '处理中', 3: '失败', 4: '待审核', 5: '已发布', 6: '已隐藏', 7: '不通过' }
+// A post with its folder.
+export type KolPost = {
+  id: string; folder_name: string; list: List
+  live: Version | null // null: never online
+  draft: Version | null // saved since, or the first one
+  version: string // of what was saved last. Saving and sending in name it: nobody sends in what is not on the screen
+  reason: string | null; down_reason: string | null
+  sent_at: string | null // waits for a reviewer since then
+  // The server's four answers to: can it be sent in, and can it be judged.
+  uploading: boolean; own_failed: boolean; processing: boolean; nothing: boolean
+  hidden: boolean; pinned: boolean; saved_at: string; published_at: string | null
+  videos: { uploading: number; processing: number; failed: number; fresh: number; live: number; refused: number }
+}
+export const latest = (p: KolPost) => (p.draft ?? p.live)!

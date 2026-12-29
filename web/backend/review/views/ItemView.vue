@@ -4,32 +4,29 @@ import { duration, when } from '../../shared/format'
 import { grades } from '../../shared/grades'
 import { diff } from '../diff'
 import { keys } from '../keys'
-import { TOP, top } from '../queue'
-import { kinds, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
+import { labels, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
 import Player from './Player.vue'
 
 // All of one item on one screen: the post on the left, one thing of it large in the middle, its folder on the right, the
 // verdict at the bottom. Give it a :key, each item starts from its beginning. At the desk the number keys give the
-// verdict; elsewhere, where a post is only looked up, that would change what is online by accident. locked: not yet.
+// verdict, one for all of it; elsewhere, where a post is only looked up, they would change what is online by accident, and
+// each button changes one thing at once: grade 0 takes the post down. locked: not yet.
 const { item, before, desk, locked } = defineProps<{ item: Item; before?: Verdict['videos']; desk?: boolean; locked?: boolean }>()
-const emit = defineEmits<{ verdict: [Verdict]; mark: [id: string, reason: string | null] }>()
+const emit = defineEmits<{ verdict: [Verdict]; restore: []; mark: [id: string, reason: string | null] }>()
 defineSlots<{ left(): unknown; right(): unknown }>()
 
-// What is different from the last time. Where nothing waits there is nothing to compare: the last verdict may have been
-// about an edit that never came to stand here.
-const since = <T,>(change: T) => (item.kind ? change : null)
 // What there is to look at, in the order of the arrow keys: first what nobody has judged yet.
 type Thing = { key: string; change: string | null; picture?: Picture; film?: { url: string; poster: string | null }; video?: Video }
 const things = computed(() => {
   const all: Thing[] = [
-    ...item.pictures.map((picture, i) => ({ key: `p${i}`, change: since(picture.change), picture })),
-    ...(item.film ? [{ key: 'film', change: since(item.film.change), film: { url: item.film.url, poster: item.film.poster_url } }] : []),
-    ...item.videos.map(video => ({ key: video.id, change: since(video.change), film: { url: `/api/v1/review/hls/${video.id}.m3u8`, poster: video.cover_url }, video })),
+    ...item.pictures.map((picture, i) => ({ key: `p${i}`, change: picture.change, picture })),
+    ...(item.film ? [{ key: 'film', change: item.film.change, film: { url: item.film.url, poster: item.film.poster_url } }] : []),
+    ...item.videos.map(video => ({ key: video.id, change: video.change, film: { url: `/api/v1/review/hls/${video.id}.m3u8`, poster: video.cover_url }, video })),
   ]
   return [...all.filter(t => t.change !== 'same'), ...all.filter(t => t.change === 'same')]
 })
-const shown = ref(things.value[0]?.key)
-const thing = computed(() => things.value.find(t => t.key === shown.value))
+const shown = ref<string>()
+const thing = computed(() => things.value.find(t => t.key === shown.value) ?? things.value[0])
 const player = useTemplateRef('player')
 const words = useTemplateRef('words')
 
@@ -45,7 +42,7 @@ onMounted(async () => {
 })
 
 async function step(by: 1 | -1) {
-  const next = things.value[things.value.findIndex(t => t.key === shown.value) + by]
+  const next = things.value[things.value.indexOf(thing.value) + by]
   if (!next) return
   shown.value = next.key
   await nextTick()
@@ -57,12 +54,17 @@ const down = () => (below.value ? words.value!.scrollBy(0, words.value!.clientHe
 const side = (by: 1 | -1) => (player.value ? player.value.jump(by) : step(by))
 
 const marks = ref<Verdict['videos']>({ ...before })
-const why = (v: Video) => (v.id in marks.value ? marks.value[v.id] : v.reason)
+const why = (v: Video) => marks.value[v.id] ?? v.reason
 function mark(v: Video, reason: string | null) {
-  if (!desk) return emit('mark', v.id, reason)
-  if (reason === v.reason) delete marks.value[v.id]
-  else marks.value[v.id] = reason
+  if (!desk) emit('mark', v.id, reason)
+  else if (reason) marks.value[v.id] = reason
+  else delete marks.value[v.id]
 }
+// The desk judges what is not refused yet; elsewhere what nobody has judged yet is left to the desk.
+const markable = (v: Video) => v.status !== (desk ? 6 : 5)
+const unmarked = computed(() => item.videos.filter(v => !why(v)))
+// What goes online for the first time has at least one video to show.
+const mayPass = computed(() => item.grade !== null || unmarked.value.length > 0)
 
 // A key pressed twice, or a double click, must not judge what has only just appeared.
 let shownAt = performance.now()
@@ -70,6 +72,7 @@ const early = () => locked || performance.now() - shownAt < 400
 watch(() => locked, () => (shownAt = performance.now())) // the 回车 that ends the lock may have been meant for the last one too
 // The reasons take the place of the grades while one is asked for, for the whole item or for one video.
 const asking = ref<{ video?: Video }>()
+defineExpose({ asking })
 const own = ref<string | null>(null)
 const ownInput = useTemplateRef('ownInput')
 function ask(video?: Video) {
@@ -90,12 +93,13 @@ async function write() {
   await nextTick()
   ownInput.value!.focus()
 }
-const judge = (grade: number) => early() || emit('verdict', { grade, videos: marks.value })
-const toggle = (v: Video) => early() || (why(v) ? mark(v, null) : ask(v))
+const judge = (grade: number) => early() || !mayPass.value || emit('verdict', { grade, videos: marks.value })
+const toggle = (v: Video) => early() || !markable(v) || (why(v) ? mark(v, null) : ask(v))
 
 function digit(n: number) {
-  if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
-  if (desk && n < 6) n === 5 ? ask() : judge(n)
+  // While he writes his own reason, the numbered ones are not on the screen.
+  if (asking.value) return own.value !== null || (n === 6 ? write() : answer(reasons[n - 1]))
+  if (desk && n < 5) n === 4 ? ask() : judge(n)
 }
 keys({
   ...Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`Digit${n}`, () => digit(n)])),
@@ -110,42 +114,38 @@ function waited(iso: string) {
   const min = Math.max(1, Math.floor((Date.now() - Date.parse(iso)) / 60000))
   return min < 60 ? `${min} 分钟` : min < 1440 ? `${Math.floor(min / 60)} 小时` : `${Math.floor(min / 1440)} 天`
 }
-const parts = computed(() => (since(item.text_before) === null ? [{ text: item.text ?? '', change: null }] : diff(item.text_before!, item.text!)))
+const parts = computed(() => (item.text_before === null ? [{ text: item.text, change: null }] : diff(item.text_before, item.text)))
+function count(list: { change: string | null }[], gone: number) {
+  const n = list.filter(t => t.change === 'new').length
+  return [n && `+${n}`, gone && `−${gone}`].filter(Boolean).join(' ')
+}
+// What is different from the last verdict: in the post itself, and in all.
+const inPost = computed(() => {
+  const pictures = count(item.pictures, item.pictures_gone), films = count(item.film ? [item.film] : [], item.films_gone)
+  return [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, films && `短片 ${films}`].filter(Boolean)
+})
 const changes = computed(() => {
-  if (![...item.pictures, ...item.videos, item.film].some(t => t?.change) && item.text_before === null && !item.pictures_gone && !item.videos_gone.length) return ''
-  const count = (list: { change: string | null }[], gone: number) => {
-    const n = list.filter(t => t.change === 'new').length
-    return [n && `+${n}`, gone && `−${gone}`].filter(Boolean).join(' ')
-  }
-  const pictures = count(item.pictures, item.pictures_gone)
   const videos = count(item.videos, item.videos_gone.length)
-  const list = [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '帖子里的视频', videos && `文件夹里的视频 ${videos}`]
-  return list.filter(Boolean).join('，') || '没有，和上次一样'
+  return [...inPost.value, videos && `文件夹里的视频 ${videos}`].filter(Boolean).join('，') || '没有，和上次一样'
 })
-const time = computed(() => item.live?.published_at ?? item.publish_at)
-const everybody = computed(() => `谁都看不到${item.saves ? `，存过的 ${item.saves} 人也一样` : ''}`)
-// What 5 does, for this one. At the desk only what was sent in is turned down, and what is online stays.
-const no = computed(() =>
-  !desk || item.kind === 'repost' ? everybody.value
-    : item.kind === 'videos' ? '新视频不显示，帖子不变' : item.hidden ? '帖子照旧隐藏' : item.live ? '用户继续看旧版' : '用户看不到，KOL 看到原因')
+// Users read it as it stands here: pale beside what is to be judged.
+const known = computed(() => desk && item.online && !item.rejected && !inPost.value.length)
 
-// Elsewhere than at the desk, a verdict is about the post itself and not about what waits: a post that is online gets
-// another grade or is taken down, one that was turned down is put online, and the folder of one that is neither is closed
-// to those who have saved it.
-const refused = computed(() => item.status === 7)
-const state = computed(() => (item.live ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']
-  : refused.value ? '不通过，用户看不到' : item.status === null ? '帖子已删除' : '帖子还没通过'))
-const note = computed(() => {
-  if (desk) return item.rejected && `上次不通过：${blame.value}`
-  if (item.kind === 'edit') return '下面是等审核的新版，要到【待审核】里审。这里改的是线上的那版'
-  if (item.kind) return item.live ? '有新视频等审核，要到【待审核】里审' : '正在等审核，要到【待审核】里审'
-  if (item.live) return item.rejected ? `后来送审的没通过：${blame.value}。下面是线上的那版` : item.again && '有一次编辑没通过，可以放回待审核。下面是线上的那版'
-  const newer = item.status === 4 || (refused.value && !item.again)
-  return [item.rejected && `不通过：${blame.value}`, newer && 'KOL 在改新的一版，传好之前不审'].filter(Boolean).join('。')
+const time = computed(() => {
+  if (!desk) return item.published_at && `发布时间 ${when(item.published_at)}`
+  // Only new videos move it.
+  const moves = !item.published_at || unmarked.value.some(v => v.status === 5)
+  return `通过后的发布时间 ${when(moves ? item.waiting_since! : item.published_at!)}`
 })
-const blame = computed(() => item.rejected && `${item.rejected.reason}（${when(item.rejected.at)} ${item.rejected.by}）`)
-// One that is new since the last verdict waits for the desk.
-const markable = (v: Video) => desk || (item.live && v.change !== 'new')
+// What the red button does, for this one. At the desk only what was sent in is refused, and what is online stays.
+const no = computed(() => {
+  if (!desk) return `谁都看不到${item.saves ? `，保存过的 ${item.saves} 人也一样` : ''}`
+  if (item.online) return item.hidden ? '帖子照旧隐藏' : '用户继续看旧版'
+  return item.down_reason ? '帖子仍然下架' : '用户看不到，KOL 看到原因'
+})
+const state = computed(() => (item.online ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']
+  : item.down_reason ? '已下架，用户看不到' : '还没上线过'))
+const last = computed(() => item.rejected ?? item.refusal) // the refusal before this
 </script>
 
 <template>
@@ -154,25 +154,27 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <header>
         <img v-if="item.kol.avatar_url" v-picture="item.kol.avatar_url" alt="" />
         <b>{{ item.kol.name }}</b>
-        <span v-if="desk" class="tag kind">{{ kinds[item.kind!] }}</span>
+        <span v-if="desk" class="tag kind">{{ labels[item.label!] }}</span>
         <span v-if="desk" class="muted">等了 {{ waited(item.waiting_since!) }}</span>
         <span v-else class="tag">{{ state }}</span>
       </header>
-      <p v-if="note" class="err">{{ note }}</p>
-      <p v-if="desk && changes">改动：{{ changes }}</p>
+      <p v-if="last" class="err">{{ item.refusal?.undo === 'undone' ? '撤回了的' : '上次' }}不通过：{{ last.reason }}（{{ when(last.at) }} {{ last.by }}）</p>
+      <p v-if="!desk && item.waiting_since">正在等审核，要到【待审核】里审</p>
+      <p v-if="!desk && item.grade !== null && (item.waiting_since || last)">下面是上次通过的那一版</p>
+      <p v-if="desk && item.label !== 'new'">改动：{{ changes }}</p>
       <p v-if="item.videos_gone.length" class="gone" :title="item.videos_gone.join('、')">删掉的视频：{{ item.videos_gone.join('、') }}</p>
-      <p v-if="time" class="muted">{{ item.live ? '发布时间' : '通过后的发布时间' }} {{ when(time) }}</p>
-      <div ref="words" class="words" :class="{ old: desk && item.kind === 'videos' }" @scroll="measure">
+      <p v-if="time" class="muted">{{ time }}</p>
+      <div ref="words" class="words" :class="{ old: known }" @scroll="measure">
         <template v-for="(p, i) in parts" :key="i"><ins v-if="p.change === 'new'">{{ p.text }}</ins><del v-else-if="p.change === 'gone'">{{ p.text }}</del><template v-else>{{ p.text }}</template></template>
-        <span v-if="!item.text" class="muted">{{ item.status === null ? '（KOL 删掉了帖子，文件夹还在）' : '（没有正文）' }}</span>
+        <span v-if="!item.text" class="muted">（没有正文）</span>
       </div>
       <p v-if="below" class="more">正文还没完，按 ↓</p>
-      <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: desk && item.kind === 'videos', tight }">
-        <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: shown === `p${i}` }" @click="shown = `p${i}`">
-          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="since(p.change) === 'new'" class="flag">新</span>
+      <div v-if="item.pictures.length || item.film" class="thumbs" :class="{ old: known, tight }">
+        <button v-for="(p, i) in item.pictures" :key="i" :class="{ on: thing?.key === `p${i}` }" @click="shown = `p${i}`">
+          <img v-picture="p.small_url" :alt="`第 ${i + 1} 张`" /><span v-if="p.change === 'new'" class="flag">新</span>
         </button>
-        <button v-if="item.film" :class="{ on: shown === 'film' }" @click="shown = 'film'">
-          <img v-picture="item.film.poster_url" alt="视频" /><span class="flag">{{ since(item.film.change) === 'new' ? '新视频' : '视频' }}</span>
+        <button v-if="item.film" :class="{ on: thing?.key === 'film' }" @click="shown = 'film'">
+          <img v-picture="item.film.poster_url" alt="短片" /><span class="flag">{{ item.film.change === 'new' ? '新短片' : '短片' }}</span>
         </button>
       </div>
     </section>
@@ -183,7 +185,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <p v-else class="muted">这条只有文字，文件夹也是空的。</p>
       <div v-if="thing?.video" class="caption">
         <span>{{ thing.video.title }}<span v-if="why(thing.video)" class="err">　不通过：{{ why(thing.video) }}</span></span>
-        <button v-if="markable(thing.video)" @click="toggle(thing.video)">{{ why(thing.video) ? '撤回，这个视频可以' : '只是这个视频不通过' }}<kbd v-if="desk">V</kbd></button>
+        <button v-if="markable(thing.video)" @click="toggle(thing.video)">{{ !why(thing.video) ? '只是这个视频不通过' : desk ? '撤回，这个视频可以' : '放回这个视频' }}<kbd v-if="desk">V</kbd></button>
       </div>
     </section>
 
@@ -192,11 +194,13 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
       <ol>
         <!-- In the order of the arrow keys. The number is the place in the folder. -->
         <li v-for="{ video: v, change } in things.filter(t => t.video)" :key="v!.id">
-          <button :class="{ on: shown === v!.id, old: change === 'same', no: why(v!) }" @click="shown = v!.id">
+          <button :class="{ on: thing?.key === v!.id, old: change === 'same', no: why(v!) }" @click="shown = v!.id">
             <i>{{ item.videos.indexOf(v!) + 1 }}</i>
             <img v-if="v!.cover_url" v-picture="v!.cover_url" alt="" /><span v-else class="none">无封面</span>
             <span class="title" :title="v!.title">{{ v!.title }}</span>
             <span v-if="why(v!)" class="err">不通过</span>
+            <span v-else-if="v!.status === 3">已通过</span>
+            <span v-else-if="!desk">未审核</span>
             <span v-else-if="change === 'same'">上次看过</span>
             <span v-else-if="change === 'new'" class="fresh">新</span>
             <span class="length">{{ duration(v!.duration_sec) }}</span>
@@ -206,6 +210,7 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
     </section>
 
     <footer :class="{ asking }">
+      <p v-if="item.down_reason" class="err down">已下架：{{ item.down_reason }}</p>
       <div class="left"><slot v-if="!asking" name="left" /></div>
       <div v-if="asking" class="verdict">
         <p>{{ asking.video ? `只是「${asking.video.title}」` : '整条' }}<br />不通过，为什么？</p>
@@ -219,14 +224,16 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
         <button class="quiet" @click="asking = undefined">返回<kbd>Esc</kbd></button>
       </div>
       <div v-else class="verdict">
-        <button v-for="g in grades" :key="g.grade" class="grade" :disabled="locked || !desk && (item.live ? item.live.grade === g.grade : !refused || !!item.kind)" @click="judge(g.grade)">
-          <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
-          <small v-if="desk && g.grade === 1 && top >= TOP && item.live?.grade !== 1" class="err">今天已经 {{ top }} 个</small>
-          <small v-else>{{ item.live?.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
+        <template v-if="desk || item.grade !== null">
+          <button v-for="g in grades" :key="g.grade" class="grade" :class="{ was: desk && item.grade === g.grade }" :disabled="locked || !mayPass || !desk && item.grade === g.grade" @click="judge(g.grade)">
+            <b><kbd v-if="desk" class="lead">{{ g.grade }}</kbd>{{ g.name }}</b>
+            <small>{{ !mayPass ? '没有能看的视频' : item.grade === g.grade ? (desk ? '原来的等级' : '现在') : g.hours ? `+${g.hours} 小时` : '不加时间' }}</small>
+          </button>
+        </template>
+        <button v-if="desk || item.online" class="grade no" :disabled="locked" @click="ask()">
+          <b><kbd v-if="desk" class="lead">4</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
         </button>
-        <button class="grade no" :disabled="locked || !desk && refused" @click="ask()">
-          <b><kbd v-if="desk" class="lead">5</kbd>{{ desk ? '不通过' : '下架' }}</b><small>{{ no }}</small>
-        </button>
+        <button v-else-if="item.down_reason" class="grade restore" :disabled="locked" @click="early() || emit('restore')"><b>恢复</b><small>和下架前一样</small></button>
       </div>
       <div class="right"><slot v-if="!asking" name="right" /></div>
     </footer>
@@ -281,8 +288,9 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
 .item li .title ~ .err { color: var(--danger); }
 .item li .no .title { text-decoration: line-through; }
 
-.item footer { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto 1fr; gap: 16px; align-items: center; height: 72px; padding: 0 16px; border-top: 1px solid var(--line); }
+.item footer { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto 1fr; gap: 4px 16px; align-items: center; min-height: 72px; padding: 6px 16px; border-top: 1px solid var(--line); }
 .item footer.asking { background: var(--danger-ground); }
+.item .down { grid-column: 1 / -1; text-align: center; }
 .item .left { min-width: 0; }
 .item .right { text-align: right; }
 .item .verdict { display: flex; gap: 8px; align-items: center; }
@@ -291,13 +299,19 @@ const markable = (v: Video) => desk || (item.live && v.change !== 'new')
 .item .grade { min-width: 116px; padding: 5px 12px; line-height: 1.35; }
 .item .grade b, .item .grade small { display: block; }
 .item .grade b { font-size: 16px; }
-.item .grade small:not(.err) { color: var(--muted); }
-.item .grade.no { margin-left: 16px; border-color: var(--danger); color: var(--danger); }
+.item .grade small { color: var(--muted); }
+.item .grade.was { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); } /* pressing its key leaves the grade as it is */
+.item .grade.no, .item .grade.restore { margin-left: 16px; }
+.item .grade.no { border-color: var(--danger); color: var(--danger); }
 kbd { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--muted); font: 12px/16px inherit; text-align: center; }
 kbd.lead { margin: 0 6px 0 0; }
 
 @media (max-width: 1360px) {
   .item { grid-template-columns: 350px minmax(0, 1fr) 330px; }
   .item .grade { min-width: 96px; }
+  /* The question above its answers: beside them no room is left for it. */
+  .item .asking .verdict { flex-wrap: wrap; }
+  .item .verdict p { flex-basis: 100%; max-width: none; white-space: nowrap; text-overflow: ellipsis; }
+  .item .verdict br { display: none; }
 }
 </style>

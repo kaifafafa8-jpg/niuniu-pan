@@ -1,533 +1,242 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"database/sql/driver"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
-// v1.2-5: a tus creation that already carries data is refused, so every byte goes through the PATCH checks.
-func TestRule_UploadCreationWithDataRefused(t *testing.T) {
-	we := newWorkerEnv(t)
-	_, png := samples(t)
-	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
-	expectTusErr(t, we.tus("POST", "/files/", map[string]string{
-		"Upload-Length":   strconv.Itoa(len(png)),
-		"Upload-Metadata": "token " + base64.StdEncoding.EncodeToString([]byte(tokens[0])),
-		"Content-Type":    "application/offset+octet-stream",
-	}, png), http.StatusBadRequest, "INVALID_ARGUMENT")
+// The tus entry: who may upload what, and what becomes of an upload when something goes wrong.
+
+// begin starts an upload of so many bytes, which must be allowed, and returns its address.
+func (we *workerEnv) begin(token string, length int) string {
+	we.t.Helper()
+	w := we.create(token, length)
+	if w.Code != http.StatusCreated {
+		we.t.Fatalf("tus create = %d %s", w.Code, w.Body)
+	}
+	return w.Header().Get("Location")
 }
 
-// v1.2-5: a new upload for the same target replaces the unfinished one at once: the old one answers 404
-// to a query and to a chunk that would not finish it, while the new one is still under way.
+// pictures are a post with so many pictures to come: its id, its version and their upload tokens.
+func (we *workerEnv) pictures(k kolAccount, count int) (id, version string, tokens []string) {
+	we.t.Helper()
+	p, tokens := we.kolPost(k, "f", "", media.PostImages, count)
+	return p["id"].(string), p["version"].(string), tokens
+}
+
+func (we *workerEnv) versionStatus(version string) int {
+	we.t.Helper()
+	return int(we.parseUint(we.text(`SELECT status FROM versions WHERE id = ?`, version)))
+}
+
+// AC21: a token is good for one file of one version, up to the limit of its kind. The transcoder holds KOLs to it.
+func TestAC21_UploadTokensCarryPerFileLimits(t *testing.T) {
+	we := newWorkerEnv(t)
+	k := we.newKol()
+	key := sign.Key(testSignMaster, "upload")
+	for mediaType, limit := range map[int]int64{media.PostImages: 20 << 20, media.PostVideo: 50 << 20} {
+		count := map[int]int{media.PostImages: 9, media.PostVideo: 1}[mediaType]
+		p, tokens := we.kolPost(k, "f", "", mediaType, count)
+		if len(tokens) != count {
+			t.Fatalf("%d tokens for %d files", len(tokens), count)
+		}
+		for slot, token := range tokens {
+			want := sign.UploadClaims{Kind: sign.KindVersion, TargetID: p["version"].(string), Slot: slot, MaxBytes: limit, Exp: we.now.Unix() + 86400}
+			if c, err := sign.ParseUploadToken(key, token, we.now); err != nil || c != want {
+				t.Fatalf("token %d = %+v %v, want %+v", slot, c, err, want)
+			}
+		}
+		we.begin(tokens[0], int(limit))
+		expectTusErr(t, we.create(tokens[0], int(limit)+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
+		beyond := sign.UploadClaims{Kind: sign.KindVersion, TargetID: p["version"].(string), Slot: count, MaxBytes: 100, Exp: we.now.Unix() + 60}
+		expectTusErr(t, we.create(sign.UploadToken(key, beyond), 10), http.StatusNotFound, "NOT_FOUND")
+	}
+	expectTusErr(t, we.create(we.avatarToken(k), 2<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
+	video, up := we.kolVideo(k, we.kolFolder(k, "f"), "v", 1000)
+	expectTusErr(t, we.create(up["token"].(string), 1001), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
+	expectTusErr(t, we.create(we.coverToken(k, video), 20<<20+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
+}
+
+func TestRule_UploadToken(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, png := samples(t)
+	k := we.newKol()
+	id := we.kolFolder(k, "f")
+	video, up := we.kolVideo(k, id, "v", int64(len(mp4)))
+	token := up["token"].(string)
+
+	payload, sig, _ := strings.Cut(token, ".")
+	claims, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raised := strings.Replace(string(claims), fmt.Sprint(len(mp4)), fmt.Sprint(len(mp4)*10), 1)
+	expectTusErr(t, we.create(base64.RawURLEncoding.EncodeToString([]byte(raised))+"."+sig, len(mp4)*2), http.StatusForbidden, "SIGNATURE_INVALID")
+	expectTusErr(t, we.create("", 1), http.StatusForbidden, "SIGNATURE_INVALID")
+	metadata := "token " + base64.StdEncoding.EncodeToString([]byte(token))
+	expectTusErr(t, we.tus("POST", "/files/", map[string]string{"Upload-Defer-Length": "1", "Upload-Metadata": metadata}, nil),
+		http.StatusBadRequest, "INVALID_ARGUMENT")
+	// Bytes come by PATCH alone, where they are checked.
+	expectTusErr(t, we.tus("POST", "/files/", map[string]string{"Upload-Length": strconv.Itoa(len(mp4)), "Upload-Metadata": metadata,
+		"Content-Type": "application/offset+octet-stream"}, mp4), http.StatusBadRequest, "INVALID_ARGUMENT")
+
+	// Once it has expired, an upload that has begun cannot go on, nor be asked for, by whatever way.
+	loc := we.begin(token, len(mp4))
+	if w := we.patch(loc, 0, mp4[:100]); w.Code != http.StatusNoContent {
+		t.Fatalf("patch = %d %s", w.Code, w.Body)
+	}
+	we.now = we.now.Add(24 * time.Hour)
+	expectTusErr(t, we.create(token, len(mp4)), http.StatusForbidden, "SIGNATURE_INVALID")
+	for _, method := range []string{"PATCH", "HEAD"} {
+		header := map[string]string{"Upload-Offset": "100", "Content-Type": "application/offset+octet-stream"}
+		for _, path := range []string{mustPath(t, loc), mustPath(t, loc) + "/"} {
+			if w := we.tus(method, path, header, mp4[100:200]); w.Code != http.StatusForbidden {
+				t.Fatalf("%s %s after it expired = %d", method, path, w.Code)
+			}
+		}
+		header["X-HTTP-Method-Override"] = method
+		if w := we.tus("POST", mustPath(t, loc), header, mp4[100:200]); w.Code < 400 {
+			t.Fatalf("POST for %s after it expired = %d", method, w.Code)
+		}
+	}
+	we.now = we.now.Add(-24 * time.Hour)
+
+	// What a token is for must still be waiting for it.
+	we.mustUpload(token, mp4)
+	expectTusErr(t, we.create(token, len(mp4)), http.StatusConflict, "INVALID_STATE")
+	cover := we.coverToken(k, video)
+	we.becomes(video, post.VideoRefused)
+	expectTusErr(t, we.create(cover, 10), http.StatusConflict, "INVALID_STATE")
+	we.kolDo(k, "DELETE", "/videos/"+video, nil, http.StatusNoContent)
+	expectTusErr(t, we.create(token, len(mp4)), http.StatusNotFound, "NOT_FOUND")
+	expectTusErr(t, we.create(cover, 10), http.StatusNotFound, "NOT_FOUND")
+
+	id, _, tokens := we.pictures(k, 2)
+	we.mustUpload(tokens[0], png)
+	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")
+	we.edit(k, id, "", media.PostImages, keep(2, 0))
+	expectTusErr(t, we.create(tokens[1], len(png)), http.StatusNotFound, "NOT_FOUND")
+}
+
+// The pages that upload are the KOL's and the admin's, who sets avatars. A page of another origin may not even ask.
+func TestRule_UploadOrigins(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	_, _, tokens := we.pictures(we.newKol(), 1)
+	path := mustPath(t, we.begin(tokens[0], len(png)))
+	for origin, allowed := range map[string]bool{
+		"https://" + kolHost: true, "https://" + adminHost: true, "https://" + reviewHost: false, "https://" + driveHost: false,
+		"https://evil.test": false, "http://" + kolHost: false,
+	} {
+		want, status := "", http.StatusForbidden
+		if allowed {
+			want, status = origin, http.StatusOK
+		}
+		w := we.tus("OPTIONS", "/files/", map[string]string{"Origin": origin, "Access-Control-Request-Method": "POST"}, nil)
+		if w.Code != status || w.Header().Get("Access-Control-Allow-Origin") != want {
+			t.Fatalf("preflight from %s = %d %v", origin, w.Code, w.Header())
+		}
+		w = we.tus("HEAD", path, map[string]string{"Origin": origin}, nil)
+		if w.Header().Get("Access-Control-Allow-Origin") != want {
+			t.Fatalf("query from %s = %d %v", origin, w.Code, w.Header())
+		}
+		if exposed := w.Header().Get("Access-Control-Expose-Headers"); allowed && exposed != "Location, Upload-Offset, Upload-Length, Tus-Resumable" {
+			t.Fatalf("headers that a page may read: %q", exposed)
+		}
+	}
+}
+
+// There is one upload for each place: a new one takes the place of what has been begun, which is not found any more.
 func TestRule_NewUploadReplacesOld(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
-	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
-	old := we.create(tokens[0], len(png)).Header().Get("Location")
+	_, version, tokens := we.pictures(we.newKol(), 1)
+	old := we.begin(tokens[0], len(png))
 	if w := we.patch(old, 0, png[:10]); w.Code != http.StatusNoContent {
-		t.Fatalf("old upload = %d %s", w.Code, w.Body)
+		t.Fatalf("patch = %d %s", w.Code, w.Body)
 	}
-	c := we.create(tokens[0], len(png))
-	if c.Code != http.StatusCreated {
-		t.Fatalf("new upload = %d %s", c.Code, c.Body)
+	loc := we.begin(tokens[0], len(png))
+	if w := we.tus("HEAD", mustPath(t, old), nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("query for the old one = %d", w.Code)
 	}
-	if h := we.tus("HEAD", mustPath(t, old), nil, nil); h.Code != http.StatusNotFound {
-		t.Fatalf("HEAD old upload = %d, want 404", h.Code)
+	expectTusErr(t, we.patch(old, 10, png[10:]), http.StatusNotFound, "NOT_FOUND")
+	if w := we.patch(loc, 0, png); w.Code != http.StatusNoContent || we.versionStatus(version) != post.Complete {
+		t.Fatalf("the new one = %d %s, the version has status %d", w.Code, w.Body, we.versionStatus(version))
 	}
-	expectTusErr(t, we.patch(old, 10, png[10:20]), http.StatusNotFound, "NOT_FOUND")
-	if w := we.patch(c.Header().Get("Location"), 0, png); w.Code != http.StatusNoContent {
-		t.Fatalf("new upload = %d %s", w.Code, w.Body)
-	}
-	if st := we.postStatus(post["id"].(string)); st != 4 {
-		t.Fatalf("post status %d, want 4", st)
-	}
+	we.expectLocalEmpty("tus")
 }
 
-// A post goes in for review once every image is stored and its size written ("图片帖什么时候算传齐"). The post's row
-// lock keeps images that finish together from overwriting each other's size.
-func TestRule_PublishedPostHasAllSizes(t *testing.T) {
-	we := newWorkerEnv(t)
-	_, png := samples(t)
-	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 3)
-	id := post["id"].(string)
-	if got := sizesOf(post); got != "- - -" {
-		t.Fatalf("new post has sizes %s", got)
-	}
-	loc := we.create(tokens[1], len(png)).Header().Get("Location")
-	// Image 0 finishing: its size is written but not committed yet.
-	tx, err := testDB.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE posts SET media_sizes = JSON_SET(media_sizes, '$[0]', JSON_OBJECT('width', 5, 'height', 6)) WHERE id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
-	stored := make(chan struct{})
-	var once sync.Once
-	we.static.OnPut = func(string) { once.Do(func() { close(stored) }) }
-	done := make(chan int, 1)
-	go func() { done <- we.patch(loc, 0, png).Code }()
-	// Image 1 is converted and stored before the lock is taken; only the wait after that is the lock's.
-	select {
-	case <-stored:
-	case code := <-done:
-		t.Fatalf("image 1 = %d before it was stored", code)
-	}
-	select {
-	case code := <-done:
-		t.Fatalf("image 1 finished with %d while the post was locked", code)
-	case <-time.After(300 * time.Millisecond):
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if code := <-done; code != http.StatusNoContent || we.postStatus(id) != 1 || we.mediaSizes(id) != "5x6 64x48 -" {
-		t.Fatalf("image 1 = %d, post status %d, sizes %s", code, we.postStatus(id), we.mediaSizes(id))
-	}
-
-	// Image 2 is stored, but writing its size fails: the post waits for the next poll.
-	we.db.setFault(failOnce(func(q string, _ []driver.NamedValue) bool {
-		return strings.HasPrefix(q, "UPDATE posts SET media_sizes = ?")
-	}, false))
-	expectTusErr(t, we.upload(tokens[2], png), http.StatusInternalServerError, "INTERNAL")
-	we.db.setFault(nil)
-	if n := len(we.static.Keys(we.postPrefix(id) + "img/2")); n != 2 || we.postStatus(id) != 1 {
-		t.Fatalf("%d objects of image 2, post status %d; want 2 and 1", n, we.postStatus(id))
-	}
-	we.runQueue(we.w, func() bool { return we.postStatus(id) == 4 })
-	if got := we.mediaSizes(id); got != "5x6 64x48 64x48" {
-		t.Fatalf("sent in with sizes %s", got)
-	}
-
-	// The same for a video.
-	mp4, _ := samples(t)
-	post, tokens = we.kolPost(k, we.kolFolder(k, "v"), "", 2, 1)
-	id = post["id"].(string)
-	we.upload(tokens[0], mp4)
-	we.db.setFault(failOnce(statusUpdate("posts", 4), false))
-	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	we.db.setFault(nil)
-	if n := len(we.static.Keys(we.postPrefix(id))); n != 2 || we.postStatus(id) != 2 {
-		t.Fatalf("%d objects of the video, post status %d; want 2 and 2", n, we.postStatus(id))
-	}
-	we.w.ProcessPost(context.Background(), we.parseUint(id))
-	if got := we.mediaSizes(id); we.postStatus(id) != 4 || got == "-" {
-		t.Fatalf("processed again: status %d, sizes %s", we.postStatus(id), got)
-	}
-}
-
-// media_sizes and the poster of what KOLs really upload: a phone's sideways photo and video, a picture and a
-// video over the limit, and a video whose pixels are not square.
-func TestRule_MediaSizesMatchFiles(t *testing.T) {
-	we := newWorkerEnv(t)
-	k := we.newKol()
-	feedPost := func() map[string]any {
-		st, out := we.do(call{host: findHost, method: "GET", path: "/api/v1/feed?limit=1&kol_id=" + k.id})
-		if st != http.StatusOK {
-			t.Fatalf("feed = %d %v", st, out)
-		}
-		return out["items"].([]any)[0].(map[string]any)
-	}
-
-	sideways := withExif(t, makeImage(t, "s.jpg", 400, 300), exifOrientation, 6)
-	images := we.kolFolder(k, "images")
-	_, tokens := we.kolPost(k, images, "", 1, 2)
-	for i, img := range [][]byte{sideways, makeImage(t, "wide.png", 4096, 1000)} {
-		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
-			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
-		}
-	}
-	we.pass(images)
-	p := feedPost()
-	if got := sizesOf(p); got != "300x400 2048x500" || p["video_poster_url"] != nil {
-		t.Fatalf("images: sizes %s, poster %v", got, p["video_poster_url"])
-	}
-	for i, url := range p["image_urls"].([]any) {
-		if w, h := imageSize(t, we.picture(url)); strings.Fields(sizesOf(p))[i] != fmt.Sprintf("%dx%d", w, h) {
-			t.Fatalf("image %d is %dx%d", i, w, h)
-		}
-	}
-
-	for _, c := range []struct{ name, size, filter, rotation, want string }{
-		{"upright", "320x180", "null", "0", "320x180"},
-		{"sideways", "320x180", "null", "90", "180x320"},
-		{"pixels twice as wide as high", "160x180", "setsar=2", "0", "320x180"},
-		{"those sideways", "160x180", "setsar=2", "90", "90x160"},
-		{"over the limit", "3000x200", "null", "0", "2048x137"},
-	} {
-		we.now = we.now.Add(time.Second)
-		post, tokens := we.kolPost(k, we.kolFolder(k, c.name), "", 2, 1)
-		if w := we.upload(tokens[0], makeVideo(t, c.size, c.filter, c.rotation)); w.Code != http.StatusNoContent {
-			t.Fatalf("%s = %d %s", c.name, w.Code, w.Body)
-		}
-		we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
-		we.pass(we.folderOfPost(post["id"].(string)))
-		p := feedPost()
-		if p["id"] != post["id"] || sizesOf(p) != c.want {
-			t.Fatalf("%s: post %v has sizes %s, want %s", c.name, p["id"], sizesOf(p), c.want)
-		}
-		poster := we.picture(p["video_poster_url"])
-		if w, h := imageSize(t, poster); fmt.Sprintf("%dx%d", w, h) != c.want || !bytes.HasPrefix(poster, []byte("RIFF")) {
-			t.Fatalf("%s: the poster is %dx%d", c.name, w, h)
-		}
-		var w, h float64
-		fmt.Sscanf(c.want, "%fx%f", &w, &h)
-		if got := displayRatio(t, we.static.Get(objectOf(p["video_url"]))); got < w/h*0.98 || got > w/h*1.02 {
-			t.Fatalf("%s: the video is shown at %.3f, its poster at %.3f", c.name, got, w/h)
-		}
-	}
-}
-
-// The poster is what the feed shows until the video plays: the change to its first frame must not be seen. HD
-// video has other colour numbers than a webp.
-func TestRule_PosterHasColoursOfVideo(t *testing.T) {
-	we := newWorkerEnv(t)
-	k := we.newKol()
-	post, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 2, 1)
-	// Green in the first frame only: the poster must be that one.
-	green := makeVideo(t, "1280x720", "drawbox=c=0xc00000:t=fill,drawbox=c=0x00c000:t=fill:enable='eq(n,0)',scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709", "0")
-	if w := we.upload(tokens[0], green); w.Code != http.StatusNoContent {
-		t.Fatalf("upload = %d %s", w.Code, w.Body)
-	}
-	we.w.ProcessPost(context.Background(), we.parseUint(post["id"].(string)))
-	colour := func(file []byte) []byte {
-		cmd := exec.Command("ffmpeg", "-loglevel", "error", "-i", filepath.Join(t.TempDir(), "file"), "-frames:v", "1", "-vf", "scale=64:64,format=rgb24", "-f", "rawvideo", "-")
-		if err := os.WriteFile(cmd.Args[4], file, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		out, err := cmd.Output()
-		if err != nil || len(out) != 3*64*64 {
-			t.Fatalf("ffmpeg: %v, %d bytes", err, len(out))
-		}
-		return out[:3]
-	}
-	p := we.kolPostByFolder(k, post["folder"].(map[string]any)["id"].(string))
-	video, poster := colour(we.static.Get(objectOf(p["video_url"]))), colour(we.picture(p["video_poster_url"]))
-	for i := range video {
-		if d := int(video[i]) - int(poster[i]); d < -6 || d > 6 {
-			t.Fatalf("the video is %v, its poster %v", video, poster)
-		}
-	}
-}
-
-// makeVideo writes a one-second video; rotation is what a phone held upright writes beside the frames.
-func makeVideo(t *testing.T, size, filter, rotation string) []byte {
-	t.Helper()
-	dir := t.TempDir()
-	frames, out := filepath.Join(dir, "f.mp4"), filepath.Join(dir, "v.mp4")
-	for _, args := range [][]string{
-		{"-f", "lavfi", "-i", "testsrc=duration=1:rate=5:size=" + size, "-vf", filter, "-pix_fmt", "yuv420p", frames},
-		{"-display_rotation", rotation, "-i", frames, "-c", "copy", out},
-	} {
-		if b, err := exec.Command("ffmpeg", append([]string{"-loglevel", "error"}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("ffmpeg: %v %s", err, b)
-		}
-	}
-	b, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-// displayRatio is width / height as a player shows the video.
-func displayRatio(t *testing.T, mp4 []byte) float64 {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "v.mp4")
-	if err := os.WriteFile(path, mp4, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=display_aspect_ratio", "-of", "csv=p=0", path).Output()
-	var w, h float64
-	if n, _ := fmt.Sscanf(string(out), "%f:%f", &w, &h); err != nil || n != 2 {
-		t.Fatalf("ffprobe: %v %q", err, out)
-	}
-	return w / h
-}
-
-// v1.2-7, v1.11: post images are shrunk to a longest side of 2048, their small copies to a height of 720 (a
-// panorama's to a width of 2048), and avatars to 512, never enlarged, and every image loses its metadata (EXIF may carry the shooter's GPS position).
-func TestRule_ImagesResizedAndStripped(t *testing.T) {
-	we := newWorkerEnv(t)
-	_, small := samples(t) // 64x48
-	wide := makeImage(t, "wide.png", 3000, 1000)
-	exif := withExif(t, makeImage(t, "exif.jpg", 40, 30), exifDescription, "GPS-SECRET")
-	k := we.newKol()
-	f := we.kolFolder(k, "f")
-	sideways := withExif(t, makeImage(t, "sideways.jpg", 3000, 1500), exifOrientation, 6)
-	_, tokens := we.kolPost(k, f, "", 1, 4)
-	for i, img := range [][]byte{wide, exif, small, sideways} {
-		if w := we.upload(tokens[i], img); w.Code != http.StatusNoContent {
-			t.Fatalf("image %d = %d %s", i, w.Code, w.Body)
-		}
-	}
-	p := we.kolPostByFolder(k, f)
-	for i, want := range []struct{ source, large, small string }{
-		{"3000x1000", "2048x683", "2048x683"},
-		{"40x30", "40x30", "40x30"},
-		{"64x48", "64x48", "64x48"},
-		{"3000x1500 on its side", "1024x2048", "360x720"},
-	} {
-		for field, size := range map[string]string{"image_urls": want.large, "image_small_urls": want.small} {
-			img := we.picture(p[field].([]any)[i])
-			if w, h := imageSize(t, img); fmt.Sprintf("%dx%d", w, h) != size {
-				t.Fatalf("%s stored in %s as %dx%d, want %s", want.source, field, w, h, size)
-			}
-			if bytes.Contains(img, []byte("GPS-SECRET")) {
-				t.Fatalf("%s: the stored image keeps the source's EXIF", field)
-			}
-		}
-	}
-
-	avatar := we.kolDo(k, "POST", "/me/avatar-upload", nil, http.StatusOK)["upload"].(map[string]any)["token"].(string)
-	if w := we.upload(avatar, withExif(t, makeImage(t, "avatar.jpg", 1000, 600), exifDescription, "GPS-SECRET")); w.Code != http.StatusNoContent {
-		t.Fatalf("avatar = %d %s", w.Code, w.Body)
-	}
-	url := we.kolDo(k, "GET", "/me", nil, http.StatusOK)["avatar_url"].(string)
-	img := we.picture(url)
-	if w, h := imageSize(t, img); w != 512 || h < 307 || h > 308 {
-		t.Fatalf("1000x600 avatar stored as %dx%d, want 512 wide", w, h)
-	}
-	if bytes.Contains(img, []byte("GPS-SECRET")) {
-		t.Fatal("stored avatar keeps the source's EXIF")
-	}
-}
-
-// Images over 50 megapixels (422) and formats outside jpg/png/webp/heic (415) are refused, failing the post;
-// one of exactly 50 megapixels goes through.
-func TestRule_ImageLimits(t *testing.T) {
-	we := newWorkerEnv(t)
-	k := we.newKol()
-	for _, c := range []struct {
-		name   string
-		img    []byte
-		status int
-	}{
-		{"huge.png", makeImage(t, "huge.png", 10000, 5001), http.StatusUnprocessableEntity},
-		{"tiny.tif", makeImage(t, "tiny.tif", 16, 16), http.StatusUnsupportedMediaType},
-		{"limit.png", makeImage(t, "limit.png", 10000, 5000), http.StatusNoContent}, // exactly 50 million
-	} {
-		post, tokens := we.kolPost(k, we.kolFolder(k, c.name), "", 1, 1)
-		w, want := we.upload(tokens[0], c.img), 3
-		if c.status == http.StatusNoContent {
-			if w.Code != c.status {
-				t.Fatalf("%s = %d %s", c.name, w.Code, w.Body)
-			}
-			want = 4
-		} else {
-			expectTusErr(t, w, c.status, "MEDIA_INVALID")
-		}
-		if st := we.postStatus(post["id"].(string)); st != want {
-			t.Fatalf("%s: post status %d, want %d", c.name, st, want)
-		}
-	}
-}
-
-// makeImage writes a black image of the given size; the file extension picks the format.
-func makeImage(t *testing.T, name string, w, h int) []byte {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if out, err := exec.Command("vips", "black", path, strconv.Itoa(w), strconv.Itoa(h)).CombinedOutput(); err != nil {
-		t.Fatalf("vips black: %v %s", err, out)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-const (
-	exifDescription = 0x010E
-	exifOrientation = 0x0112
-)
-
-// withExif puts an EXIF segment with one entry right after the jpeg's SOI: a text, or a small number.
-func withExif(t *testing.T, jpg []byte, tag uint16, value any) []byte {
-	t.Helper()
-	if !bytes.HasPrefix(jpg, []byte{0xFF, 0xD8}) {
-		t.Fatal("not a jpeg")
-	}
-	be := binary.BigEndian
-	tiff := []byte("MM\x00\x2A")
-	tiff = be.AppendUint32(tiff, 8) // IFD0 offset
-	tiff = be.AppendUint16(tiff, 1) // one entry
-	tiff = be.AppendUint16(tiff, tag)
-	switch v := value.(type) {
-	case string:
-		tiff = be.AppendUint16(tiff, 2) // ASCII
-		tiff = be.AppendUint32(tiff, uint32(len(v)+1))
-		tiff = be.AppendUint32(tiff, 26) // value offset: 8 + 2 + 12 + 4
-		tiff = be.AppendUint32(tiff, 0)  // no next IFD
-		tiff = append(append(tiff, v...), 0)
-	case int:
-		tiff = be.AppendUint16(tiff, 3) // SHORT, held in the entry itself
-		tiff = be.AppendUint32(tiff, 1)
-		tiff = be.AppendUint32(tiff, uint32(v)<<16)
-		tiff = be.AppendUint32(tiff, 0)
-	}
-	payload := append([]byte("Exif\x00\x00"), tiff...)
-	seg := be.AppendUint16([]byte{0xFF, 0xE1}, uint16(len(payload)+2))
-	// vips copies this EXIF into the webp unless told to strip it, so the marker check is not vacuous.
-	return append(append(append([]byte{0xFF, 0xD8}, seg...), payload...), jpg[2:]...)
-}
-
-func imageSize(t *testing.T, img []byte) (int, int) {
-	t.Helper()
-	if img == nil {
-		t.Fatal("image not stored")
-	}
-	path := filepath.Join(t.TempDir(), "img")
-	if err := os.WriteFile(path, img, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dim := func(field string) int {
-		out, err := exec.Command("vipsheader", "-f", field, path).Output()
-		if err != nil {
-			t.Fatalf("vipsheader: %v", err)
-		}
-		n, err := strconv.Atoi(strings.TrimSpace(string(out)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	return dim("width"), dim("height")
-}
-
-// A chunk sent to an upload while a new upload of the same target replaces it either lands before the
-// replacement (204) or is refused with the contract's NOT_FOUND; it never gets a bare 500, nor anything
-// naming the transcoder's local files.
+// A chunk that meets its replacement comes before it (204) or too late (404), and never gets tusd's own 500, which names the
+// transcoder's files. The wait looks for the moment between the two.
 func TestRule_ReplacedUploadRaceIsNotFound(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
-	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
-	for i := range 300 {
-		c := we.create(tokens[0], len(png))
-		if c.Code != http.StatusCreated {
-			t.Fatalf("round %d: create = %d %s", i, c.Code, c.Body)
-		}
-		old := c.Header().Get("Location")
+	_, _, tokens := we.pictures(we.newKol(), 1)
+	var wait time.Duration
+	for range 500 {
+		old := we.begin(tokens[0], len(png))
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() { defer wg.Done(); we.create(tokens[0], len(png)) }()
-		time.Sleep(time.Duration(i%40) * 25 * time.Microsecond)
+		wg.Go(func() { we.create(tokens[0], len(png)) })
+		time.Sleep(wait)
 		w := we.patch(old, 0, png[:10])
 		wg.Wait()
-		body := w.Body.String()
-		if strings.Contains(body, we.w.Dir) || w.Code != http.StatusNoContent && !(w.Code == http.StatusNotFound && strings.Contains(body, `"code":"NOT_FOUND"`)) {
-			t.Fatalf("round %d: chunk to a replaced upload = %d %q", i, w.Code, body)
+		if w.Code == http.StatusNoContent {
+			wait += 10 * time.Microsecond
+		} else {
+			expectTusErr(t, w, http.StatusNotFound, "NOT_FOUND")
+			wait -= 10 * time.Microsecond
 		}
 	}
 }
 
-// A file error inside tusd (here: the upload's data file or the tus directory is not what it expects, as
-// a full or broken disk would be) is the contract's INTERNAL, on a chunk and on a creation; the error
-// text, which names the transcoder's local files, stays in the log.
-func TestRule_TusFileErrorIsInternal(t *testing.T) {
-	we := newWorkerEnv(t)
-	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
-	logs := captureLog(t)
-	expectHidden := func(what string, w *httptest.ResponseRecorder) {
-		t.Helper()
-		if strings.Contains(w.Body.String(), we.w.Dir) {
-			t.Fatalf("%s: answer names the local files: %s", what, w.Body)
-		}
-		expectTusErr(t, w, http.StatusInternalServerError, "INTERNAL")
-		if line := lastLine(logs, "level=ERROR msg=tus "); !strings.Contains(line, we.w.Dir) {
-			t.Fatalf("%s: logged %q, want the error text", what, line)
-		}
-		logs.Reset()
-	}
-	c := we.create(tokens[0], 1<<20)
-	if c.Code != http.StatusCreated {
-		t.Fatalf("create = %d %s", c.Code, c.Body)
-	}
-	loc := c.Header().Get("Location")
-	data := filepath.Join(we.w.Dir, "tus", filepath.Base(mustPath(t, loc)))
-	if err := os.Remove(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(data, 0o700); err != nil { // stat still works; opening it for writing does not
-		t.Fatal(err)
-	}
-	fi, err := os.Stat(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectHidden("chunk", we.patch(loc, int(fi.Size()), []byte("0123456789")))
-
-	dir := filepath.Join(we.w.Dir, "tus")
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dir, nil, 0o600); err != nil { // no directory to create the upload in
-		t.Fatal(err)
-	}
-	expectHidden("creation", we.create(tokens[0], 10))
-}
-
-// Over real connections, a chunk stalled mid-body lets go of its upload as soon as a query for the same
-// upload arrives: tusd interrupts it through the connection's read deadline, which it reaches through
-// the Unwrap of every ResponseWriter wrapped around it. Without that the query waits for tusd's lock
-// timeout (20s) and fails with 500.
+// A chunk that is stuck lets go of its upload as soon as the page asks how far it is: tusd interrupts it through the
+// connection's read deadline, which every ResponseWriter around it must hand on. Otherwise the query fails after 20s.
 func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 	we := newWorkerEnv(t)
 	_, png := samples(t)
-	k := we.newKol()
-	_, tokens := we.kolPost(k, we.kolFolder(k, "f"), "", 1, 1)
+	_, _, tokens := we.pictures(we.newKol(), 1)
 	srv := httptest.NewServer(we.h)
 	defer srv.Close()
-	c := we.create(tokens[0], len(png))
-	if c.Code != http.StatusCreated {
-		t.Fatalf("create = %d %s", c.Code, c.Body)
-	}
-	path := mustPath(t, c.Header().Get("Location"))
-	send := func(method string, body io.Reader, hdr map[string]string) (*http.Response, error) {
+	path := mustPath(t, we.begin(tokens[0], len(png)))
+	send := func(method string, body io.Reader, header map[string]string) (*http.Response, error) {
 		r, err := http.NewRequest(method, srv.URL+path, body)
 		if err != nil {
 			return nil, err
 		}
-		r.Host = "upload." + backendHost
 		r.Header.Set("Tus-Resumable", "1.0.0")
-		for k, v := range hdr {
+		for k, v := range header {
 			r.Header.Set(k, v)
 		}
 		if body != nil {
 			r.ContentLength = int64(len(png))
 		}
-		return srv.Client().Do(r)
-	}
-	pr, pw := io.Pipe()
-	defer pw.Close()
-	patched := make(chan error, 1)
-	go func() {
-		resp, err := send("PATCH", pr, map[string]string{"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream"})
+		resp, err := srv.Client().Do(r)
 		if err == nil {
 			resp.Body.Close()
 		}
-		patched <- err
+		return resp, err
+	}
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	patched := make(chan struct{})
+	go func() {
+		send("PATCH", pr, map[string]string{"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream"})
+		close(patched)
 	}()
 	if _, err := pw.Write(png[:10]); err != nil {
 		t.Fatal(err)
@@ -535,7 +244,7 @@ func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 	data := filepath.Join(we.w.Dir, "tus", filepath.Base(path))
 	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
 		if fi, err := os.Stat(data); err == nil && fi.Size() == 10 {
-			break // tusd is inside the chunk, holding the upload
+			break // tusd is in the middle of the chunk, and holds the upload
 		}
 		if time.Since(start) > 5*time.Second {
 			t.Fatal("the chunk never reached the file")
@@ -546,22 +255,168 @@ func TestRule_StalledChunkYieldsToQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
 	if took := time.Since(start); resp.StatusCode != http.StatusOK || resp.Header.Get("Upload-Offset") != "10" || took > 5*time.Second {
-		t.Fatalf("query during a stalled chunk = %d offset %q after %v, want 200 offset 10 at once",
-			resp.StatusCode, resp.Header.Get("Upload-Offset"), took)
+		t.Fatalf("query = %d, offset %q, after %v", resp.StatusCode, resp.Header.Get("Upload-Offset"), took)
 	}
 	pw.Close()
 	<-patched
 }
 
-// lastLine is the last line of logs that contains substr ("" if none).
-func lastLine(logs *bytes.Buffer, substr string) string {
-	lines := strings.Split(logs.String(), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], substr) {
-			return lines[i]
+// When tusd cannot write its files, as on a broken disk, the page is told INTERNAL. The error itself names files of the
+// transcoder and goes to the log.
+func TestRule_TusFileErrorIsInternal(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, _, tokens := we.pictures(we.newKol(), 1)
+	logs := captureLog(t)
+	expectHidden := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		expectTusErr(t, w, http.StatusInternalServerError, "INTERNAL")
+		if strings.Contains(w.Body.String(), we.w.Dir) || !strings.Contains(logs.String(), "level=ERROR msg=tus ") || !strings.Contains(logs.String(), we.w.Dir) {
+			t.Fatalf("answered %s, logged %s", w.Body, logs)
+		}
+		logs.Reset()
+	}
+	loc := we.begin(tokens[0], 1<<20)
+	data := filepath.Join(we.w.Dir, "tus", filepath.Base(loc))
+	os.Remove(data)
+	if err := os.Mkdir(data, 0o700); err != nil { // it is there, but nobody can write to it
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectHidden(we.patch(loc, int(fi.Size()), []byte("0123456789")))
+
+	dir := filepath.Join(we.w.Dir, "tus")
+	os.RemoveAll(dir)
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectHidden(we.create(tokens[0], 10))
+}
+
+// What is no video, or no picture, fails what it was uploaded for, at once.
+func TestRule_UploadRejectsBadMedia(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, png := samples(t)
+	k := we.newKol()
+	id := we.kolFolder(k, "f")
+	for _, file := range [][]byte{png, []byte(strings.Repeat("not a video ", 100))} {
+		video, up := we.kolVideo(k, id, "v", int64(len(file)))
+		expectTusErr(t, we.upload(up["token"].(string), file), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
+		film, tokens := we.kolPost(k, "f", "", media.PostVideo, 1)
+		expectTusErr(t, we.upload(tokens[0], file), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
+		if v, f := we.videoStatus(video), we.versionStatus(film["version"].(string)); v != post.VideoFailed || f != post.Failed {
+			t.Fatalf("the video has status %d, the film %d", v, f)
 		}
 	}
-	return ""
+	_, version, tokens := we.pictures(k, 1)
+	expectTusErr(t, we.upload(tokens[0], mp4), http.StatusUnsupportedMediaType, "MEDIA_INVALID")
+	if st := we.versionStatus(version); st != post.Failed {
+		t.Fatalf("the pictures have status %d", st)
+	}
+	we.expectLocalEmpty("tus", "originals")
+}
+
+// A file that crashes ffprobe is thrown away: kept, it would crash it at every poll for a day.
+func TestRule_ProbeCrashEndsUpload(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
+	k := we.newKol()
+	video, up := we.kolVideo(k, we.kolFolder(k, "f"), "v", int64(len(mp4)))
+	runs := filepath.Join(t.TempDir(), "runs")
+	replaceTool(t, "ffprobe", "echo >> "+runs+"\nkill -KILL $$")
+	expectTusErr(t, we.upload(up["token"].(string), mp4), http.StatusInternalServerError, "INTERNAL")
+	if b, _ := os.ReadFile(runs); len(b) != 1 || we.videoStatus(video) != post.VideoUploading {
+		t.Fatalf("ffprobe ran %d times, the video has status %d", len(b), we.videoStatus(video))
+	}
+	we.expectLocalEmpty("tus", "originals")
+}
+
+// The database fails while an upload ends. The file is not lost: the page is told to try again, finds that all of it has
+// arrived, and the transcoder goes on with it by itself, also after a restart.
+func TestRule_UploadFinishSurvivesDatabaseFailure(t *testing.T) {
+	we := newWorkerEnv(t)
+	mp4, _ := samples(t)
+	k := we.newKol()
+	id := we.kolFolder(k, "f")
+	queued := statusUpdate("videos", post.VideoProcessing)
+
+	// It is queued and the answer is lost, but reading the row again shows it.
+	we.db.setFault(failOnce(queued, true))
+	we.videoJob(k, id, mp4)
+	we.expectLocalEmpty("tus")
+
+	// An earlier try, whose answer was lost, goes through just before this one: the row is queued already.
+	video, up := we.kolVideo(k, id, "v", int64(len(mp4)))
+	we.db.setFault(func(q string, args []driver.NamedValue) (bool, error) {
+		if queued(q, args) {
+			we.exec(`UPDATE videos SET status = 2 WHERE id = ?`, video)
+		}
+		return true, nil
+	})
+	we.mustUpload(up["token"].(string), mp4)
+	we.db.setFault(nil)
+
+	// It is queued, and nobody can say so: the upload stays, and the queue finds the original.
+	unsure, up := we.kolVideo(k, id, "v", int64(len(mp4)))
+	we.db.setFault(faults(failOnce(queued, true), failOnce(statusRead("videos"), false)))
+	expectTusErr(t, we.upload(up["token"].(string), mp4), http.StatusInternalServerError, "INTERNAL")
+	we.db.setFault(nil)
+	we.runQueue(we.w, func() bool {
+		left, _ := os.ReadDir(filepath.Join(we.w.Dir, "tus"))
+		return we.videoStatus(video) == post.VideoFresh && we.videoStatus(unsure) == post.VideoFresh && len(left) == 0
+	})
+
+	// It never reaches the database.
+	video, up = we.kolVideo(k, id, "v", int64(len(mp4)))
+	loc := we.begin(up["token"].(string), len(mp4))
+	we.db.setFault(failOnce(queued, false))
+	expectTusErr(t, we.patch(loc, 0, mp4), http.StatusInternalServerError, "INTERNAL")
+	we.db.setFault(nil)
+	if w := we.tus("HEAD", mustPath(t, loc), nil, nil); w.Header().Get("Upload-Offset") != strconv.Itoa(len(mp4)) || we.videoStatus(video) != post.VideoUploading {
+		t.Fatalf("query = %d, offset %q, the video has status %d", w.Code, w.Header().Get("Upload-Offset"), we.videoStatus(video))
+	}
+	we.runQueue(we.restart(), func() bool { return we.videoStatus(video) == post.VideoFresh })
+	we.expectLocalEmpty("tus", "originals", "work", "starts")
+}
+
+// A picture that could not be stored is finished later as well: the page thinks that it is done.
+func TestRule_ImageFinishRetriedAfterStorageFailure(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	_, version, tokens := we.pictures(we.newKol(), 1)
+	failPut(we.static, "-small.bin")
+	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
+	if st := we.versionStatus(version); st != post.Uploading {
+		t.Fatalf("status %d", st)
+	}
+	we.runQueue(we.w, func() bool { return we.versionStatus(version) == post.Complete })
+	we.expectLocalEmpty("tus")
+}
+
+// An upload that waits like that and whose file is gone, by the daily cleanup or a crash, is forgotten. It is no verdict: the
+// KOL can upload the picture again.
+func TestRule_PendingUploadWithoutFileIsDropped(t *testing.T) {
+	we := newWorkerEnv(t)
+	_, png := samples(t)
+	_, version, tokens := we.pictures(we.newKol(), 1)
+	failPut(we.static, "-large.bin")
+	expectTusErr(t, we.upload(tokens[0], png), http.StatusInternalServerError, "INTERNAL")
+	infos, _ := filepath.Glob(filepath.Join(we.w.Dir, "tus", "*.info"))
+	if len(infos) != 1 {
+		t.Fatalf("%d uploads on the disk", len(infos))
+	}
+	if err := os.Remove(strings.TrimSuffix(infos[0], ".info")); err != nil {
+		t.Fatal(err)
+	}
+	we.runQueue(we.w, func() bool { left, _ := os.ReadDir(filepath.Join(we.w.Dir, "tus")); return len(left) == 0 })
+	if st := we.versionStatus(version); st != post.Uploading {
+		t.Fatalf("status %d", st)
+	}
+	we.mustUpload(tokens[0], png)
+	if st := we.versionStatus(version); st != post.Complete {
+		t.Fatalf("uploaded again: status %d", st)
+	}
 }

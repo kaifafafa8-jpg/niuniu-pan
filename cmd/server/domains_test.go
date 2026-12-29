@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -28,9 +27,8 @@ func TestAC78_SwitchFindStaticVideoMail(t *testing.T) {
 	e := newEnv(t)
 	u, v := e.savedVideo(2)
 	k := e.newKol()
-	folder := e.exec(`INSERT INTO folders (kol_id, name, created_at) VALUES (?, 'f', ?)`, k.id, e.now)
+	folder, _ := e.published(k, "v")
 	e.exec(`UPDATE kols SET avatar_key = 'aabbccddeeff0011' WHERE id = ?`, k.id)
-	e.exec(`INSERT INTO user_saves (user_id, folder_id, saved_at, seen_at) VALUES (?, ?, ?, ?)`, u.id, folder, e.now, e.now)
 	check := func(find, static, video, mail string) {
 		t.Helper()
 		_, out := e.do(call{method: "GET", path: "/api/v1/domains"})
@@ -41,7 +39,7 @@ func TestAC78_SwitchFindStaticVideoMail(t *testing.T) {
 		// The addresses of pictures in all three APIs, and of the segments.
 		_, onFind := e.do(call{host: find, method: "GET", path: "/api/v1/kols/" + k.id})
 		_, onKol := e.do(call{method: "GET", path: "/api/v1/kol/me", token: k.token})
-		_, onDrive := e.do(call{method: "GET", path: "/api/v1/folders/" + fmt.Sprint(folder), token: u.token})
+		_, onDrive := e.do(call{method: "GET", path: "/api/v1/folders/" + folder, token: u.token})
 		for _, a := range []any{onFind["avatar_url"], onKol["avatar_url"], onDrive["kol"].(map[string]any)["avatar_url"]} {
 			if hostOf(t, a) != static {
 				t.Fatalf("picture at %v, want it on %s", a, static)

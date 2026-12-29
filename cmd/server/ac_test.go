@@ -24,6 +24,7 @@ import (
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/domains"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media/mediatest"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
@@ -88,11 +89,44 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// The API server's own account builds the tables of an empty database, with the rights the README gives it.
+func TestAppGrantsRunTheMigrations(t *testing.T) {
+	const name = "niuniu_test_app" // the database and the account
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := regexp.MustCompile(`(?m)^GRANT (.*) ON niuniu\.\* TO app;`).FindStringSubmatch(string(readme))
+	if grant == nil {
+		t.Fatal("the README grants the account app nothing")
+	}
+	exec := func(queries ...string) {
+		t.Helper()
+		for _, q := range queries {
+			if _, err := testDB.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clear := []string{"DROP DATABASE IF EXISTS " + name, "DROP USER IF EXISTS " + name}
+	exec(clear...)
+	defer exec(clear...)
+	exec("CREATE DATABASE "+name+" CHARACTER SET utf8mb4", "CREATE USER "+name+" IDENTIFIED BY 'x'", "GRANT "+grant[1]+" ON "+name+".* TO "+name)
+	cfg := testCfg.Clone()
+	cfg.User, cfg.Passwd, cfg.DBName = name, "x", name
+	db, err := openDB(cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+}
+
 // env is one server instance with its own fake clock and fresh rate limiters.
 type env struct {
 	t      *testing.T
 	now    time.Time
 	h      http.Handler
+	posts  *post.Store       // what the server writes posts with
 	videos *mediatest.Bucket // the video bucket, as the API sees it
 	static *mediatest.Bucket // the static bucket (avatars, covers, post media), shared with the transcoder
 	// domains is what the API answers its addresses from; a test calls Refresh where the service polls.
@@ -138,9 +172,10 @@ func (e *env) useDomains(r domains.Row, clearList bool) {
 
 // serve makes the API answer from db.
 func (e *env) serve(db *sql.DB) {
+	now := func() time.Time { return e.now }
+	e.posts = &post.Store{DB: db, Now: now, Films: e.videos, Static: e.static}
 	e.h = newServer(db, config{backendHost: backendHost, backupHosts: []string{backupHost}, domains: e.domains,
-		videoAuthKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, static: e.static},
-		func() time.Time { return e.now })
+		videoAuthKey: "cdnkey", signMaster: testSignMaster, contentKey: testContentKey, videos: e.videos, static: e.static}, e.posts, now)
 }
 
 // objectOf is what an address on the static domain asks the CDN for: browsers keep the part behind "#".

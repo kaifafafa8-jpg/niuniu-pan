@@ -1,111 +1,106 @@
 package main
 
 import (
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
 
-// M5 discover domain: feed, KOL page, follows.
-
-func (e *env) discoverToken(u account) string {
-	e.t.Helper()
-	_, me := e.me(u.token)
-	return me["discover_token"].(string)
+// find is a GET in discover; token may be "".
+func find(path, token string) call {
+	return call{host: findHost, method: "GET", path: "/api/v1" + path, token: token}
 }
 
-func (e *env) follow(method, kolID, token string) (int, map[string]any) {
+func (e *env) unfollow(u account, k kolAccount) {
 	e.t.Helper()
-	return e.do(call{host: findHost, method: method, path: "/api/v1/kols/" + kolID + "/follow", token: token})
+	e.must(call{host: findHost, method: "DELETE", path: "/api/v1/kols/" + k.id + "/follow", token: e.discoverToken(u)}, http.StatusNoContent)
 }
 
-func (e *env) kolPage(kolID, token string) map[string]any {
+// graded makes a post that has passed with this grade.
+func (e *env) graded(k kolAccount, grade int) string {
 	e.t.Helper()
-	st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/kols/" + kolID, token: token})
-	if st != http.StatusOK {
-		e.t.Fatalf("kol page = %d %v", st, out)
-	}
-	return out
+	id := e.kolFolder(k, "f")
+	e.addVideo(k, id, "v", post.VideoFresh)
+	e.send(k, id)
+	e.judge(id, grade, nil)
+	return id
 }
 
-// feedOf returns which of the posts mine the feed lists, over all pages. Every test in the database shares it.
-func (e *env) feedOf(mine []string, query string) string {
+// stop is 停用 in the admin office, and 恢复.
+func (e *env) stop(k kolAccount, stopped, hidePosts bool) {
 	e.t.Helper()
-	var got []string
-	for cursor := ""; ; {
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?limit=2" + query + cursor})
-		if st != http.StatusOK {
-			e.t.Fatalf("feed%s = %d %v", query, st, out)
-		}
-		for _, id := range postIDs(out) {
-			if slices.Contains(mine, id) {
-				got = append(got, id)
-			}
-		}
-		if out["next_cursor"] == nil {
-			return strings.Join(got, ",")
-		}
-		cursor = "&cursor=" + out["next_cursor"].(string)
-	}
+	e.staffDo("admin", e.newStaff("admin"), "PUT", "/kols/"+k.id+"/stopped", map[string]any{"stopped": stopped, "hide_posts": hidePosts}, http.StatusNoContent)
 }
 
 func TestAC23_FeedListsPublishedPostsNewestFirst(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.newKol(), e.newKol()
-	// Created first, published last because its folder gets the newest video: the feed sorts by published_at, not by id.
-	lateFolder := e.kolFolder(a, "late")
-	late := e.livePost(a, lateFolder, 0, 0)
+	late, _ := e.published(a, "v") // the first of all, until it gets the newest video
 	var all, ofA []string
 	for i := range 5 {
-		k := a
-		if i%2 == 1 {
-			k = b
-		}
-		p := e.published(k)
-		all = append([]string{p}, all...)
+		k := []kolAccount{a, b}[i%2]
+		id, _ := e.published(k, "v")
+		all = append([]string{id}, all...)
 		if k == a {
-			ofA = append([]string{p}, ofA...)
+			ofA = append([]string{id}, ofA...)
 		}
 		if i != 2 {
-			e.now = e.now.Add(time.Second) // posts 2 and 3 share a second: the id breaks the tie
+			e.now = e.now.Add(time.Second) // two share a second: the later id goes first
 		}
 	}
-	e.addVideo(lateFolder, "newest", 5)
-	e.pass(lateFolder)
+	e.addVideo(a, late, "newest", post.VideoFresh)
+	e.pass(a, late)
 	all, ofA = append([]string{late}, all...), append([]string{late}, ofA...)
 
-	// Every other status stays out of both feeds.
-	hidden := e.published(a)
-	e.kolDo(a, "PUT", "/posts/"+hidden+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	uploading, _ := e.kolPost(a, e.kolFolder(a, "u"), "", 1, 1)
-	processing, _ := e.kolPost(a, e.kolFolder(a, "p"), "", 2, 1)
-	failed, _ := e.kolPost(a, e.kolFolder(a, "x"), "", 1, 1)
-	waiting, _ := e.kolPost(a, e.kolFolder(a, "w"), "t", 0, 0)
-	e.exec(`UPDATE posts SET status = 2 WHERE id = ?`, processing["id"])
-	e.exec(`UPDATE posts SET status = 3 WHERE id = ?`, failed["id"])
-	refusedFolder := e.kolFolder(a, "r")
-	refused, _ := e.kolPost(a, refusedFolder, "t", 0, 0)
-	e.judge(refusedFolder, 0)
-	mine := append(slices.Clone(all), hidden)
-	for _, p := range []map[string]any{uploading, processing, failed, waiting, refused} {
-		mine = append(mine, p["id"].(string))
+	draft, waiting, refused := e.kolFolder(a, "draft"), e.kolFolder(a, "waiting"), e.kolFolder(a, "refused")
+	for _, id := range []string{waiting, refused} {
+		e.addVideo(a, id, "v", post.VideoFresh)
+		e.send(a, id)
 	}
-	if got := e.feedOf(mine, ""); got != strings.Join(all, ",") {
-		t.Fatalf("feed %s, want %s", got, strings.Join(all, ","))
+	e.judge(refused, 0, nil)
+	hidden, _ := e.published(a, "v")
+	e.hide(a, hidden, true)
+	down, _ := e.published(a, "v")
+	e.takeDown(down)
+	stopped := e.newKol()
+	ofStopped, _ := e.published(stopped, "v")
+	e.stop(stopped, true, true)
+	if got := e.recommended(append(slices.Clone(all), draft, waiting, refused, hidden, down, ofStopped)...); got != strings.Join(all, ",") {
+		t.Fatalf("推荐 %s, want %v", got, all)
 	}
-	if got := e.feedOf(mine, "&kol_id="+a.id); got != strings.Join(ofA, ",") {
-		t.Fatalf("kol feed %s, want %s", got, strings.Join(ofA, ","))
+	if got := ids(e.kolFeed(a), "id"); got != strings.Join(ofA, ",") {
+		t.Fatalf("the KOL's page %s, want %v", got, ofA)
 	}
-	if got := e.feedIDs("?kol_id=999999999"); got != "" {
-		t.Fatalf("unknown kol feed = %s", got)
+	if got := e.kolFeed(stopped); len(got) != 0 {
+		t.Fatalf("a stopped KOL, his posts hidden: %v", got)
 	}
-	for _, q := range []string{"?kol_id=abc", "?kol_id=0", "?cursor=!!", "?cursor=YQ", "?limit=0"} {
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed" + q})
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
+	if got := e.feed("&kol_id=999999999", ""); len(got) != 0 {
+		t.Fatalf("a KOL who is not there: %v", got)
+	}
+	for _, bad := range []string{"abc", "0", "", "-1"} {
+		e.refused(find("/feed?kol_id="+bad, ""), "kol_id")
+	}
+
+	// A film has its picture in front and no others.
+	p, _ := e.kolPost(b, "f", "", 2, 1)
+	id := p["id"].(string)
+	e.addVideo(b, id, "v", post.VideoFresh)
+	e.fill(id)
+	e.pass(b, id)
+	film := e.kolFeed(b)[0]
+	object := objectOf(film["video_url"])
+	if film["id"] != id || film["media_type"] != 2.0 || object != "posts/"+id+"/"+string(e.static.Get(object))+".mp4" ||
+		string(e.picture(film["video_poster_url"])) != "poster" ||
+		fmt.Sprint(film["image_urls"], film["image_small_urls"], film["media_sizes"]) != "[] [] [map[height:10 width:100]]" {
+		t.Fatalf("film = %v", film)
 	}
 }
 
@@ -113,246 +108,445 @@ func TestAC27_FollowChangesFans(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol() // fans_base 7
 	u, v := e.createUser(), e.createUser()
-	tu, tv := e.discoverToken(u), e.discoverToken(v)
-	if p := e.kolPage(k.id, ""); p["fans"] != 7.0 || p["followed"] != false || p["name"] != "KOL "+k.account || p["bio"] != "" {
-		t.Fatalf("anonymous page = %v", p)
-	}
-	for range 2 { // following twice is still one follow
-		if st, out := e.follow("PUT", k.id, tu); st != http.StatusNoContent {
-			t.Fatalf("follow = %d %v", st, out)
+	want := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil, "bio": "", "fans": 7.0, "followed": false}
+	expect := func(u account, fans float64, followed bool) {
+		t.Helper()
+		want["fans"], want["followed"] = fans, followed
+		if p := e.kolPage(u, k); fmt.Sprint(p) != fmt.Sprint(want) {
+			t.Fatalf("page %v, want %v", p, want)
 		}
 	}
-	e.follow("PUT", k.id, tv)
-	if p := e.kolPage(k.id, tu); p["fans"] != 9.0 || p["followed"] != true {
-		t.Fatalf("after follows = %v", p)
-	}
+	expect(account{}, 7, false)
+	e.follow(u, k)
+	e.follow(u, k) // twice is still one follow
+	e.follow(v, k)
+	expect(u, 9, true)
+	expect(account{}, 9, false)
 	if me := e.kolDo(k, "GET", "/me", nil, http.StatusOK); me["fans"] != 9.0 {
-		t.Fatalf("kol sees fans %v", me["fans"])
+		t.Fatalf("the KOL sees %v fans", me["fans"])
 	}
-	for range 2 {
-		if st, out := e.follow("DELETE", k.id, tu); st != http.StatusNoContent {
-			t.Fatalf("unfollow = %d %v", st, out)
-		}
+	e.unfollow(u, k)
+	e.unfollow(u, k)
+	expect(u, 8, false)
+	for _, id := range []string{"999999999", "abc"} {
+		e.must(find("/kols/"+id, ""), http.StatusNotFound)
+		e.must(call{host: findHost, method: "PUT", path: "/api/v1/kols/" + id + "/follow", token: e.discoverToken(u)}, http.StatusNotFound)
 	}
-	if p := e.kolPage(k.id, tu); p["fans"] != 8.0 || p["followed"] != false {
-		t.Fatalf("after unfollow = %v", p)
-	}
-	st, out := e.follow("PUT", "999999999", tu)
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	st, out = e.do(call{host: findHost, method: "GET", path: "/api/v1/kols/999999999"})
-	expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
-	if st, _ := e.follow("DELETE", "999999999", tu); st != http.StatusNoContent {
-		t.Fatalf("unfollow of nothing = %d", st)
-	}
+	e.unfollow(u, kolAccount{id: "999999999"})
 }
 
 func TestRule_DiscoverTokenScope(t *testing.T) {
 	e := newEnv(t)
-	k := e.newKol()
+	k, other := e.newKol(), e.createUser()
 	u := e.createUser()
-	tok := e.discoverToken(u)
-	// On the drive domain a discover_token is no credential at all.
-	st, out := e.me(tok)
-	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-	st, out = e.save(tok, "1")
-	expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
-	// On the discover domain only a valid discover_token follows; the session token does not.
-	uid, sig, _ := strings.Cut(tok, ".")
-	other := e.createUser()
-	for _, bad := range []string{"", u.token, uid + ".", other.id + "." + sig, "x." + sign.Sign(sign.Key(testSignMaster, "discover"), "x"),
-		uid + "." + sign.Sign(sign.Key(testSignMaster, "upload"), uid)} {
-		st, out := e.follow("PUT", k.id, bad)
+	token := e.discoverToken(u)
+	// On the drive domain it is no credential at all.
+	for _, c := range []call{{method: "GET", path: "/api/v1/me"}, {method: "GET", path: "/api/v1/saves"},
+		{method: "POST", path: "/api/v1/saves", body: map[string]string{"folder_id": "1"}}} {
+		c.token = token
+		st, out := e.do(c)
 		expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
 	}
-	// The two reads need it as well.
-	reads := []string{"/api/v1/follows", "/api/v1/feed?following=1"}
-	for _, path := range reads {
-		for _, bad := range []string{"", u.token, uid + ".", other.id + "." + sig} {
-			st, out := e.do(call{host: findHost, method: "GET", path: path, token: bad})
+	// In discover four calls need one, and nothing else is one.
+	needs := []call{find("/follows", ""), find("/feed?following=1", ""),
+		{host: findHost, method: "PUT", path: "/api/v1/kols/" + k.id + "/follow"}, {host: findHost, method: "DELETE", path: "/api/v1/kols/" + k.id + "/follow"}}
+	uid, sig, _ := strings.Cut(token, ".")
+	for n, c := range needs {
+		c.ip = fmt.Sprint("10.40.0.", n) // 401s are counted by address
+		for _, bad := range []string{"", u.token, uid + ".", other.id + "." + sig, "x." + sign.Sign(sign.Key(testSignMaster, "discover"), "x"),
+			"999999999." + sign.Sign(sign.Key(testSignMaster, "discover"), "999999999"), uid + "." + sign.Sign(sign.Key(testSignMaster, "upload"), uid)} {
+			c.token = bad
+			st, out := e.do(c)
 			expectErr(t, st, out, http.StatusUnauthorized, "UNAUTHENTICATED")
 		}
 	}
-	// Each user reads their own.
-	k2, otherTok := e.newKol(), e.discoverToken(other)
-	e.follow("PUT", k.id, tok)
-	e.follow("PUT", k2.id, otherTok)
-	for token, k := range map[string]kolAccount{tok: k, otherTok: k2} {
-		for i, want := range []string{k.id, e.published(k)} {
-			_, out := e.do(call{host: findHost, method: "GET", path: reads[i], token: token})
-			if got := strings.Join(postIDs(out), ","); got != want {
-				t.Fatalf("%s = %s, want %s", reads[i], got, want)
-			}
+	// Everybody reads his own.
+	e.follow(u, k)
+	mine, _ := e.published(k, "v")
+	theirs := e.newKol()
+	e.follow(other, theirs)
+	e.published(theirs, "v")
+	if kols, posts := ids(items(e.must(find("/follows", token), http.StatusOK)), "id"), ids(e.feed("&following=1", token), "id"); kols != k.id || posts != mine {
+		t.Fatalf("follows %s and sees %s, want %s and %s", kols, posts, k.id, mine)
+	}
+	// A banned user does nothing with it, and reads a KOL's page as anybody else, like somebody whose token is broken.
+	e.exec(`UPDATE users SET status = 2 WHERE id = ?`, u.id)
+	for _, c := range needs {
+		c.token = token
+		st, out := e.do(c)
+		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
+	}
+	for _, token := range []string{token, "garbage", u.token} {
+		if p := e.must(find("/kols/"+k.id, token), http.StatusOK); p["followed"] != false || p["fans"] != 8.0 {
+			t.Fatalf("with the token %q the page is %v", token, p)
 		}
 	}
-	// A banned user cannot follow or unfollow (rule 5) and reads the KOL page as anonymous.
-	e.exec(`UPDATE users SET status = 2 WHERE id = ?`, u.id)
-	for _, m := range []string{"PUT", "DELETE"} {
-		st, out := e.follow(m, k.id, tok)
-		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
-	}
-	for _, path := range reads {
-		st, out := e.do(call{host: findHost, method: "GET", path: path, token: tok})
-		expectErr(t, st, out, http.StatusForbidden, "USER_BANNED")
-	}
-	if p := e.kolPage(k.id, tok); p["followed"] != false || p["fans"] != 8.0 {
-		t.Fatalf("banned user's page = %v", p)
-	}
-	if p := e.kolPage(k.id, "garbage"); p["followed"] != false {
-		t.Fatalf("invalid token page = %v", p)
-	}
 }
 
-// Bad discover tokens spend the IP's shared 401 budget like every other 401.
+// Bad discover tokens spend the address's budget of 401s, like all others; a good one is never held up by it.
 func TestRule_RateLimitBadDiscoverTokens(t *testing.T) {
 	e := newEnv(t)
-	k := e.newKol()
 	for range 30 {
-		e.follow("PUT", k.id, "bogus")
+		e.must(find("/follows", "bogus"), http.StatusUnauthorized)
 	}
-	st, out := e.follow("PUT", k.id, "bogus")
+	st, out := e.do(find("/follows", "bogus"))
 	expectErr(t, st, out, http.StatusTooManyRequests, "RATE_LIMITED")
-	u := e.createUser()
-	if st, _ := e.follow("PUT", k.id, e.discoverToken(u)); st != http.StatusNoContent {
-		t.Fatalf("valid token limited: %d", st)
-	}
+	e.follow(e.createUser(), e.newKol())
 }
 
-// A well-formed feed cursor outside DATETIME's range is a bad argument, as on /saves, not a 500.
-func TestRule_FeedCursorOutOfRange(t *testing.T) {
-	e := newEnv(t)
-	// "99999999999999|1", "-1|1", "253402300800|1" (one second past 9999-12-31)
-	for _, cur := range []string{"OTk5OTk5OTk5OTk5OTl8MQ", "LTF8MQ", "MjUzNDAyMzAwODAwfDE"} {
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?cursor=" + cur})
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-	}
-}
-
-// AC48: 【推荐】 holds every KOL's posts, 【关注】 only those of the KOLs the user follows, both newest first.
 func TestAC48_FollowingFeed(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
-	tok := e.discoverToken(u)
+	token := e.discoverToken(u)
 	a, b, c := e.newKol(), e.newKol(), e.newKol()
-	post := func(k kolAccount) string {
+	var id []string
+	for _, k := range []kolAccount{a, b, c, a} {
 		e.now = e.now.Add(time.Second)
-		return e.published(k)
+		one, _ := e.published(k, "v")
+		id = append(id, one)
 	}
-	a1, b1, c1, a2 := post(a), post(b), post(c), post(a)
-	following := func() string {
+	following := func(want ...string) {
 		t.Helper()
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?following=1", token: tok})
-		if st != http.StatusOK {
-			t.Fatalf("following = %d %v", st, out)
+		if got := ids(e.feed("&following=1", token), "id"); got != strings.Join(want, ",") {
+			t.Fatalf("关注 %s, want %v", got, want)
 		}
-		return strings.Join(postIDs(out), ",")
 	}
-	if got := following(); got != "" {
-		t.Fatalf("follows nobody: %s", got)
+	following()
+	e.follow(u, a)
+	e.follow(u, b)
+	following(id[3], id[1], id[0])
+	if got := e.recommended(id...); got != id[3]+","+id[2]+","+id[1]+","+id[0] {
+		t.Fatalf("推荐 %s, want the four of %v", got, id)
 	}
-	e.follow("PUT", a.id, tok)
-	e.follow("PUT", b.id, tok)
-	if want := a2 + "," + b1 + "," + a1; following() != want {
-		t.Fatalf("following = %s, want %s", following(), want)
-	}
-	if got := e.feedOf([]string{a1, b1, c1, a2}, ""); got != a2+","+c1+","+b1+","+a1 {
-		t.Fatalf("everything = %s", got)
-	}
-	e.follow("DELETE", a.id, tok)
-	if got := following(); got != b1 {
-		t.Fatalf("after unfollowing = %s, want %s", got, b1)
-	}
+	e.unfollow(u, a)
+	following(id[1])
 }
 
-func postIDs(page map[string]any) []string {
-	var out []string
-	for _, it := range page["items"].([]any) {
-		out = append(out, it.(map[string]any)["id"].(string))
-	}
-	return out
-}
-
-func TestRule_FollowingFeed(t *testing.T) {
-	e := newEnv(t)
-	tok := e.discoverToken(e.createUser())
-	a, b := e.newKol(), e.newKol()
-	e.follow("PUT", a.id, tok)
-	e.follow("PUT", b.id, tok)
-	var want []string
-	for i := range 7 {
-		k := []kolAccount{a, b}[i%2]
-		want = append([]string{e.published(k)}, want...)
-		if i%3 == 2 {
-			e.now = e.now.Add(time.Second) // three posts share each second: the id breaks the tie
-		}
-	}
-	e.pin(a, want[len(want)-1], true) // the oldest; pins count on the KOL's page only
-	e.kolDo(a, "PUT", "/posts/"+e.published(a)+"/hidden", map[string]bool{"hidden": true}, http.StatusOK)
-	e.kolPost(b, e.kolFolder(b, "u"), "", 1, 1)
-	e.now = e.now.Add(time.Second)
-	// A new video brings a post to the top; editing one leaves it where it is, under the id of the edit.
-	top := want[5]
-	grown, edited := e.folderOfPost(top), e.folderOfPost(want[0])
-	e.addVideo(grown, "new", 5)
-	e.pass(grown)
-	e.edit(a, want[0], "again", 0, 0)
-	e.pass(edited)
-	want = append([]string{top, e.postOf(edited)}, slices.Delete(want, 5, 6)[1:]...)
-
-	var got []string
-	cursor := ""
-	for {
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?following=1&limit=2" + cursor, token: tok})
-		if st != http.StatusOK {
-			t.Fatalf("following = %d %v", st, out)
-		}
-		got = append(got, postIDs(out)...)
-		if out["next_cursor"] == nil {
-			break
-		}
-		cursor = "&cursor=" + out["next_cursor"].(string)
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("pages = %v, want %v", got, want)
-	}
-	for _, q := range []string{"following=0", "following=", "following=true", "following=1&kol_id=" + a.id} {
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?" + q, token: tok})
-		expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-		if out["error"].(map[string]any)["field"] != "following" {
-			t.Fatalf("%s: %v", q, out)
-		}
-	}
-	st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/feed?following=1&cursor=MXwyfDM", token: tok}) // three fields
-	expectErr(t, st, out, http.StatusBadRequest, "INVALID_ARGUMENT")
-}
-
-// AC49: the row of followed KOLs, last followed first.
+// The row of followed KOLs is not paged: the page needs all of them for its buttons.
 func TestAC49_FollowedKols(t *testing.T) {
 	e := newEnv(t)
-	tok := e.discoverToken(e.createUser())
-	follows := func() string {
+	u := e.createUser()
+	follows := func(want ...kolAccount) {
 		t.Helper()
-		st, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/follows", token: tok})
-		if st != http.StatusOK || len(out) != 1 {
-			t.Fatalf("follows = %d %v", st, out)
+		out := e.must(find("/follows", e.discoverToken(u)), http.StatusOK)
+		var names []string
+		for _, k := range want {
+			names = append(names, k.id)
 		}
-		return strings.Join(postIDs(out), ",")
+		if got := ids(items(out), "id"); got != strings.Join(names, ",") || len(out) != 1 {
+			t.Fatalf("follows %v, want %v", out, names)
+		}
 	}
-	if got := follows(); got != "" {
-		t.Fatalf("nobody followed yet: %s", got)
-	}
+	follows()
 	a, b, c := e.newKol(), e.newKol(), e.newKol()
-	for _, id := range []string{c.id, a.id, b.id, c.id} { // the second time c is followed already: it stays where it is
+	for _, k := range []kolAccount{c, a, b, c} { // c is followed already the second time: it stays where it is
 		e.now = e.now.Add(time.Second)
-		e.follow("PUT", id, tok)
+		e.follow(u, k)
 	}
-	if want := b.id + "," + a.id + "," + c.id; follows() != want {
-		t.Fatalf("follows = %s, want %s", follows(), want)
-	}
-	e.follow("DELETE", b.id, tok)
+	follows(b, a, c)
+	e.unfollow(u, b)
+	follows(a, c)
 	e.exec(`UPDATE kols SET avatar_key = 'a1', name = '新名字' WHERE id = ?`, c.id)
-	_, out := e.do(call{host: findHost, method: "GET", path: "/api/v1/follows", token: tok})
-	if k := out["items"].([]any)[1].(map[string]any); len(k) != 4 || k["has_new"] != false || k["id"] != c.id || k["name"] != "新名字" ||
-		objectOf(k["avatar_url"]) != "kols/"+c.id+"/a1.bin" {
+	k := items(e.must(find("/follows", e.discoverToken(u)), http.StatusOK))[1]
+	want := map[string]any{"id": c.id, "name": "新名字", "avatar_url": k["avatar_url"], "has_new": false}
+	if fmt.Sprint(k) != fmt.Sprint(want) || objectOf(k["avatar_url"]) != "kols/"+c.id+"/a1.bin" {
 		t.Fatalf("kol = %v", k)
 	}
+}
+
+// Neither pins nor grades count here, only when a post was published.
+func TestRule_FollowingFeed(t *testing.T) {
+	e := newEnv(t)
+	u := e.createUser()
+	token := e.discoverToken(u)
+	a, b, stopped := e.newKol(), e.newKol(), e.newKol()
+	for _, k := range []kolAccount{a, b, stopped} {
+		e.follow(u, k)
+	}
+	var want []string
+	for i := range 7 {
+		want = append([]string{e.graded([]kolAccount{a, b}[i%2], 1+i%3)}, want...)
+		e.graded(stopped, 1)
+		if i%3 == 2 {
+			e.now = e.now.Add(time.Hour)
+		}
+	}
+	e.stop(stopped, true, true)
+	e.pin(a, want[len(want)-1], true) // the oldest
+	e.hide(a, e.graded(a, 3), true)
+	e.kolFolder(b, "draft")
+	for limit := range 8 {
+		if got := ids(e.walk(find("/feed?following=1", token), limit+1), "id"); got != strings.Join(want, ",") {
+			t.Fatalf("%d to a page: %s, want %v", limit+1, got, want)
+		}
+	}
+	for _, q := range []string{"following=0", "following=", "following=true", "following=1&kol_id=" + a.id} {
+		e.refused(find("/feed?"+q, token), "following")
+	}
+}
+
+// A KOL's page read in parts of any size is the page read at once: every post once, in the same order.
+func TestRule_PinnedFeedPaging(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	var id []string
+	for i := range 7 {
+		if i%2 == 0 {
+			e.now = e.now.Add(time.Minute) // some posts share their publish time
+		}
+		one, _ := e.published(k, "v")
+		id = append(id, one)
+	}
+	check := func(when string, order ...int) {
+		t.Helper()
+		var want []string
+		for _, n := range order {
+			want = append(want, id[n])
+		}
+		for limit := 1; limit <= 8; limit++ {
+			if got := ids(e.walk(find("/feed?kol_id="+k.id, ""), limit), "id"); got != strings.Join(want, ",") {
+				t.Fatalf("%s, %d to a page: %s, want %v", when, limit, got, want)
+			}
+		}
+	}
+	check("no pins", 6, 5, 4, 3, 2, 1, 0)
+	for _, n := range []int{5, 0, 3} {
+		e.now = e.now.Add(time.Second)
+		e.pin(k, id[n], true)
+	}
+	check("three pins", 3, 0, 5, 6, 4, 2, 1)
+	e.hide(k, id[0], true)
+	check("one of them hidden", 3, 5, 6, 4, 2, 1)
+	e.now = e.now.Add(time.Second)
+	for _, n := range []int{1, 2, 4, 6} {
+		e.pin(k, id[n], true) // in one moment: the publish time decides
+	}
+	check("nothing but pins", 6, 4, 2, 1, 3, 5)
+
+	// The cursors of the three feeds are not interchangeable.
+	u := e.createUser()
+	e.follow(u, k)
+	token := e.discoverToken(u)
+	feeds := []string{"/feed?limit=1", "/feed?limit=1&following=1", "/feed?limit=1&kol_id=" + k.id}
+	for i, from := range feeds {
+		cursor := e.must(find(from, token), http.StatusOK)["next_cursor"].(string)
+		for j, to := range feeds {
+			if i != j {
+				e.refused(find(to+"&cursor="+cursor, token), "cursor")
+			}
+		}
+	}
+}
+
+func TestAC96_RankFeedPaging(t *testing.T) {
+	e := newEnv(t)
+	k, u := e.newKol(), e.createUser()
+	e.follow(u, k)
+	e.now = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) // later than all other tests, so that these posts are the first pages
+	start := e.now
+	id := map[int]string{} // by the hour they were published in
+	for _, c := range []struct{ hour, grade int }{{0, 3}, {1, 1}, {2, 2}, {3, 3}, {6, 3}, {9, 2}, {11, 3}, {13, 3}} {
+		e.now = start.Add(time.Duration(c.hour) * time.Hour)
+		id[c.hour] = e.graded(k, c.grade)
+	}
+	order := func(hours ...int) string {
+		var out []string
+		for _, hour := range hours {
+			out = append(out, id[hour])
+		}
+		return strings.Join(out, ",")
+	}
+	mine := func(posts []map[string]any) string {
+		return ids(slices.DeleteFunc(posts, func(p map[string]any) bool { return p["published_at"].(string) < "2030" }), "id")
+	}
+	// 顶级 is worth 12 hours, 人上人 6: those of 1 and 9 o'clock rank at 13 and 15, the one of 2 o'clock at 8.
+	ranked := order(9, 13, 1, 11, 2, 6, 3, 0)
+	for limit := 1; limit <= 9; limit++ {
+		if got := mine(e.walk(find("/feed", ""), limit)); got != ranked {
+			t.Fatalf("推荐, %d to a page: %s, want %s", limit, got, ranked)
+		}
+	}
+	if got := mine(e.walk(call{path: "/api/v1/review/live", token: e.anyReviewer().token}, 3)); got != ranked {
+		t.Fatalf("线上内容 %s, want %s", got, ranked)
+	}
+	for _, query := range []string{"&following=1", "&kol_id=" + k.id} {
+		if got := ids(e.feed(query, e.discoverToken(u)), "id"); got != order(13, 11, 9, 6, 3, 2, 1, 0) {
+			t.Fatalf("%s: %s, want the newest first", query, got)
+		}
+	}
+
+	// A post that gets another grade while somebody pages may be missed or seen twice, no other.
+	page := e.must(find("/feed?limit=3", ""), http.StatusOK)
+	e.regrade(id[3], 1, http.StatusNoContent)  // from the last page to the first
+	e.regrade(id[13], 1, http.StatusNoContent) // from the middle of the first page to its head
+	e.regrade(id[1], 3, http.StatusNoContent)  // from the end of the first page to the last
+	cursor := page["next_cursor"].(string)
+	rest := e.walk(find("/feed", "").with("cursor", cursor), 2)
+	if got := mine(append(items(page), rest...)); got != order(9, 13, 1, 11, 2, 6, 1, 0) {
+		t.Fatalf("with three grades changed on the way: %s", got)
+	}
+
+	// The place of a post less its publish time is its grade, so nobody may read it from the cursor, or ask with his own.
+	rank := httpx.TimeCursor(start.Add(13*time.Hour), e.parseUint(id[1]))
+	open := base64.RawURLEncoding.EncodeToString([]byte(strings.Join(rank, "|")))
+	sealed, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || strings.Contains(string(sealed), "|") || strings.Contains(string(sealed), rank[0]) {
+		t.Fatalf("the cursor tells %q, %v", sealed, err)
+	}
+	for _, forged := range []string{open, httpx.Cursor(open), cursor[:len(cursor)-6] + "AAAAAA", httpx.Cursor("x")} {
+		e.refused(find("/feed?cursor="+forged, ""), "cursor")
+	}
+}
+
+// Users and KOLs never learn that there are grades. One of them has a badge that users see; its KOL is not told.
+func TestAC104_GradeNeverLeaves(t *testing.T) {
+	e := newEnv(t)
+	k, u := e.newKol(), e.createUser()
+	e.follow(u, k)
+	token := e.discoverToken(u)
+	for grade := 1; grade <= 3; grade++ {
+		id := e.graded(k, grade)
+		v := ids(e.list(k.token, "/api/v1/kol/posts/"+id+"/videos"), "id")
+		e.save(u, id)
+		post := "/api/v1/kol/posts/" + id
+		for _, c := range []call{
+			find("/feed", ""), find("/feed?kol_id="+k.id, ""), find("/feed?following=1", token), find("/kols/"+k.id, token), find("/follows", token),
+			{path: "/api/v1/saves", token: u.token}, {path: "/api/v1/folders/" + id, token: u.token}, {path: "/api/v1/saves/" + id + "/videos", token: u.token},
+			{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts/counts", token: k.token}, {path: "/api/v1/kol/posts?list=published", token: k.token},
+			{path: post, token: k.token}, {path: post + "/videos", token: k.token},
+			{method: "PATCH", path: "/api/v1/kol/videos/" + v, token: k.token, body: map[string]any{"title": "x"}},
+			{method: "PUT", path: post + "/pinned", token: k.token, body: map[string]any{"pinned": true}},
+			{method: "PUT", path: post + "/hidden", token: k.token, body: map[string]any{"hidden": false}},
+			{method: "PUT", path: post, token: k.token, body: map[string]any{"from": e.post(k, id)["version"], "text": "x", "media_type": 0, "keep": []any{}}},
+			{method: "DELETE", path: post + "/draft", token: k.token},
+		} {
+			if c.method == "" {
+				c.method = "GET"
+			}
+			w := e.raw(c)
+			body := w.Body.String()
+			if w.Code != http.StatusOK || strings.Contains(body, "grade") || strings.Contains(body, "rank") {
+				t.Fatalf("%s %s = %d %s", c.method, c.path, w.Code, body)
+			}
+			if strings.Contains(body, "badge") != strings.HasPrefix(c.path, "/api/v1/feed") {
+				t.Fatalf("%s: a badge belongs in the feeds alone: %s", c.path, body)
+			}
+		}
+	}
+	if feed := e.kolFeed(k); feed[0]["badge"] != nil || feed[1]["badge"] != nil || feed[2]["badge"] != "top" {
+		t.Fatalf("NPC, 人上人 and 顶级 look like %v", feed)
+	}
+}
+
+func TestAC127_Badge(t *testing.T) {
+	e := newEnv(t)
+	k, u := e.newKol(), e.createUser()
+	e.follow(u, k)
+	token := e.discoverToken(u)
+	id := []string{e.graded(k, 1), e.graded(k, 2), e.graded(k, 3)}
+	expect := func(when string, want ...any) {
+		t.Helper()
+		for _, query := range []string{"", "&following=1", "&kol_id=" + k.id} {
+			badges := map[any]any{}
+			for _, p := range e.feed(query, token) {
+				badges[p["id"]] = p["badge"]
+			}
+			for n := range id {
+				if got, ok := badges[id[n]]; !ok || got != want[n] {
+					t.Fatalf("%s, %q: badges %v of %v, want %v", when, query, badges, id, want)
+				}
+			}
+		}
+	}
+	expect("judged", "top", nil, nil)
+	e.regrade(id[0], 3, http.StatusNoContent)
+	expect("another grade", nil, nil, nil)
+	e.regrade(id[0], 1, http.StatusNoContent)
+	expect("and the old one", "top", nil, nil)
+	for n, grade := range []int{2, 1} { // an edit is judged anew
+		e.edit(k, id[n], "x", 0, []any{})
+		e.send(k, id[n])
+		e.judge(id[n], grade, nil)
+	}
+	expect("edited", nil, "top", nil)
+}
+
+func TestAC108_FollowDot(t *testing.T) {
+	e := newEnv(t)
+	k, quiet, u := e.newKol(), e.newKol(), e.createUser()
+	old, videos := e.published(k, "v")
+	e.published(quiet, "v")
+	e.follow(u, quiet)
+	e.now = e.now.Add(time.Second)
+	e.follow(u, k)
+	expect := func(when string, ofK, ofQuiet bool) {
+		t.Helper()
+		e.now = e.now.Add(time.Minute)
+		got := items(e.must(find("/follows", e.discoverToken(u)), http.StatusOK))
+		if got[0]["id"] != k.id || got[0]["has_new"] != ofK || got[1]["id"] != quiet.id || got[1]["has_new"] != ofQuiet {
+			t.Fatalf("%s: %v, want %v and %v", when, got, ofK, ofQuiet)
+		}
+	}
+	expect("just followed", false, false)
+	e.edit(k, old, "x", 0, []any{})
+	e.pass(k, old)
+	expect("nothing but an edit", false, false)
+	added := e.addVideo(k, old, "v2", post.VideoFresh)
+	expect("a video added", false, false)
+	e.pass(k, old)
+	expect("and passed", true, false)
+
+	// Only the user himself puts it out, on this KOL's page.
+	e.kolPage(account{}, k)
+	e.kolPage(u, quiet)
+	stranger := e.createUser()
+	e.kolPage(stranger, k)
+	if n := e.rows(`SELECT 1 FROM follows WHERE user_id = ?`, stranger.id); n != 0 {
+		t.Fatal("looking made a follower")
+	}
+	e.follow(u, k) // he does already
+	expect("others looked, and he somewhere else", true, false)
+
+	// What he cannot watch is not new; it is again when he can.
+	e.hide(k, old, true)
+	expect("hidden", false, false)
+	e.hide(k, old, false)
+	expect("shown again", true, false)
+	e.stop(k, true, true)
+	expect("his posts hidden with the account", false, false)
+	e.stop(k, true, false)
+	expect("stopped, his posts there", true, false)
+	e.stop(k, false, false)
+	e.judgeVideo(added, "x", http.StatusNoContent)
+	expect("the video turned down", false, false)
+	e.judgeVideo(added, nil, http.StatusNoContent)
+	expect("and let through", true, false)
+
+	e.kolPage(u, k)
+	expect("he looked", false, false)
+	e.judgeVideo(videos[0], "x", http.StatusNoContent)
+	e.judgeVideo(videos[0], nil, http.StatusNoContent)
+	expect("an old video back", false, false)
+	other, _ := e.published(quiet, "v")
+	expect("a post of the other one", false, true)
+
+	e.kolPage(u, quiet)
+	expect("he looked there too", false, false)
+
+	// One time is kept, that of the newest video he has seen here.
+	whileHidden := func() {
+		e.hide(quiet, other, true)
+		e.addVideo(quiet, other, "more", post.VideoFresh)
+		e.pass(quiet, other)
+	}
+	whileHidden()
+	e.kolPage(u, quiet)
+	e.hide(quiet, other, false)
+	expect("shown again, with one that was not to be seen when he looked", false, true)
+	whileHidden()
+	e.now = e.now.Add(time.Second)
+	e.published(quiet, "v")
+	e.kolPage(u, quiet)
+	e.hide(quiet, other, false)
+	expect("the same, after he has seen a newer one", false, false)
 }

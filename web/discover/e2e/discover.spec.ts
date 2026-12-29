@@ -105,7 +105,7 @@ test('AC49_顶部横排已关注的人_后关注的在前_点击进主页', asyn
   await expect(app.locator('.profile h1')).toHaveText('山野厨房')
 })
 
-test('AC108_有新帖的人排在最前带红点_点开红点消失_重新加载名单才重排', async ({ page, app, api }) => {
+test('AC108_有新视频的人排在最前带红点_点开红点消失_重新加载名单才重排', async ({ page, app, api }) => {
   const [a, b, c, d] = ['山野厨房', '猫片研究所', '老周纪录片', '胶片日记'].map(name => kol(name))
   api.posts = [a, b, c, d].map(k => words(k, `${k.name}的帖子`))
   api.followed = [a, b, c, d]
@@ -421,7 +421,7 @@ test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播'
   await playing(full)
   await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
   await expect.poll(async () => (await film(full)).paused).toBe(true)
-  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].id })
   await tell(page, { type: 'resume' })
   await playing(full)
 
@@ -442,7 +442,7 @@ test('AC56_主页的大图里获得资源_立即查看之后全都关掉', async
   await app.locator('.sub .strip img').first().click()
   await settled(page)
   await app.locator('.pswp').getByRole('button', { name: '获得资源' }).click()
-  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].id })
   await expect(app.locator('.pswp')).toBeVisible()
 
   await tell(page, { type: 'home' })
@@ -481,6 +481,41 @@ test('AC57_主页_名字和粉丝数在头像右边_关注按钮在简介下面_
   await settled(page)
   await page2.getByRole('button', { name: '返回' }).click()
   await expect(app.locator('.sub')).toHaveCount(0)
+})
+
+test('AC127_标签_认识的才显示_主页上和置顶同时在_全屏里没有', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [
+    { ...images(a, '图片', [600, 400], [400, 600]), badge: 'top', pinned: true }, { ...clip(a, '视频'), badge: 'hang' },
+    words(a, '没有标签'), words(a, '不认识的', { badge: 'new' }), words(a, '也不认识', { badge: 'constructor' }),
+  ]
+  const badges = () => posts(app).evaluateAll(all => all.map(p => p.querySelector('.badge')?.textContent))
+  await open(page)
+  await expect(posts(app)).toHaveCount(5)
+  expect(await badges()).toEqual(['顶级', '夯爆了', undefined, undefined, undefined])
+  const [badge, get] = [await box(posts(app).first().locator('.badge')), await box(posts(app).first().getByRole('button', { name: '获得资源' }))]
+  expect(badge.bottom).toBeLessThanOrEqual(get.top)
+
+  await posts(app).nth(1).getByRole('button', { name: '播放视频' }).click()
+  await expect(app.locator('.viewer video')).toBeVisible()
+  await expect(app.locator('.viewer')).not.toContainText('夯爆了')
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.viewer')).toHaveCount(0)
+  await settled(page)
+  await posts(app).first().locator('.strip img').first().click()
+  await expect(app.locator('.pswp__counter')).toHaveText('1 / 2')
+  await expect(app.locator('.pswp')).not.toContainText('顶级')
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.pswp')).toHaveCount(0)
+
+  await settled(page)
+  await posts(app).first().locator('.name').click()
+  const own = app.locator('.sub .post')
+  await expect(own).toHaveCount(5)
+  await expect(own.first().locator('.pinned')).toHaveText('置顶')
+  await expect(own.locator('.badge')).toHaveText(['顶级', '夯爆了'])
 })
 
 test('AC57_粉丝数满一万写成万_只舍不入', async ({ page, app, api }) => {

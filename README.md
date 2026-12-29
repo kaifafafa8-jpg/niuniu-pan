@@ -40,7 +40,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 ```sql
 CREATE DATABASE niuniu CHARACTER SET utf8mb4;
 CREATE USER IF NOT EXISTS app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
-GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON niuniu.* TO app;
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP ON niuniu.* TO app;  -- DROP：建表的迁移 0010 要丢掉前面几个迁移建的旧表
 CREATE USER IF NOT EXISTS backup IDENTIFIED BY '…';  -- 每日备份用
 GRANT SELECT ON niuniu.* TO backup;
 
@@ -48,7 +48,7 @@ GRANT SELECT ON niuniu.* TO backup;
 CREATE USER IF NOT EXISTS worker IDENTIFIED BY '…';  -- 转码机用
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先收回以前给的；GRANT 只会加，不会减
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
-GRANT SELECT, UPDATE ON niuniu.posts TO worker;
+GRANT SELECT, UPDATE ON niuniu.versions TO worker;
 GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
 ```
 
@@ -212,8 +212,8 @@ location = /api/v1/domains { include /etc/nginx/niuniu-open.inc; }
 ```nginx
 # /etc/nginx/niuniu-find.inc
 root /srv/niuniu/find;
-# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开；后面两个是后台里的手机框。
-set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b https://review.backend https://admin.backend";
+# connect-src、media-src 写当前的 static 和每一个备用的；frame-ancestors 写 DRIVE_HOSTS 里的每一个，漏了哪个，哪个上面的【发现】就打不开；后面三个是后台里的手机框。
+set $csp "default-src 'self'; connect-src 'self' https://static https://static-b; img-src 'self' blob:; media-src https://static https://static-b; object-src 'none'; base-uri 'none'; frame-ancestors https://drive https://drive-b https://kol.backend https://review.backend https://admin.backend";
 include /etc/nginx/niuniu-site.inc;
 ```
 
@@ -265,7 +265,7 @@ for ip in <除了 drive 自己的，每一个 IP>; do curl --resolve <drive>:443
 # 两个接口都正好一个 access-control-allow-origin: *。停掉 API 服务再各来一次，502 也要有
 curl -sD - -o /dev/null https://<drive>/api/v1/domains
 curl -sD - -o /dev/null https://<backup>/list
-# frame-ancestors 里有 DRIVE_HOSTS 的每一个，以及 review.backend 和 admin.backend
+# frame-ancestors 里有 DRIVE_HOSTS 的每一个，以及 kol.backend、review.backend 和 admin.backend
 curl -sD - -o /dev/null https://<find>/ | grep -i content-security-policy
 # 在自己的电脑上执行：管理后台从外网进不去，每一个都必须失败
 for ip in <主服务器的每一个公网 IP>; do curl --resolve admin.<backend>:443:$ip https://admin.<backend>/; done
@@ -345,7 +345,6 @@ sleep 10; admin domain show                # 三处一致才算换好
 | `MYSQL_DSN` | 用 `worker` 账号 |
 | `BACKEND_HOST` | 与 API 相同。tus 入口在 `upload.backend`，只允许 `https://kol.backend` 和 `https://admin.backend`（管理员替 KOL 换头像）跨域 |
 | `UPLOAD_SIGN_KEY` | `upload` 子密钥（十六进制）。转码机不持有签名主密钥，在 API 服务器上用下面的命令派生后填入 |
-| `POST_DIR_SIGN_KEY` | `post-dir` 子密钥（十六进制），帖子媒体的目录名用它推导；派生方法同上，把 `info:upload` 换成 `info:post-dir` |
 | `CONTENT_MASTER_KEY` | 与 API 相同 |
 | `COS_VIDEO_BUCKET`、`COS_SECRET_ID`、`COS_SECRET_KEY` | 与 API 相同 |
 | `OSS_HOST`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 与 API 相同 |
@@ -361,7 +360,7 @@ openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt hexkey:$SIGN_MASTER_KEY -kd
 - 建一个不能登录、不拥有任何文件的系统用户 `niuniu-sandbox`。ffmpeg、ffprobe、vips 都经 `setpriv`（util-linux）切换到它运行：清空 ambient 和 inheritable 能力、设 no_new_privs、环境变量为空。
 - 转码机自身以普通服务用户运行，只额外授予切换用户和改属主的能力（systemd：`AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_CHOWN`）。这些 ambient 能力在普通 setuid 后会被子进程继承，所以必须经 setpriv 清掉；超时后由沙箱身份执行 `kill` 杀掉整个进程组（转码机没有 CAP_KILL，也不需要）。转码机启动时自检：沙箱进程的 uid/gid、附加组、no_new_privs 和全部能力集，四个媒体工具能否启动，以及超时的沙箱进程能否被杀掉；任何一项不对就拒绝启动。
 - 已知局限：所有任务共用一个沙箱用户，被攻破的工具若用 setsid 脱离进程组，不会被杀，且能读到同时在跑的另一个任务的原片。彻底解决需要每个任务槽一个沙箱用户。沙箱用户可以联网，同样是契约“已知让步”里接受的风险。
-- 监控数据盘余量，静态桶的本机副本（见“每日备份”）也在这块盘上：盘满时 ffmpeg 可能照常退出却写出残缺的输出，任务会被判失败（见契约“转码队列”）。
+- 监控数据盘余量，静态桶的本机副本（见“每日备份”）也在这块盘上：盘满时 ffmpeg 可能照常退出却写出残缺的输出，任务会被判失败（见契约“队列、重跑和清理”）。
 - 停止时发 SIGTERM：正在转码的任务被中止但保持“转码中”，下次启动重做，不计入重跑次数。
 
 ```nginx
@@ -466,7 +465,7 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 三个入口各自部署在 `https://kol.backend/`、`https://review.backend/`、`https://admin.backend/`，每个后台的接口只在自己的域名上，只接受自己这个来源：浏览器本地存储互相隔离，一个后台的凭证另一个读不到。
 
-端到端测试只有一个文件，测只存在于审核后台页面里、后端测不到的规则：结论先留在页面里 10 秒、换下一条的时机、双击只算一次。后台的其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
+端到端测试有三个文件，只测存在于页面里、后端测不到的规则：审核后台的 `held.spec.ts`（结论先留在页面里 10 秒、换下一条的时机、双击只算一次），KOL 后台的 `kol.spec.ts`（状态和文件夹两栏写什么、什么时候能点哪个按钮、应答晚到或丢了时怎么办），管理后台的 `admin.spec.ts`（操作没有成功的提示不会被重读冲掉）。其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
 
 ```sh
 npx playwright install --with-deps chromium
@@ -475,7 +474,7 @@ npm test
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议），`qr`（二步验证的二维码，在浏览器里画，密钥不经过别人），`hls.js`（契约指定，审核员看文件夹里的视频）。开发依赖 `@playwright/test`（端到端测试）。
 - `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>` 生成一个文件，双击就能打开，三个后台和【发现】共用一份内存里的示例数据。需要 ffmpeg 和文泉驿正黑字体，还要先在 `web/shell`、`web/discover` 里 `npm ci`；照片和短片第一次构建时联网下载。
-- 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。发帖时的文件夹下拉框例外，它要读完 KOL 的全部文件夹。
+- 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。
 - 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。
 
 ## 外壳网页（`web/shell`）

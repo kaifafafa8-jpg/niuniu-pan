@@ -35,7 +35,8 @@ func (h *Handler) write(r *http.Request, do func(tx *sql.Tx) (what string, err e
 	return staff.Write(r.Context(), h.Store.DB, staff.ID(r), h.now(), do)
 }
 
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
+// respond is httpx.Respond for the errors of internal/staff too.
+func respond(w http.ResponseWriter, r *http.Request, status int, body any, err error) {
 	switch {
 	case errors.Is(err, staff.ErrNotFound):
 		err = httpx.ErrNotFound
@@ -44,31 +45,10 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, staff.ErrAccountTaken):
 		err = httpx.ErrAccountTaken
 	}
-	httpx.WriteError(w, r, err)
-}
-
-// respond is the end of every handler: the error, 204 when there is nothing to say, or the body.
-func respond(w http.ResponseWriter, r *http.Request, status int, body any, err error) {
-	switch {
-	case err != nil:
-		writeError(w, r, err)
-	case status == http.StatusNoContent:
-		w.WriteHeader(status)
-	default:
-		httpx.WriteJSON(w, status, body)
-	}
+	httpx.Respond(w, r, status, body, err)
 }
 
 func id(n uint64) string { return strconv.FormatUint(n, 10) }
-
-// pathID: an id that does not parse names nothing.
-func pathID(r *http.Request) (uint64, error) {
-	n, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
-	if err != nil {
-		return 0, staff.ErrNotFound
-	}
-	return n, nil
-}
 
 type account struct {
 	ID          string     `json:"id"`
@@ -84,16 +64,16 @@ func toAccount(a accountRow) account {
 
 type kolItem struct {
 	account
-	AvatarURL   *string `json:"avatar_url"`
-	Bio         string  `json:"bio"`
-	FansBase    uint32  `json:"fans_base"`
-	Follows     int     `json:"follows"`
-	Posts       int     `json:"posts"`
-	PostsHidden bool    `json:"posts_hidden"`
+	AvatarURL *string `json:"avatar_url"`
+	Bio       string  `json:"bio"`
+	FansBase  uint32  `json:"fans_base"`
+	Follows   int     `json:"follows"`
+	Posts     int     `json:"posts"`
+	HidePosts bool    `json:"hide_posts"`
 }
 
 func (h *Handler) toKol(k kolRow) kolItem {
-	return kolItem{toAccount(k.accountRow), h.URLs.Avatar(k.ID, k.AvatarKey), k.Bio, k.FansBase, k.Follows, k.Posts, k.PostsHidden}
+	return kolItem{toAccount(k.accountRow), h.URLs.Avatar(k.ID, k.AvatarKey), k.Bio, k.FansBase, k.Follows, k.Posts, k.HidePosts}
 }
 
 func search(r *http.Request) string { return strings.TrimSpace(r.URL.Query().Get("q")) }
@@ -108,7 +88,7 @@ func (h *Handler) ListKols(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetKol(w http.ResponseWriter, r *http.Request) {
-	kolID, err := pathID(r)
+	kolID, err := httpx.PathID(r)
 	h.writeKol(w, r, kolID, err)
 }
 
@@ -198,7 +178,7 @@ func (h *Handler) PatchKol(w http.ResponseWriter, r *http.Request) {
 	}
 	var kolID uint64
 	if err == nil {
-		kolID, err = pathID(r)
+		kolID, err = httpx.PathID(r)
 	}
 	if err == nil {
 		err = h.write(r, func(tx *sql.Tx) (string, error) {
@@ -213,7 +193,7 @@ func (h *Handler) PatchKol(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) AvatarUpload(w http.ResponseWriter, r *http.Request) {
-	kolID, err := pathID(r)
+	kolID, err := httpx.PathID(r)
 	if err == nil {
 		err = h.write(r, func(tx *sql.Tx) (string, error) {
 			name, err := kolName(r.Context(), tx, kolID)
@@ -241,7 +221,7 @@ func (h *Handler) ResetReviewer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) reset(w http.ResponseWriter, r *http.Request, a staff.Accounts, called, url string) {
-	accountID, err := pathID(r)
+	accountID, err := httpx.PathID(r)
 	out := login{URL: url}
 	if err == nil {
 		err = h.write(r, func(tx *sql.Tx) (string, error) {
@@ -272,7 +252,7 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request, a staff.Accounts,
 	}
 	var accountID uint64
 	if err == nil {
-		accountID, err = pathID(r)
+		accountID, err = httpx.PathID(r)
 	}
 	if err == nil {
 		err = h.write(r, func(tx *sql.Tx) (string, error) {
@@ -281,11 +261,12 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request, a staff.Accounts,
 			if *b.Stopped {
 				what = "停用" + called + " " + name
 			}
-			if err == nil && a == staff.Kols && (b.HidePosts || !*b.Stopped) {
-				if *b.Stopped {
+			if err == nil && a == staff.Kols { // A1: no post is touched
+				b.HidePosts = b.HidePosts && *b.Stopped
+				if b.HidePosts {
 					what += "（同时隐藏帖子）"
 				}
-				err = showPosts(r.Context(), tx, accountID, !*b.Stopped)
+				_, err = tx.ExecContext(r.Context(), `UPDATE kols SET hide_posts = ? WHERE id = ?`, b.HidePosts, accountID)
 			}
 			return what, err
 		})
@@ -294,7 +275,7 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request, a staff.Accounts,
 }
 
 func (h *Handler) KolStats(w http.ResponseWriter, r *http.Request) {
-	kolID, err := pathID(r)
+	kolID, err := httpx.PathID(r)
 	var k kolRow
 	if err == nil {
 		k, err = h.Store.Kol(r.Context(), kolID)
@@ -370,7 +351,7 @@ func (h *Handler) fields(row *domains.Row) []field {
 func (h *Handler) GetDomains(w http.ResponseWriter, r *http.Request) {
 	row, err := h.Domains.Store.Get(r.Context())
 	if err != nil {
-		writeError(w, r, err)
+		httpx.WriteError(w, r, err)
 		return
 	}
 	used := h.Domains.Current()
@@ -397,7 +378,7 @@ func (h *Handler) SetDomain(w http.ResponseWriter, r *http.Request) {
 		cur, err = h.Domains.Store.Get(r.Context())
 	}
 	if err != nil {
-		writeError(w, r, err)
+		httpx.WriteError(w, r, err)
 		return
 	}
 	next := *cur

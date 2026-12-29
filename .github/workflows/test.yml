@@ -42,7 +42,7 @@ jobs:
       - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' admin kol review shared ../picture.ts"
       - run: npm ci
       - run: npm run build
-      # A KOL must not learn that there are grades.
+      # A KOL is not told the grades. 顶级 and 夯 are shown on the 发现 page only, so their names stay out of this office too.
       - run: "test -d kol/dist && ! grep -rqiE 'grade|夯|顶级|人上人|NPC' kol/dist"
       - run: npx playwright install --with-deps chromium
       - run: npm test

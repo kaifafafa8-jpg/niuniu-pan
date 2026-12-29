@@ -81,7 +81,7 @@ const secret = computed(() => link.value && new URL(link.value).searchParams.get
         <h2>先设一个自己的密码</h2>
         <p class="muted">刚才的密码是临时的，绑定好手机就作废。新密码只有你自己知道，至少 12 个字符。</p>
         <label for="new">新密码</label>
-        <input id="new" v-model="password" type="password" autocomplete="new-password" minlength="12" required />
+        <input id="new" v-model="password" type="password" autocomplete="new-password" minlength="12" required data-rule="至少 12 个字符" />
         <label for="again">再输一次</label>
         <input id="again" v-model="again" type="password" autocomplete="new-password" required />
       </template>
@@ -94,7 +94,7 @@ const secret = computed(() => link.value && new URL(link.value).searchParams.get
             <li>在 App 里点【+】，扫描这个二维码。<br /><span class="muted">扫不了就手动输入密钥：<span class="secret">{{ secret }}</span></span></li>
             <li>
               <label for="bind">输入 App 里显示的 6 位数字</label>
-              <input id="bind" v-model="code" class="digits" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required />
+              <input id="bind" v-model="code" class="digits" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required data-rule="6 位数字" />
             </li>
           </ol>
         </div>
@@ -102,7 +102,7 @@ const secret = computed(() => link.value && new URL(link.value).searchParams.get
       <template v-else>
         <h2>输入验证码</h2>
         <label for="code">手机验证器 App 里显示的 6 位数字</label>
-        <input id="code" v-model="code" class="digits" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required />
+        <input id="code" v-model="code" class="digits" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required data-rule="6 位数字" />
       </template>
       <p v-if="error" class="err" role="alert">{{ error }}</p>
       <p><button class="primary" :disabled="busy">{{ { login: '登录', password: '下一步', bind: '绑定并进入', code: '进入' }[step] }}</button></p>

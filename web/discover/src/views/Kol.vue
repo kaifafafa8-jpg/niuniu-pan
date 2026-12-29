@@ -21,12 +21,16 @@ const face = computed(() => kol.value ?? { id: props.id, name, avatar_url })
 
 // The count already has this user in it if they followed before the page asked.
 const fans = computed(() => kol.value && kol.value.fans + Number(follows(props.id)) - Number(kol.value.followed))
+
+// The phone in the back offices opens right here. With no page of ours before this one, history.back() would turn back the
+// page around the frame.
+const back = () => history.state.back && router.back()
 </script>
 
 <template>
   <section class="layer sub">
     <header class="subhead">
-      <button class="plain back" aria-label="返回" @click="router.back()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
+      <button class="plain back" aria-label="返回" @click="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
     </header>
     <PostList :path="`/feed?kol_id=${id}`" :active="!route.query.view" own @fresh="load">
       <div class="profile">

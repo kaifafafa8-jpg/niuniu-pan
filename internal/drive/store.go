@@ -5,96 +5,80 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 )
 
-const (
-	postPublished = 5
-	videoPlayable = 3
-)
-
-type saveResult int
-
-const (
-	saveNotFound   saveResult = iota
-	saveNotSavable            // the folder exists but its post is missing or not published
-	saveDone
-)
-
+// Store reads what users see. Rule 1: they can watch a video that has passed (status 3) while its post is online.
 type Store struct{ DB *sql.DB }
 
-// isSaved needs no join: deleting a folder deletes its saves in the same transaction (data rule 3).
-func (s *Store) isSaved(ctx context.Context, userID, folderID uint64) (bool, error) {
-	var one int
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT 1 FROM user_saves WHERE user_id = ? AND folder_id = ?`, userID, folderID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+// open is the condition for a user to look into a folder and to save it: discover shows its post, or the user has saved it
+// before. A folder that is not online is gone for everybody.
+const open = `p.online = TRUE AND (p.listed AND NOT k.hide_posts OR EXISTS (SELECT 1 FROM user_saves WHERE user_id = ? AND post_id = p.id))`
+
+func (s *Store) isSaved(ctx context.Context, userID, folderID uint64) (saved bool, err error) {
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM user_saves WHERE user_id = ? AND post_id = ?)`, userID, folderID).Scan(&saved)
+	return saved, err
 }
 
-// Save puts the folder first in the user's list. A folder already saved only gets a new saved_at: its pin and
-// seen_at stay. That is checked before the post status, so a saver can save again after the post is hidden.
-// For a new save the folder row is read FOR SHARE so a concurrent folder delete (FOR UPDATE, then delete its
-// saves) cannot interleave and leave a save pointing at nothing. The post row is share-locked too, on
-// purpose: a concurrent hide waits, so a save never lands after the post stopped being savable.
-func (s *Store) Save(ctx context.Context, userID, folderID uint64, now time.Time) (saveResult, error) {
-	saved, err := s.isSaved(ctx, userID, folderID)
-	if err != nil {
-		return 0, err
-	}
-	if saved {
-		_, err := s.DB.ExecContext(ctx,
-			`UPDATE user_saves SET saved_at = ? WHERE user_id = ? AND folder_id = ?`, now, userID, folderID)
-		return saveDone, err
-	}
+// Save is U1. It puts the folder first in the user's list; one that is saved already keeps its pin and its seen_at. The
+// post stays locked, so that nobody takes it down or hides it in between.
+func (s *Store) Save(ctx context.Context, userID, folderID uint64, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer tx.Rollback()
-	var postStatus sql.NullInt64
-	err = tx.QueryRowContext(ctx,
-		`SELECT p.status FROM folders f LEFT JOIN posts p ON p.folder_id = f.id WHERE f.id = ? FOR SHARE`,
-		folderID).Scan(&postStatus)
+	var one int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM posts WHERE id = ? FOR SHARE`, folderID).Scan(&one)
+	if err == nil {
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM posts p JOIN kols k ON k.id = p.kol_id WHERE p.id = ? AND `+open, folderID, userID).Scan(&one)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return saveNotFound, nil
+		return httpx.ErrNotFound
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if postStatus.Int64 != postPublished {
-		return saveNotSavable, nil
+	seen, err := newest(ctx, tx, folderID)
+	if err != nil {
+		return err
 	}
-	// A concurrent save of the same pair lands here too; it then counts as the repeated one.
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO user_saves (user_id, folder_id, saved_at, seen_at) VALUES (?, ?, ?, ?)
-		 ON DUPLICATE KEY UPDATE saved_at = ?`, userID, folderID, now, now, now); err != nil {
-		return 0, err
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_saves (user_id, post_id, saved_at, seen_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE saved_at = ?`,
+		userID, folderID, now, seen, now); err != nil {
+		return err
 	}
-	return saveDone, tx.Commit()
+	return tx.Commit()
+}
+
+// newest is the time of the video in a folder that users could see last (rule 4), 1970 when they can see none.
+func newest(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, folderID uint64) (time.Time, error) {
+	var t sql.NullTime
+	err := q.QueryRowContext(ctx, `SELECT MAX(v.ready_at) FROM videos v JOIN posts p ON p.id = v.post_id WHERE v.post_id = ? AND v.status = 3 AND p.online = TRUE`,
+		folderID).Scan(&t)
+	if !t.Valid {
+		t.Time = time.Unix(0, 0).UTC()
+	}
+	return t.Time, err
 }
 
 func (s *Store) Unsave(ctx context.Context, userID, folderID uint64) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_saves WHERE user_id = ? AND folder_id = ?`, userID, folderID)
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_saves WHERE user_id = ? AND post_id = ?`, userID, folderID)
 	return err
 }
 
-// SetPinned reports false when the user has not saved the folder.
-func (s *Store) SetPinned(ctx context.Context, userID, folderID uint64, pinned bool) (bool, error) {
+func (s *Store) SetPinned(ctx context.Context, userID, folderID uint64, pinned bool) error {
 	// Asked first: an UPDATE that changes nothing affects no row, whether the save is missing or pinned already.
-	if ok, err := s.isSaved(ctx, userID, folderID); err != nil || !ok {
-		return false, err
+	saved, err := s.isSaved(ctx, userID, folderID)
+	if err == nil && !saved {
+		err = httpx.ErrNotFound
 	}
-	_, err := s.DB.ExecContext(ctx,
-		`UPDATE user_saves SET pinned = ? WHERE user_id = ? AND folder_id = ?`, pinned, userID, folderID)
-	return true, err
-}
-
-// MarkSeen notes that the user opened the folder; a folder that is not saved is left alone.
-func (s *Store) MarkSeen(ctx context.Context, userID, folderID uint64, now time.Time) error {
-	_, err := s.DB.ExecContext(ctx,
-		`UPDATE user_saves SET seen_at = ? WHERE user_id = ? AND folder_id = ?`, now, userID, folderID)
+	if err == nil {
+		_, err = s.DB.ExecContext(ctx, `UPDATE user_saves SET pinned = ? WHERE user_id = ? AND post_id = ?`, pinned, userID, folderID)
+	}
 	return err
 }
 
@@ -115,24 +99,21 @@ type savedRow struct {
 	HasUpdate  bool
 }
 
-// Saves lists newest first by (saved_at, folder_id); pinned folders keep their place, the page sorts them. The
-// name is joined live, so a KOL rename shows at once (rule 6). The videos are read live too, once per folder and
-// in the same statement, through the folder's index: no counter column (data rule 1), no query per folder.
-// A folder that was taken down is left out, with its row untouched, so it comes back to its place: what tells is a
-// video that was playable once and waits for review again. after is nil on the first page.
+// Saves lists newest first by (saved_at, post_id); pinned folders keep their place, the page sorts them. The name is joined
+// live, so a rename shows at once. The videos are read live too, once per folder and in the same statement,
+// through the folder's index: no counter column (data rule 1), no query per folder. A folder whose post is not online is
+// left out with its row untouched, so it comes back to its place. after is nil on the first page.
 func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit int) ([]savedRow, error) {
-	q := `SELECT s.folder_id, f.name, k.id, k.name, k.avatar_key, s.saved_at, s.pinned, s.seen_at,
-			v.playable, COALESCE(v.newest > s.seen_at, FALSE)
-		FROM user_saves s JOIN folders f ON f.id = s.folder_id JOIN kols k ON k.id = f.kol_id
-		JOIN LATERAL (SELECT COALESCE(SUM(status = 3), 0) playable, MAX(IF(status = 3, ready_at, NULL)) newest,
-				COALESCE(SUM(status = 5 AND ready_at IS NOT NULL), 0) down FROM videos WHERE folder_id = s.folder_id) v
-		WHERE s.user_id = ? AND v.down = 0`
+	q := `SELECT s.post_id, p.folder_name, k.id, k.name, k.avatar_key, s.saved_at, s.pinned, s.seen_at, v.playable, COALESCE(v.newest > s.seen_at, FALSE)
+		FROM user_saves s JOIN posts p ON p.id = s.post_id JOIN kols k ON k.id = p.kol_id
+		JOIN LATERAL (SELECT COUNT(*) playable, MAX(ready_at) newest FROM videos WHERE post_id = s.post_id AND status = 3) v
+		WHERE s.user_id = ? AND p.online = TRUE`
 	args := []any{userID}
 	if after != nil {
-		q += ` AND (s.saved_at < ? OR (s.saved_at = ? AND s.folder_id < ?))`
+		q += ` AND (s.saved_at < ? OR (s.saved_at = ? AND s.post_id < ?))`
 		args = append(args, after.SavedAt, after.SavedAt, after.FolderID)
 	}
-	q += ` ORDER BY s.saved_at DESC, s.folder_id DESC LIMIT ?`
+	q += ` ORDER BY s.saved_at DESC, s.post_id DESC LIMIT ?`
 	rows, err := s.DB.QueryContext(ctx, q, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -159,23 +140,36 @@ type videoRow struct {
 	ReadyAt     time.Time
 }
 
-// Videos lists playable videos of a folder the user saved; see playableVideos. ok is false when the user has
-// not saved the folder.
-func (s *Store) Videos(ctx context.Context, userID, folderID uint64, after videoRow, limit int) (rows []videoRow, ok bool, err error) {
-	if ok, err = s.isSaved(ctx, userID, folderID); err != nil || !ok {
-		return nil, ok, err
+// Open lists the videos of a folder that the user has saved, in the KOL's order, (position, id) ascending; after is the
+// last of the previous page. The first page (after is nil) is how the server learns that the user opened the folder (U2):
+// what is noted is the newest video there was before the page was read, so one that comes in between is an update next time.
+func (s *Store) Open(ctx context.Context, userID, folderID uint64, after *videoRow, limit int) ([]videoRow, error) {
+	saved, err := s.isSaved(ctx, userID, folderID)
+	if err == nil && !saved {
+		err = httpx.ErrNotFound
 	}
-	rows, err = s.playableVideos(ctx, folderID, after, limit)
-	return rows, true, err
+	var seen time.Time
+	if err == nil && after == nil {
+		seen, err = newest(ctx, s.DB, folderID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	first := after == nil
+	if first {
+		after = &videoRow{}
+	}
+	rows, err := s.videos(ctx, folderID, after, limit)
+	if err == nil && first {
+		_, err = s.DB.ExecContext(ctx, `UPDATE user_saves SET seen_at = GREATEST(seen_at, ?) WHERE user_id = ? AND post_id = ?`, seen, userID, folderID)
+	}
+	return rows, err
 }
 
-// playableVideos lists a folder's playable videos in the KOL's order, (position, id) ascending, read live
-// (rules 10, 11); after is the last (position, id) of the previous page, zero on the first.
-func (s *Store) playableVideos(ctx context.Context, folderID uint64, after videoRow, limit int) ([]videoRow, error) {
-	r, err := s.DB.QueryContext(ctx,
-		`SELECT id, position, title, duration_sec, cover_key, ready_at FROM videos
-		 WHERE folder_id = ? AND status = ? AND (position > ? OR position = ? AND id > ?) ORDER BY position, id LIMIT ?`,
-		folderID, videoPlayable, after.Position, after.Position, after.ID, limit)
+func (s *Store) videos(ctx context.Context, folderID uint64, after *videoRow, limit int) ([]videoRow, error) {
+	r, err := s.DB.QueryContext(ctx, `SELECT v.id, v.position, v.title, v.duration_sec, v.cover_key, v.ready_at FROM videos v JOIN posts p ON p.id = v.post_id
+		WHERE v.post_id = ? AND v.status = 3 AND p.online = TRUE AND (v.position > ? OR v.position = ? AND v.id > ?) ORDER BY v.position, v.id LIMIT ?`,
+		folderID, after.Position, after.Position, after.ID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -197,71 +191,73 @@ type previewRow struct {
 	Videos     []videoRow
 }
 
-// Preview is what a user sees of a folder before saving it: the count of its playable videos and the first
-// limit of them. It is nil for a folder this user could not save: its post is not published, and the user
-// has not saved the folder before.
+// Preview is what a user sees of a folder before saving it: how many videos there are, and the first limit of them. One
+// statement, so that the number and the videos are of the same moment.
 func (s *Store) Preview(ctx context.Context, userID, folderID uint64, limit int) (*previewRow, error) {
-	var p previewRow
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT k.id, k.name, k.avatar_key, (SELECT COUNT(*) FROM videos v WHERE v.folder_id = f.id AND v.status = ?)
-		 FROM folders f JOIN kols k ON k.id = f.kol_id LEFT JOIN posts p ON p.folder_id = f.id
-		 WHERE f.id = ? AND (p.status = ? OR EXISTS (SELECT 1 FROM user_saves s WHERE s.user_id = ? AND s.folder_id = f.id))`,
-		videoPlayable, folderID, postPublished, userID).Scan(&p.Kol.ID, &p.Kol.Name, &p.Kol.AvatarKey, &p.VideoCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT k.id, k.name, k.avatar_key, COUNT(v.id) OVER (), v.id, v.title, v.duration_sec, v.cover_key, v.ready_at
+		FROM posts p JOIN kols k ON k.id = p.kol_id LEFT JOIN videos v ON v.post_id = p.id AND v.status = 3
+		WHERE p.id = ? AND `+open+` ORDER BY v.position, v.id LIMIT ?`, folderID, userID, limit)
 	if err != nil {
 		return nil, err
 	}
-	p.Videos, err = s.playableVideos(ctx, folderID, videoRow{}, limit)
-	return &p, err
+	defer rows.Close()
+	var p *previewRow
+	for rows.Next() {
+		if p == nil {
+			p = &previewRow{}
+		}
+		var v videoRow
+		var id *uint64 // nil on the only row of a folder without videos
+		var title *string
+		var readyAt *time.Time
+		if err := rows.Scan(&p.Kol.ID, &p.Kol.Name, &p.Kol.AvatarKey, &p.VideoCount, &id, &title, &v.DurationSec, &v.CoverKey, &readyAt); err != nil {
+			return nil, err
+		}
+		if id != nil {
+			v.ID, v.Title, v.ReadyAt = *id, *title, *readyAt
+			p.Videos = append(p.Videos, v)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, httpx.ErrNotFound
+	}
+	return p, nil
 }
 
-// SavedPlayableVideo reports whether the video is playable and in a folder this user saved.
-func (s *Store) SavedPlayableVideo(ctx context.Context, userID, videoID uint64) (bool, error) {
+// CanPlay is ErrNotFound unless the user has saved the folder of this video and can see it.
+func (s *Store) CanPlay(ctx context.Context, userID, videoID uint64) error {
 	var one int
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT 1 FROM videos v JOIN user_saves s ON s.folder_id = v.folder_id AND s.user_id = ?
-		 WHERE v.id = ? AND v.status = ?`, userID, videoID, videoPlayable).Scan(&one)
+	err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM videos v JOIN posts p ON p.id = v.post_id JOIN user_saves s ON s.post_id = v.post_id AND s.user_id = ?
+		WHERE v.id = ? AND v.status = 3 AND p.online = TRUE`, userID, videoID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		err = httpx.ErrNotFound
 	}
-	return err == nil, err
+	return err
 }
 
-var errBrokenVideo = errors.New("playable video lacks playlist or enc_key")
+var errBrokenVideo = errors.New("transcoded video lacks playlist or enc_key")
 
-// Playlist is the stored segment list of a playable video, nil when no playable video has that id.
-func (s *Store) Playlist(ctx context.Context, videoID uint64) (*string, error) {
+// Film is what playing a video takes: the stored list of its segments and its sealed key. ErrNotFound unless users can see
+// it.
+func (s *Store) Film(ctx context.Context, videoID uint64) (playlist string, key []byte, err error) {
+	return s.film(ctx, `v.id = ? AND v.status = 3 AND p.online = TRUE`, videoID)
+}
+
+// OfficeFilm is Film for a KOL's own videos, and with kolID 0 for the reviewers: whatever is transcoded.
+func (s *Store) OfficeFilm(ctx context.Context, kolID, videoID uint64) (playlist string, key []byte, err error) {
+	return s.film(ctx, `v.id = ? AND v.status IN (3, 5, 6) AND ? IN (0, v.kol_id)`, videoID, kolID)
+}
+
+func (s *Store) film(ctx context.Context, where string, args ...any) (playlist string, key []byte, err error) {
 	var p sql.NullString
-	if found, err := s.playableColumn(ctx, "playlist", videoID, &p); !found || err != nil {
-		return nil, err
-	}
-	if !p.Valid {
-		return nil, errBrokenVideo
-	}
-	return &p.String, nil
-}
-
-// EncKey is the sealed content key of a playable video, nil when no playable video has that id.
-func (s *Store) EncKey(ctx context.Context, videoID uint64) ([]byte, error) {
-	var k []byte
-	if found, err := s.playableColumn(ctx, "enc_key", videoID, &k); !found || err != nil {
-		return nil, err
-	}
-	if k == nil {
-		return nil, errBrokenVideo
-	}
-	return k, nil
-}
-
-// playableColumn reads one column of a playable video. A status-3 row with that column NULL is a broken
-// transcode, so the callers turn it into an internal error (logged) rather than NOT_FOUND.
-func (s *Store) playableColumn(ctx context.Context, column string, videoID uint64, dest any) (bool, error) {
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT `+column+` FROM videos WHERE id = ? AND status = ?`, videoID, videoPlayable).Scan(dest)
+	err = s.DB.QueryRowContext(ctx, `SELECT v.playlist, v.enc_key FROM videos v JOIN posts p ON p.id = v.post_id WHERE `+where, args...).Scan(&p, &key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		err = httpx.ErrNotFound
+	} else if err == nil && (!p.Valid || key == nil) {
+		err = errBrokenVideo
 	}
-	return err == nil, err
+	return p.String, key, err
 }

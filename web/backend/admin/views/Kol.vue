@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from 'vue'
+import { sure } from '../../shared/Ask.vue'
 import { api, errorText, type Upload } from '../../shared/client'
 import { when } from '../../shared/format'
 import Phone from '../../shared/Phone.vue'
@@ -45,8 +46,8 @@ async function pickAvatar(ev: Event) {
     await send(`avatar:${id}`, file, upload) // a failure stays beside the button
   })
 }
-function reset() {
-  if (confirm(`重置「${kol.value!.name}」的密码和二步验证？\n\n他会马上被退出登录，要用新的临时密码重新设密码、重新绑定手机。帖子和粉丝不受影响。`))
+async function reset() {
+  if (await sure(`重置「${kol.value!.name}」的密码和二步验证？`, '他会马上被退出登录，要用新的临时密码重新设密码、重新绑定手机。帖子和粉丝不受影响。', '重置'))
     act(async () => (login.value = await api<Login>('POST', `/kols/${id}/reset`)))
 }
 
@@ -75,7 +76,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
           <textarea id="bio" v-model="form.bio" maxlength="500" />
           <label for="base">冷启动粉丝数</label>
           <div class="row">
-            <input id="base" v-model.number="form.fans_base" type="number" min="0" max="100000000" style="width: 160px" required />
+            <input id="base" v-model.number="form.fans_base" type="number" min="0" max="100000000" style="width: 160px" required data-rule="0 到 1 亿之间的整数" />
             <span>+ 真实关注 {{ kol.follows.toLocaleString() }} = 用户看到 <b>{{ ((form.fans_base || 0) + kol.follows).toLocaleString() }}</b></span>
           </div>
           <p class="row" style="margin-top: 20px"><button class="primary">保存</button><span :class="failed ? 'err' : 'muted'">{{ said }}</span></p>
@@ -84,7 +85,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
       <section>
         <h3>账号</h3>
         <p>
-          {{ kol.account }}　<span :class="{ err: kol.state === 3 }">{{ accountState[kol.state] }}{{ kol.posts_hidden ? '，帖子也隐藏了' : '' }}</span>　<span class="muted">{{ kol.last_login_at ? `上次登录 ${when(kol.last_login_at)}` : '还没登录过' }}</span>
+          {{ kol.account }}　<span :class="{ err: kol.state === 3 }">{{ accountState[kol.state] }}{{ kol.hide_posts ? '，帖子也隐藏了' : '' }}</span>　<span class="muted">{{ kol.last_login_at ? `上次登录 ${when(kol.last_login_at)}` : '还没登录过' }}</span>
         </p>
         <p class="row">
           <button v-if="kol.state !== 3" @click="reset">重置密码和二步验证</button>
@@ -107,7 +108,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
       <label class="choice"><input v-model="hide" type="radio" :value="false" />他已经发布的帖子照常显示</label><br />
       <label class="choice"><input v-model="hide" type="radio" :value="true" />他的帖子一起隐藏</label>
     </p>
-    <p class="muted">不管选哪个，已经存过他内容的用户都照常能看。</p>
+    <p class="muted">不管选哪个，保存过他内容的用户都照常能看。</p>
     <p class="row"><button class="primary" @click="stopping!.close(), stop(true)">停用</button><button @click="stopping!.close()">取消</button></p>
   </dialog>
   <LoginCard v-if="login" :login="login" @close="login = undefined" />

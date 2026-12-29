@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import Hls from 'hls.js/light'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { getToken } from '../../shared/client'
+import { play } from '../../shared/film'
 import { duration } from '../../shared/format'
 
 // Not the browser's own controls: they would act on the same keys a second time, and their full screen would hide the
@@ -51,24 +50,9 @@ function seek(e: PointerEvent) {
 }
 
 const broken = ref(false)
-let hls: Hls | undefined
-onMounted(() => {
-  if (url.startsWith('/')) {
-    hls = new Hls({
-      // The playlist and the key are for reviewers only. The segments are on the CDN, which must never see the token.
-      xhrSetup(xhr, address) {
-        if (new URL(address, location.href).origin === location.origin) xhr.setRequestHeader('Authorization', `Bearer ${getToken()}`)
-      },
-    })
-    hls.on(Hls.Events.ERROR, (_, e) => e.fatal && (broken.value = true))
-    hls.loadSource(url)
-    hls.attachMedia(el.value!)
-  } else el.value!.src = url
-  // With the sound on, a browser may refuse to start by itself: then it waits for the space bar.
-  el.value!.play().catch(() => {})
-})
-// A film that is only taken off the page goes on downloading.
-onBeforeUnmount(() => (hls ? hls.destroy() : (el.value!.removeAttribute('src'), el.value!.load())))
+let stop: () => void
+onMounted(() => (stop = play(el.value!, url, () => (broken.value = true))))
+onBeforeUnmount(() => stop())
 </script>
 
 <template>

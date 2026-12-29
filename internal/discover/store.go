@@ -4,63 +4,39 @@ package discover
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
 )
 
-// Post statuses (contract table posts).
-const (
-	StatusUploading  = 1
-	StatusProcessing = 2
-	StatusFailed     = 3
-	StatusWaiting    = 4 // for its verdict
-	StatusPublished  = 5
-	StatusHidden     = 6 // by its KOL
-	StatusRefused    = 7 // turned down, or taken down later
-	StatusStopped    = 8 // hidden along with its KOL's account
-)
-
-var ErrNotFound = errors.New("not found")
-
-// PostRow is one post with what its JSON needs from kols and folders. The KOL back office reads the same
-// shape, so the columns and the scan live here once.
-type PostRow struct {
-	ID, KolID, FolderID   uint64
-	KolName, FolderName   string
-	AvatarKey             *string
-	Text                  string
-	MediaType, MediaCount int
-	Status                int
-	PublishedAt, RankAt   *time.Time // nil unless the post is online (5, 6, 8)
-	PinnedAt              uint64     // Unix microseconds, 0 when not pinned
-	MediaSizes            json.RawMessage
-}
-
-// PostColumns and PostFrom select a PostRow from posts p joined to its KOL k and folder f. The join leaves
-// out the edit rows (posts.edit_of): they have no folder.
-const (
-	PostColumns = `p.id, p.kol_id, k.name, k.avatar_key, p.folder_id, f.name, p.text, p.media_type, p.media_count, p.status, p.published_at, p.rank_at, p.pinned_at, p.media_sizes`
-	PostFrom    = ` FROM posts p JOIN kols k ON k.id = p.kol_id JOIN folders f ON f.id = p.folder_id `
-)
-
-// ScanPost reads PostColumns; extra are the destinations of columns selected after them.
-func ScanPost(sc interface{ Scan(...any) error }, extra ...any) (PostRow, error) {
-	var p PostRow
-	err := sc.Scan(append([]any{&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderID, &p.FolderName, &p.Text,
-		&p.MediaType, &p.MediaCount, &p.Status, &p.PublishedAt, &p.RankAt, &p.PinnedAt, &p.MediaSizes}, extra...)...)
-	return p, err
+// FeedRow is a post that users see, with what its JSON needs of its KOL.
+type FeedRow struct {
+	ID, KolID           uint64
+	KolName, FolderName string
+	AvatarKey           *string
+	Text                string
+	MediaType           int
+	Media               media.Files
+	PublishedAt, RankAt time.Time
+	PinnedAt            uint64 // Unix microseconds, 0 when not pinned
+	Grade               int
 }
 
 type Store struct{ DB *sql.DB }
 
-// feedCursor is the sort key of the last post of the previous page. PinnedAt counts only in one KOL's feed; At is
+// Cursor is the sort key of the last post of the previous page. PinnedAt counts only in one KOL's feed; At is
 // rank_at in the feed of everyone, published_at in the others.
-type feedCursor struct {
+type Cursor struct {
 	PinnedAt uint64
 	At       time.Time
 	ID       uint64
 }
+
+// shown is rule 2: a post is in discover and on its KOL's page while it is online, its KOL has not hidden it, and no admin
+// has hidden it along with the KOL's account.
+const shown = `p.listed = TRUE AND p.kol_id NOT IN (SELECT id FROM kols WHERE hide_posts)`
 
 // newest is the order of a feed, olderPost the condition for posts after an (At, id) cursor. The OR form (not a
 // row comparison) lets MySQL range-scan idx_kol_feed.
@@ -69,12 +45,11 @@ const (
 	olderPost = `(p.published_at < ? OR (p.published_at = ? AND p.id < ?))`
 )
 
-// Feed lists published posts: everyone's by rank_at, which is the publish time plus what the grade is worth, one KOL's
+// Feed lists the posts that users see: everyone's by rank_at, which is the publish time plus what the grade is worth, one KOL's
 // newest first. That one starts with the KOL's pinned posts, the last pinned on top; pinned or not, they are in one
 // order, which is idx_kol_feed read backwards.
-func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit int) ([]PostRow, error) {
-	from := `posts p WHERE p.status = ?`
-	args := []any{StatusPublished}
+func (s *Store) Feed(ctx context.Context, kolID uint64, after *Cursor, limit int) ([]FeedRow, error) {
+	from, args := `posts p WHERE `+shown, []any{}
 	order, older := `p.rank_at DESC, p.id DESC`, `(p.rank_at < ? OR (p.rank_at = ? AND p.id < ?))`
 	if kolID != 0 {
 		from += ` AND p.kol_id = ?`
@@ -91,11 +66,11 @@ func (s *Store) Feed(ctx context.Context, kolID uint64, after *feedCursor, limit
 	return s.page(ctx, from, order, args, limit)
 }
 
-// FollowingFeed lists published posts of the KOLs the user follows, newest first. STRAIGHT_JOIN: for a user who
+// FollowingFeed lists the posts of the KOLs the user follows, newest first. STRAIGHT_JOIN: for a user who
 // follows many, MySQL would rather read the posts of everyone, newest first, down to where the page starts.
-func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCursor, limit int) ([]PostRow, error) {
-	from := `follows fo STRAIGHT_JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND p.status = ?`
-	args := []any{userID, StatusPublished}
+func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *Cursor, limit int) ([]FeedRow, error) {
+	from := `follows fo STRAIGHT_JOIN posts p ON p.kol_id = fo.kol_id WHERE fo.user_id = ? AND ` + shown
+	args := []any{userID}
 	if after != nil {
 		from += ` AND ` + olderPost
 		args = append(args, after.At, after.At, after.ID)
@@ -104,17 +79,19 @@ func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *feedCur
 }
 
 // page reads one page of a feed. Its ids are picked first, in an index alone. Joined in the same step, MySQL
-// reads and sorts every published post when there are few KOLs, or for a user who follows many.
-func (s *Store) page(ctx context.Context, from, order string, args []any, limit int) ([]PostRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+PostColumns+PostFrom+
-		`JOIN (SELECT p.id FROM `+from+` ORDER BY `+order+` LIMIT ?) page ON page.id = p.id ORDER BY `+order, append(args, limit)...)
+// reads and sorts every post when there are few KOLs, or for a user who follows many.
+func (s *Store) page(ctx context.Context, from, order string, args []any, limit int) ([]FeedRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.id, p.kol_id, k.name, k.avatar_key, p.folder_name, v.text, v.media_type, v.media, p.published_at, p.rank_at, p.pinned_at, p.grade
+		FROM posts p JOIN kols k ON k.id = p.kol_id JOIN versions v ON v.id = p.live_id
+		JOIN (SELECT p.id FROM `+from+` ORDER BY `+order+` LIMIT ?) page ON page.id = p.id ORDER BY `+order, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []PostRow{}
+	out := []FeedRow{}
 	for rows.Next() {
-		p, err := ScanPost(rows)
+		var p FeedRow
+		err := rows.Scan(&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderName, &p.Text, &p.MediaType, &p.Media, &p.PublishedAt, &p.RankAt, &p.PinnedAt, &p.Grade)
 		if err != nil {
 			return nil, err
 		}
@@ -131,16 +108,14 @@ type followRow struct {
 }
 
 // Follows lists every KOL the user follows, the last followed first. It is not paged: the page needs all of
-// them to draw each follow button, and there are only as many as KOLs were created by hand. New is a post that passed
-// since the user last opened the KOL's page, and is there now: it goes by the verdict, because the publish time may be
-// from before that visit. It has to be the first verdict on the post, or on one that was turned down before: not on an
-// edit, on videos added, or on the same folder posted once more (contract table verdicts).
+// them to draw each follow button, and there are only as many as KOLs were created by hand. New is a video that the user can
+// watch now and could not when he last opened the KOL's page (rule 4).
 func (s *Store) Follows(ctx context.Context, userID uint64) ([]followRow, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT k.id, k.name, k.avatar_key, EXISTS (SELECT 1 FROM verdicts v JOIN posts p ON p.folder_id = v.folder_id
-				WHERE v.kol_id = fo.kol_id AND v.created_at > fo.seen_at AND v.kind IN (1, 5) AND v.grade > 0 AND p.status = ?)
+		`SELECT k.id, k.name, k.avatar_key, EXISTS (SELECT 1 FROM videos v JOIN posts p ON p.id = v.post_id
+				WHERE v.kol_id = fo.kol_id AND v.ready_at > fo.seen_at AND v.status = 3 AND `+shown+`)
 		 FROM follows fo JOIN kols k ON k.id = fo.kol_id
-		 WHERE fo.user_id = ? ORDER BY fo.created_at DESC, fo.kol_id DESC`, StatusPublished, userID)
+		 WHERE fo.user_id = ? ORDER BY fo.created_at DESC, fo.kol_id DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +148,7 @@ func (s *Store) Kol(ctx context.Context, kolID, userID uint64) (*kolPage, error)
 		        EXISTS(SELECT 1 FROM follows WHERE user_id = ? AND kol_id = k.id)
 		 FROM kols k WHERE id = ?`, userID, kolID).Scan(&k.ID, &k.Name, &k.Bio, &k.AvatarKey, &k.Fans, &k.Followed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, httpx.ErrNotFound
 	}
 	return &k, err
 }
@@ -184,20 +159,37 @@ func (s *Store) Follow(ctx context.Context, userID, kolID uint64, now time.Time)
 	var one int
 	err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM kols WHERE id = ?`, kolID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return httpx.ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx,
-		`INSERT INTO follows (user_id, kol_id, created_at, seen_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE user_id = user_id`,
-		userID, kolID, now, now)
+	// U3: all of the KOL's videos are old to him, also those that he cannot see now.
+	seen, err := s.newest(ctx, `SELECT MAX(ready_at) FROM videos WHERE kol_id = ?`, kolID)
+	if err == nil {
+		_, err = s.DB.ExecContext(ctx,
+			`INSERT INTO follows (user_id, kol_id, created_at, seen_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE user_id = user_id`,
+			userID, kolID, now, seen)
+	}
 	return err
 }
 
-// MarkSeen notes that the user opened the KOL's page; somebody who does not follow the KOL leaves no trace.
-func (s *Store) MarkSeen(ctx context.Context, userID, kolID uint64, now time.Time) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE follows SET seen_at = ? WHERE user_id = ? AND kol_id = ?`, now, userID, kolID)
+// newest is the time that the query finds, 1970 when there is none.
+func (s *Store) newest(ctx context.Context, query string, kolID uint64) (time.Time, error) {
+	var t sql.NullTime
+	err := s.DB.QueryRowContext(ctx, query, kolID).Scan(&t)
+	if !t.Valid {
+		t.Time = time.Unix(0, 0).UTC()
+	}
+	return t.Time, err
+}
+
+// MarkSeen is U2: the user opened the KOL's page. Somebody who does not follow the KOL leaves no trace.
+func (s *Store) MarkSeen(ctx context.Context, userID, kolID uint64) error {
+	seen, err := s.newest(ctx, `SELECT MAX(v.ready_at) FROM videos v JOIN posts p ON p.id = v.post_id WHERE v.kol_id = ? AND v.status = 3 AND `+shown, kolID)
+	if err == nil {
+		_, err = s.DB.ExecContext(ctx, `UPDATE follows SET seen_at = GREATEST(seen_at, ?) WHERE user_id = ? AND kol_id = ?`, seen, userID, kolID)
+	}
 	return err
 }
 

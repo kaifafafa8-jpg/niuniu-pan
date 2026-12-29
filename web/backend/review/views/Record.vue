@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ApiError, api, errorText } from '../../shared/client'
 import { gradeName } from '../../shared/grades'
 import { refresh } from '../queue'
-import type { Item, Verdict } from '../types'
+import { noUndo, type Item, type Verdict } from '../types'
 import ItemView from './ItemView.vue'
 
-// A folder and its post, whether something waits there or not: the one place where a verdict is changed later.
+// Any post, whether something waits there or not: the one place where a verdict is changed later.
 const { id } = defineProps<{ id: string }>()
 const item = ref<Item>()
 const message = ref('')
 const failed = ref(false)
 
 async function load() {
-  item.value = await api<Item>('GET', `/folders/${id}`)
+  item.value = await api<Item>('GET', `/posts/${id}`)
 }
 const busy = ref(false) // no second click goes through until the page shows what the first one did
 async function act(what: () => Promise<unknown>, said: string) {
@@ -24,29 +25,39 @@ async function act(what: () => Promise<unknown>, said: string) {
     failed.value = false
     refresh()
   } catch (e) {
-    message.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有改成：这条刚有变化，或者已经是这样了，现在是最新的；KOL 已停用的要先恢复账号' : errorText(e)
+    const changed = e instanceof ApiError && e.code === 'INVALID_STATE'
+    message.value = changed ? '没有改成：这条刚有变化，或者已经是这样了，现在是最新的' : errorText(e)
     failed.value = true
   }
-  await load().catch(() => {}) // what went wrong is on the screen already
+  // What went wrong is on the screen already.
+  await load().catch(e => e instanceof ApiError && e.code === 'NOT_FOUND' && (item.value = undefined))
   busy.value = false
 }
 onMounted(() => load().catch(e => ((message.value = errorText(e)), (failed.value = true))))
 
-const verdict = ({ grade, reason }: Verdict) => act(
-  () => api('PUT', `/folders/${id}/verdict`, { version: item.value!.version, grade, reason }),
-  grade ? `已改为 ${gradeName(grade)}` : `已下架：${reason}`,
-)
-const mark = (video: string, reason: string | null) => act(
-  () => api('PUT', `/videos/${video}/verdict`, { reason }),
-  reason ? '这个视频已对所有人隐藏' : '这个视频已恢复显示',
-)
-// What was turned down by mistake is judged again at the desk, where all of it can be seen.
-const again = () => act(() => api('POST', `/folders/${id}/again`, { version: item.value!.version }), '已放回待审核')
+const verdict = ({ grade, reason }: Verdict) => grade
+  ? act(() => api('PUT', `/posts/${id}/grade`, { grade }), `已改为 ${gradeName(grade)}`)
+  : act(() => api('PUT', `/posts/${id}/down`, { reason }), `已下架：${reason}`)
+const restore = () => act(() => api('PUT', `/posts/${id}/down`, { reason: null }), '已恢复')
+const mark = (video: string, reason: string | null) =>
+  act(() => api('PUT', `/videos/${video}/verdict`, { reason }), reason ? `这个视频已判不通过：${reason}` : '这个视频已放回')
+
+// The refusal that was clicked in 已审记录. Only the last verdict of all can be taken back; what was refused by mistake is
+// then judged again at the desk.
+const { verdict: clicked } = useRoute().query
+const refusal = computed(() => item.value?.refusal)
+const older = computed(() => clicked && clicked !== refusal.value?.id)
+const undo = () => act(() => api('POST', `/verdicts/${refusal.value!.id}/undo`), '已撤回，这条重新等审核')
 </script>
 
 <template>
-  <ItemView v-if="item" :key="item.version" :item="item" :locked="busy" @verdict="verdict" @mark="mark">
-    <template #left><button @click="$router.back()">返回</button>　<button v-if="item.again" :disabled="busy" @click="again">放回待审核</button>　<span :class="{ err: failed }">{{ message }}</span></template>
+  <ItemView v-if="item" :item="item" :locked="busy" @verdict="verdict" @restore="restore" @mark="mark">
+    <template #left><button @click="$router.back()">返回</button>　<span :class="{ err: failed }">{{ message }}</span></template>
+    <template #right>
+      <span v-if="older" class="muted">不能撤回不通过：后面已有新的结论</span>
+      <button v-else-if="refusal?.undo === 'yes'" :disabled="busy" @click="undo">撤回不通过</button>
+      <span v-else-if="refusal" class="muted">不能撤回不通过：{{ noUndo[refusal.undo] }}</span>
+    </template>
   </ItemView>
   <p v-else-if="message" class="page"><button @click="$router.back()">返回</button>　<span class="err">{{ message }}</span></p>
 </template>

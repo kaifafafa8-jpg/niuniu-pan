@@ -62,7 +62,7 @@ onBeforeUnmount(() => release(video.value!))
 async function get() {
   const playing = !video.value!.paused
   video.value!.pause()
-  await getFolder(props.post.folder.id)
+  await getFolder(props.post.id)
   if (playing && video.value) start()
 }
 </script>

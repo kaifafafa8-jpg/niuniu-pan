@@ -47,56 +47,56 @@ type Page<T> = { items: T[]; next_cursor: string | null }
 const pagePath = (path: string, cursor: string | null) =>
   `${path}${path.includes('?') ? '&' : '?'}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 
-// fetchAll walks every page, for a picker that needs the whole list and for one thing that may be anywhere in it. Lists on
-// screen use pager.
-export async function fetchAll<T>(path: string): Promise<T[]> {
-  const items: T[] = []
-  let cursor: string | null = null
-  do {
-    const page: Page<T> = await api('GET', pagePath(path, cursor))
-    items.push(...page.items)
-    cursor = page.next_cursor
-  } while (cursor)
-  return items
-}
-
-// pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen, so polling
-// and actions refresh what is seen; again starts over, after a change of what path asks for. Loads may overlap
-// (a poll tick and an action) and answer out of order, so only the newest one is applied.
-export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>) {
-  const more = ref(false)
-  let pages = 1
+// newest makes a load that reads and shows the answer. Loads may overlap (a poll tick and an action) and answer out of
+// order: only the one begun last is shown, and whoever waits for an earlier one waits for that. error is of the
+// last load, '' once one has been answered. An action on the page needs an error of its own.
+export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: (answer: T) => void) {
+  const error = ref('')
   let seq = 0
   let latest = Promise.resolve()
-  async function read(n: number) {
+  async function go(n: number): Promise<void> {
+    const overtaken = () => n !== seq
     try {
-      const out: T[] = []
-      let cursor: string | null = null
-      for (let i = 0; i < pages; i++) {
-        const page: Page<T> = await api('GET', pagePath(path(), cursor))
-        // Superseded: stop reading, and let the caller wait for the load that will be applied.
-        if (n !== seq) return latest
-        out.push(...page.items)
-        cursor = page.next_cursor
-        if (!cursor) break
-      }
-      items.value = out
-      more.value = cursor !== null
+      const answer = await read(overtaken)
+      if (overtaken()) return latest
+      show(answer)
+      error.value = ''
     } catch (e) {
-      if (n !== seq) return latest
+      if (overtaken()) return latest
       error.value = errorText(e)
     }
   }
-  const load = () => (latest = read(++seq))
+  return { load: () => (latest = go(++seq)), error }
+}
+
+// pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen, so polling
+// and actions refresh what is seen; again starts over, after a change of what path asks for.
+export function pager<T>(path: () => string, items: Ref<T[]>) {
+  const more = ref<boolean>() // undefined before the first answer
+  let pages = 1
+  const { load, error } = newest(async overtaken => {
+    const out: T[] = []
+    let cursor: string | null = null
+    for (let i = 0; i < pages; i++) {
+      const page: Page<T> = await api('GET', pagePath(path(), cursor))
+      out.push(...page.items)
+      cursor = page.next_cursor
+      if (!cursor || overtaken()) break
+    }
+    return { out, cursor }
+  }, ({ out, cursor }) => {
+    items.value = out
+    more.value = cursor !== null
+  })
   // next shows one more page; all shows every page (new videos are appended at the end of a folder).
   const next = () => (pages++, load())
   const all = () => ((pages = Infinity), load())
   const again = () => ((pages = 1), (error.value = ''), load())
-  return { load, more, next, all, again }
+  return { load, error, more, next, all, again }
 }
 
 const fieldNames: Record<string, string> = {
-  name: '名称', bio: '简介', title: '标题', text: '正文', size_bytes: '文件大小', folder_id: '文件夹', body: '内容',
+  name: '名字', bio: '简介', title: '标题', text: '正文', size_bytes: '文件大小', folder_name: '文件夹名字', body: '内容',
   fans_base: '冷启动粉丝数', account: '账号', password: '密码（至少 12 个字符，中文不超过 24 个，不能还用临时密码）', to: '地址', reason: '原因',
 }
 
@@ -109,7 +109,6 @@ const messages: Record<string, string> = {
   UNAUTHENTICATED: '登录已失效，请重新登录',
   RATE_LIMITED: '操作太频繁，请稍后再试（如果一直这样，请退出后重新登录）',
   NOT_FOUND: '内容已删除或已更新',
-  FOLDER_HAS_POST: '该文件夹已挂了帖子',
   INVALID_STATE: '当前状态不允许这个操作',
   NOT_REACHABLE: '新地址打不开，没有切换。请先检查它的解析、证书和服务器配置',
   FORBIDDEN_ORIGIN: '请从正式地址打开后台',
@@ -155,5 +154,10 @@ export function poll(load: () => Promise<void>, needed: () => boolean) {
   }, 5000)
   onUnmounted(() => clearInterval(timer))
 }
+
+// Goes with a request that makes something, and with the same request again after no answer came: the server makes only one.
+export const newKey = () => crypto.randomUUID().replaceAll('-', '')
+// Whatever was asked for may have happened all the same.
+export const unanswered = (e: unknown) => e instanceof ApiError && ['NETWORK', 'INTERNAL'].includes(e.code)
 
 export type Upload = { url: string; token: string; max_bytes: number; expires_at: string }

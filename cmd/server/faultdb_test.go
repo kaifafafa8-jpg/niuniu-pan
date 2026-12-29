@@ -78,7 +78,7 @@ func (c faultConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return faultConn{conn, c.f}, nil
 }
 
-// faultConn exposes only Prepare, Begin and Close, so database/sql prepares every statement.
+// faultConn exposes only Prepare, BeginTx and Close, so database/sql prepares every statement.
 type faultConn struct {
 	driver.Conn
 	f *faultDB
@@ -92,8 +92,8 @@ func (c faultConn) Prepare(query string) (driver.Stmt, error) {
 	return faultStmt{s, query, c.f}, nil
 }
 
-func (c faultConn) Begin() (driver.Tx, error) {
-	tx, err := c.Conn.Begin()
+func (c faultConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}

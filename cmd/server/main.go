@@ -25,6 +25,7 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/kol"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/review"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
@@ -44,8 +45,8 @@ type config struct {
 	videoAuthKey string // type-A, unverified until T9
 	signMaster   []byte
 	contentKey   []byte // opens videos.enc_key and derives the keys of the pictures
-	// videos is the Tencent COS bucket, static the Aliyun OSS one; the API only deletes from them (segments
-	// of deleted videos, media of deleted posts) and, in static, copies the files an edit keeps.
+	// videos is the Tencent COS bucket, static the Aliyun OSS one; the API only deletes from them what a write leaves
+	// without a row.
 	videos, static media.Bucket
 }
 
@@ -73,9 +74,17 @@ func main() {
 	}
 	go cfg.domains.Poll(context.Background())
 	go cfg.domains.Publish(context.Background())
+	posts := &post.Store{DB: db, Now: time.Now, Films: cfg.videos, Static: cfg.static}
+	go func() {
+		for range time.Tick(time.Minute) {
+			if err := posts.CancelDead(context.Background()); err != nil {
+				slog.Error("cancel dead submissions", "err", err.Error())
+			}
+		}
+	}()
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           newServer(db, cfg, time.Now),
+		Handler:           newServer(db, cfg, posts, time.Now),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())
@@ -122,7 +131,7 @@ func newDomains(db *sql.DB, cfg config) *domains.Handler {
 }
 
 // newServer wires every route. A route not registered here for its Host answers 404 (rule 26 whitelist).
-func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
+func newServer(db *sql.DB, cfg config, posts *post.Store, now func() time.Time) http.Handler {
 	userStore := &user.Store{DB: db}
 	urls := media.StaticURLs{Host: cfg.domains.StaticHost, ContentKey: cfg.contentKey}
 	authFails := httpx.NewLimiter(30, time.Minute, now) // every 401 of an IP, users and back offices alike
@@ -142,26 +151,23 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		CodeFails:  httpx.NewLimiter(5, 10*time.Minute, now),
 	}
 	verdicts := &review.Store{DB: db}
-	postFiles := review.PostFiles{Bucket: cfg.static, DirKey: sign.Key(cfg.signMaster, "post-dir")}
+	feed := &discover.Store{DB: db}
 	kols := &kol.Handler{
 		Store:     &kol.Store{DB: db},
+		Posts:     posts,
 		Now:       now,
 		URLs:      urls,
 		UploadURL: "https://upload." + cfg.backendHost + "/files/",
 		UploadKey: sign.Key(cfg.signMaster, "upload"),
-		Videos:    cfg.videos,
-		Posts:     postFiles,
-		Stats:     verdicts,
+		FindHost:  cfg.domains.FindHost,
 	}
 	reviews := &review.Handler{
-		Store:        verdicts,
-		Now:          now,
-		URLs:         urls,
-		Posts:        postFiles,
-		VideoHost:    cfg.domains.VideoHost,
-		VideoAuthKey: cfg.videoAuthKey,
-		ContentKey:   cfg.contentKey,
-		FindHost:     cfg.domains.FindHost,
+		Store:    verdicts,
+		Posts:    posts,
+		Feed:     feed,
+		Now:      now,
+		URLs:     urls,
+		FindHost: cfg.domains.FindHost,
 	}
 	kolHost, reviewHost, adminHost := "kol."+cfg.backendHost, "review."+cfg.backendHost, "admin."+cfg.backendHost
 	admins := &admin.Handler{
@@ -186,11 +192,10 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 		ContentKey:   cfg.contentKey,
 	}
 	discovers := &discover.Handler{
-		Store:       &discover.Store{DB: db},
+		Store:       feed,
 		Users:       userStore,
 		Now:         now,
 		URLs:        urls,
-		PostDirKey:  sign.Key(cfg.signMaster, "post-dir"),
 		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
 		CursorKey:   sign.Key(cfg.signMaster, "cursor"),
 		AuthFails:   authFails,
@@ -203,8 +208,8 @@ func newServer(db *sql.DB, cfg config, now func() time.Time) http.Handler {
 	for _, findHost := range cfg.domains.FindHosts {
 		findRoutes(mux, findHost, discovers)
 	}
-	kolRoutes(office(mux, logins, staff.KolOffice, kolHost+"/api/v1/kol"), kols)
-	reviewRoutes(office(mux, logins, staff.ReviewOffice, reviewHost+"/api/v1/review"), reviews)
+	kolRoutes(office(mux, logins, staff.KolOffice, kolHost+"/api/v1/kol"), kols, drives)
+	reviewRoutes(office(mux, logins, staff.ReviewOffice, reviewHost+"/api/v1/review"), reviews, drives)
 	adminRoutes(office(mux, logins, staff.AdminOffice, adminHost+"/api/v1/admin"), admins)
 	for _, backupHost := range cfg.backupHosts {
 		mux.HandleFunc("GET "+backupHost+"/list", cfg.domains.List)
@@ -227,7 +232,7 @@ func driveRoutes(mux *http.ServeMux, driveHost string, users *user.Handler, driv
 	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.UnpinFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/folders/{folder_id}", authed(drives.GetFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
-	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
+	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth.
 	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
 	// Nor on /domains: phones ask a new drive domain from the page of an old one.
 	mux.HandleFunc("GET "+driveHost+"/api/v1/domains", d.Domains)
@@ -250,40 +255,42 @@ func office(mux *http.ServeMux, logins *staff.Handler, o staff.Office, prefix st
 	return func(method, path string, h http.HandlerFunc) { handle(method, path, logins.Auth(o, h)) }
 }
 
-func kolRoutes(handle handleFunc, kols *kol.Handler) {
+func kolRoutes(handle handleFunc, kols *kol.Handler, drives *drive.Handler) {
 	handle("GET", "/me", kols.GetMe)
 	handle("PATCH", "/me", kols.PatchMe)
 	handle("POST", "/me/avatar-upload", kols.AvatarUpload)
-	handle("GET", "/stats", kols.GetStats)
-	handle("GET", "/folders", kols.ListFolders)
-	handle("POST", "/folders", kols.CreateFolder)
-	handle("PATCH", "/folders/{folder_id}", kols.RenameFolder)
-	handle("DELETE", "/folders/{folder_id}", kols.DeleteFolder)
-	handle("GET", "/folders/{folder_id}/videos", kols.ListVideos)
-	handle("POST", "/folders/{folder_id}/videos", kols.CreateVideo)
-	handle("PATCH", "/videos/{video_id}", kols.RenameVideo)
-	handle("DELETE", "/videos/{video_id}", kols.DeleteVideo)
-	handle("POST", "/videos/{video_id}/cover-upload", kols.CoverUpload)
-	handle("PUT", "/folders/{folder_id}/video-order", kols.SetVideoOrder)
 	handle("GET", "/posts", kols.ListPosts)
+	handle("GET", "/posts/counts", kols.CountPosts)
 	handle("POST", "/posts", kols.CreatePost)
-	handle("PUT", "/posts/{post_id}/hidden", kols.SetPostHidden)
-	handle("PUT", "/posts/{post_id}/pinned", kols.SetPostPinned)
-	handle("PUT", "/posts/{post_id}", kols.EditPost)
-	handle("DELETE", "/posts/{post_id}", kols.DeletePost)
+	handle("GET", "/posts/{id}", kols.GetPost)
+	handle("PUT", "/posts/{id}", kols.SavePost)
+	handle("PATCH", "/posts/{id}", kols.RenameFolder)
+	handle("DELETE", "/posts/{id}", kols.DeletePost)
+	handle("DELETE", "/posts/{id}/draft", kols.DropDraft)
+	handle("PUT", "/posts/{id}/sent", kols.SendPost)
+	handle("PUT", "/posts/{id}/hidden", kols.SetHidden)
+	handle("PUT", "/posts/{id}/pinned", kols.SetPinned)
+	handle("GET", "/posts/{id}/videos", kols.ListVideos)
+	handle("POST", "/posts/{id}/videos", kols.CreateVideo)
+	handle("PUT", "/posts/{id}/video-order", kols.SetVideoOrder)
+	handle("PATCH", "/videos/{id}", kols.RenameVideo)
+	handle("DELETE", "/videos/{id}", kols.DeleteVideo)
+	handle("POST", "/videos/{id}/cover-upload", kols.CoverUpload)
+	handle("GET", "/hls/{name}", drives.OfficeHLS(staff.ID))
 }
 
-func reviewRoutes(handle handleFunc, reviews *review.Handler) {
+func reviewRoutes(handle handleFunc, reviews *review.Handler, drives *drive.Handler) {
 	handle("GET", "/queue", reviews.Queue)
 	handle("GET", "/queue/{id}", reviews.QueueItem)
 	handle("PUT", "/queue/{id}", reviews.Judge)
-	handle("GET", "/folders/{id}", reviews.Folder)
-	handle("PUT", "/folders/{id}/verdict", reviews.Change)
-	handle("POST", "/folders/{id}/again", reviews.Again)
+	handle("GET", "/posts/{id}", reviews.Post)
+	handle("PUT", "/posts/{id}/grade", reviews.Regrade)
+	handle("PUT", "/posts/{id}/down", reviews.SetDown)
 	handle("PUT", "/videos/{id}/verdict", reviews.JudgeVideo)
-	handle("GET", "/live", reviews.Live)
 	handle("GET", "/verdicts", reviews.History)
-	handle("GET", "/hls/{name}", reviews.HLS)
+	handle("POST", "/verdicts/{id}/undo", reviews.Undo)
+	handle("GET", "/live", reviews.Live)
+	handle("GET", "/hls/{name}", drives.OfficeHLS(func(*http.Request) uint64 { return 0 })) // of any KOL
 }
 
 func adminRoutes(handle handleFunc, admins *admin.Handler) {

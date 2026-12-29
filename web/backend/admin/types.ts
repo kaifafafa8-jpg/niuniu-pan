@@ -7,7 +7,7 @@ export type Kol = Account & {
   fans_base: number // made up, for a KOL who starts from nothing
   follows: number // real ones. Users see the sum.
   posts: number
-  posts_hidden: boolean // stopped together with the account
+  hide_posts: boolean // stopped together with the account
 }
 
 // One of the values of the domain page. spare: what the server's configuration allows, because more than this setting has to

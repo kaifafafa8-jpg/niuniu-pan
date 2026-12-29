@@ -1,9 +1,7 @@
 package review
 
 import (
-	"context"
-	"errors"
-	"log/slog"
+	"encoding/hex"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,33 +10,29 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/discover"
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/drive"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/staff"
 )
 
 type Handler struct {
 	Store *Store
+	Posts *post.Store
+	Feed  *discover.Store
 	Now   func() time.Time
 	URLs  media.StaticURLs
-	Posts PostFiles
-	// VideoHost, VideoAuthKey and ContentKey are for playing the videos of a folder.
-	VideoHost    func() string
-	VideoAuthKey string
-	ContentKey   []byte
 	// FindHost is the discover domain in use, which the page with the live posts shows in a frame.
 	FindHost func() string
 
 	mu    sync.Mutex
-	desks map[string]desk // by folder
+	desks map[string]desk // by post
 }
 
-// desk is who has a folder on his screen, and when he said so last. The queue is in the same order for everybody, so
-// without this two reviewers would look at the same item all the time. It is a hint and no lock: the version is what keeps
-// a second verdict out, so it lives in memory only. When two name the same folder it stays with the first: the page of the
-// second goes on to the next one, and if each were told of the other, both would.
+// desk is who has a post on his screen, and when he said so last. The queue is in the same order for everybody, so without
+// this two reviewers would look at the same item all the time. It is a hint and no lock: the stamp is what keeps a second
+// verdict out, so it lives in memory only. When two name the same post it stays with the first: the page of the second goes
+// on to the next one, and if each were told of the other, both would.
 type desk struct {
 	staffID uint64
 	name    string
@@ -47,7 +41,7 @@ type desk struct {
 
 const deskTTL = 30 * time.Second
 
-// sit notes what a reviewer looks at and returns what the others do, by folder.
+// sit notes what a reviewer looks at and returns what the others do, by post.
 func (h *Handler) sit(staffID uint64, name, at string) map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -56,134 +50,80 @@ func (h *Handler) sit(staffID uint64, name, at string) map[string]string {
 	}
 	now := h.Now()
 	others := map[string]string{}
-	for folder, d := range h.desks {
+	for id, d := range h.desks {
 		switch {
 		case now.Sub(d.at) > deskTTL || d.staffID == staffID && at != "":
-			delete(h.desks, folder)
+			delete(h.desks, id)
 		case d.staffID != staffID:
-			others[folder] = d.name
+			others[id] = d.name
 		}
 	}
 	if at != "" { // a second tab without a desk says nothing, and takes nothing back
-		for folder := range strings.SplitSeq(at, ",") {
-			if others[folder] == "" {
-				h.desks[folder] = desk{staffID, name, now}
+		for id := range strings.SplitSeq(at, ",") {
+			if others[id] == "" {
+				h.desks[id] = desk{staffID, name, now}
 			}
 		}
 	}
 	return others
 }
 
-// PostFiles are the media of posts in the static bucket.
-type PostFiles struct {
-	Bucket media.Bucket
-	DirKey []byte
-}
-
-func (p PostFiles) Prefix(id uint64) string { return media.PostPrefix(id, sign.PostDir(p.DirKey, id)) }
-
-// Delete removes the media of posts rows that are gone, after the commit and off the request (data rule 4); id 0 is
-// skipped. A failure is only logged: the daily sweep removes what is left.
-func (p PostFiles) Delete(ids ...uint64) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		for _, id := range ids {
-			if id == 0 {
-				continue
-			}
-			if err := media.DeletePrefix(ctx, p.Bucket, p.Prefix(id)); err != nil {
-				slog.Error("delete post objects (the daily sweep retries)", "post_id", id, "err", err.Error())
-			}
-		}
-	}()
-}
-
-func (h *Handler) now() time.Time { return h.Now().UTC().Truncate(time.Second) }
-
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, ErrNotFound):
-		err = httpx.ErrNotFound
-	case errors.Is(err, ErrInvalidState):
-		err = httpx.ErrInvalidState
-	}
-	httpx.WriteError(w, r, err)
-}
-
-// answer is 204, or the error.
-func answer(w http.ResponseWriter, r *http.Request, err error) {
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func id(n uint64) string { return strconv.FormatUint(n, 10) }
 
-// pathID: an id that does not parse names nothing.
-func pathID(r *http.Request) (uint64, error) {
-	n, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
-	if err != nil {
-		return 0, ErrNotFound
-	}
-	return n, nil
-}
-
 func (h *Handler) Queue(w http.ResponseWriter, r *http.Request) {
-	name, top, err := h.Store.Desk(r.Context(), staff.ID(r), h.now())
-	var folders []*folder
+	name, today, err := h.Store.Desk(r.Context(), staff.ID(r), h.Now())
+	var posts []*post.Post
 	if err == nil {
-		folders, err = h.Store.Queue(r.Context())
+		posts, err = h.Store.Queue(r.Context())
 	}
 	if err != nil {
-		writeError(w, r, err)
+		httpx.WriteError(w, r, err)
 		return
 	}
 	type waiting struct {
-		ID      string  `json:"id"`
-		Version string  `json:"version"`
-		By      *string `json:"by"`
+		ID    string  `json:"id"`
+		Stamp string  `json:"stamp"`
+		By    *string `json:"by"`
 	}
 	items := []waiting{}
 	others := h.sit(staff.ID(r), name, r.URL.Query().Get("at"))
-	for _, f := range folders {
-		item := waiting{ID: id(f.ID), Version: f.version()}
+	for _, p := range posts {
+		item := waiting{ID: id(p.ID), Stamp: stamp(p)}
 		if by, ok := others[item.ID]; ok {
 			item.By = &by
 		}
 		items = append(items, item)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": name, "items": items, "top": top, "find": "https://" + h.FindHost()})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": name, "items": items, "today": today, "find": "https://" + h.FindHost()})
 }
 
+// stamp is of a post that waits.
+func stamp(p *post.Post) string { return hex.EncodeToString(p.Stamp(*p.SentAt)) }
+
+// item is a post as a reviewer sees it. Everything from Stamp on is only of one that he is to judge, but for Refusal.
 type item struct {
 	ID           string            `json:"id"`
-	Version      string            `json:"version"`
-	Kind         *string           `json:"kind"`
-	Status       *int              `json:"status"`
 	Kol          discover.KolBrief `json:"kol"`
-	WaitingSince *time.Time        `json:"waiting_since"`
-	PublishAt    *time.Time        `json:"publish_at"`
-	Live         *live             `json:"live"`
+	Folder       string            `json:"folder"`
+	Online       bool              `json:"online"`
+	Grade        *int              `json:"grade"`
+	PublishedAt  *time.Time        `json:"published_at"`
+	DownReason   *string           `json:"down_reason"`
 	Hidden       *string           `json:"hidden"`
 	Saves        int               `json:"saves"`
-	Rejected     *rejected         `json:"rejected"`
-	Again        bool              `json:"again"`
-	Text         *string           `json:"text"`
-	TextBefore   *string           `json:"text_before"`
+	WaitingSince *time.Time        `json:"waiting_since"`
+	Text         string            `json:"text"`
 	Pictures     []picture         `json:"pictures"`
-	PicturesGone int               `json:"pictures_gone"`
 	Film         *film             `json:"film"`
-	Folder       string            `json:"folder"`
-	Videos       []itemVideo       `json:"videos"`
+	Videos       []video           `json:"videos"`
+	Stamp        *string           `json:"stamp"`
+	Label        *string           `json:"label"`
+	Rejected     *rejected         `json:"rejected"`
+	TextBefore   *string           `json:"text_before"`
+	PicturesGone int               `json:"pictures_gone"`
+	FilmsGone    int               `json:"films_gone"`
 	VideosGone   []string          `json:"videos_gone"`
-}
-
-type live struct {
-	PublishedAt *time.Time `json:"published_at"`
-	Grade       *int       `json:"grade"`
+	Refusal      *refusal          `json:"refusal"`
 }
 
 type rejected struct {
@@ -192,9 +132,15 @@ type rejected struct {
 	By     string    `json:"by"`
 }
 
+type refusal struct {
+	ID string `json:"id"`
+	rejected
+	Undo string `json:"undo"`
+}
+
 type picture struct {
-	SmallURL string  `json:"small_url"`
-	URL      string  `json:"url"`
+	SmallURL *string `json:"small_url"`
+	URL      *string `json:"url"`
 	Change   *string `json:"change"`
 }
 
@@ -204,223 +150,223 @@ type film struct {
 	Change    *string `json:"change"`
 }
 
-type itemVideo struct {
+type video struct {
 	ID          string  `json:"id"`
 	Title       string  `json:"title"`
+	Status      int     `json:"status"`
 	DurationSec *uint32 `json:"duration_sec"`
 	CoverURL    *string `json:"cover_url"`
 	Change      *string `json:"change"`
 	Reason      *string `json:"reason"`
 }
 
-// QueueItem is Folder for one that is in the queue.
-func (h *Handler) QueueItem(w http.ResponseWriter, r *http.Request) { h.folder(w, r, true) }
-func (h *Handler) Folder(w http.ResponseWriter, r *http.Request)    { h.folder(w, r, false) }
-
-func (h *Handler) folder(w http.ResponseWriter, r *http.Request, queued bool) {
-	folderID, err := pathID(r)
-	var f *folder
-	var last, latest *verdict
-	if err == nil {
-		f, last, latest, err = h.Store.Folder(r.Context(), folderID)
-	}
-	if err == nil && queued {
-		if _, ok := f.queued(); !ok {
-			err = ErrNotFound
+// QueueItem is a post in the queue, with what the KOL saved last and what is new in it.
+func (h *Handler) QueueItem(w http.ResponseWriter, r *http.Request) {
+	h.see(w, r, func(s *seen) (item, error) {
+		if !s.CanJudge() {
+			return item{}, httpx.ErrNotFound
 		}
-	}
-	var saves int
-	var first *time.Time
-	if err == nil {
-		saves, first, err = h.Store.Facts(r.Context(), folderID)
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, h.item(f, last, latest, saves, first))
+		out := h.item(s, s.W(), s.last)
+		word, label := stamp(s.Post), "new"
+		out.Stamp, out.Label = &word, &label
+		if s.Live != nil {
+			label = "change"
+		} else if s.last != nil {
+			label = "again"
+		}
+		if s.last == nil {
+			return out, nil
+		}
+		if s.last.Grade == 0 {
+			out.Rejected = &rejected{s.last.Reason, s.last.CreatedAt, s.last.By}
+		}
+		if s.last.Text != out.Text {
+			out.TextBefore = &s.last.Text
+		}
+		gone := &out.PicturesGone
+		if s.last.MediaType == media.PostVideo {
+			gone = &out.FilmsGone
+		}
+		for _, key := range s.last.Media {
+			if !slices.Contains(s.W().Media.Keys(), key) {
+				*gone++
+			}
+		}
+		for _, was := range s.last.Videos {
+			if !slices.ContainsFunc(s.videos, func(v *post.Video) bool { return v.ID == was.ID }) {
+				out.VideosGone = append(out.VideosGone, was.Title)
+			}
+		}
+		return out, nil
+	})
 }
 
-// change says whether something was there the last time the folder was judged; nil when there was no last time.
-func change(last *verdict, seen bool) *string {
-	word := "new"
-	if seen {
-		word = "same"
-	}
-	if last == nil {
-		return nil
-	}
-	return &word
+// Post is any post, with what users see of it.
+func (h *Handler) Post(w http.ResponseWriter, r *http.Request) {
+	h.see(w, r, func(s *seen) (item, error) {
+		v := s.Live
+		if v == nil {
+			v = s.Draft
+		}
+		out := h.item(s, v, nil)
+		if last := s.latest; last != nil && last.Grade == 0 {
+			out.Refusal = &refusal{id(last.ID), rejected{last.Reason, last.CreatedAt, last.By}, s.Undo(last)}
+		}
+		return out, nil
+	})
 }
 
-func (h *Handler) item(f *folder, last, latest *verdict, saves int, first *time.Time) item {
-	out := item{ID: id(f.ID), Version: f.version(), Kol: discover.Brief(h.URLs, f.KolID, f.KolName, f.AvatarKey), Saves: saves, Folder: f.Name, Again: f.refused() != nil,
-		Pictures: []picture{}, Videos: []itemVideo{}, VideosGone: []string{}}
-	since, waits := f.waiting()
-	if waits {
-		kind := kinds[f.kind(latest)]
-		out.Kind, out.WaitingSince = &kind, &since
+func (h *Handler) see(w http.ResponseWriter, r *http.Request, show func(*seen) (item, error)) {
+	postID, err := httpx.PathID(r)
+	var s *seen
+	if err == nil {
+		s, err = h.Store.See(r.Context(), postID)
 	}
-	if latest != nil && latest.Grade == 0 {
-		out.Rejected = &rejected{Reason: latest.Reason, At: latest.CreatedAt, By: latest.By}
+	var out item
+	if err == nil {
+		out, err = show(s)
 	}
-	if j := f.subject(); j != nil {
-		out.Text = &j.Text
-		hashes := j.hashes()
-		if last != nil {
-			if last.Text != j.Text {
-				out.TextBefore = &last.Text
-			}
-			for _, hash := range last.Media {
-				if !slices.Contains(hashes, hash) {
-					out.PicturesGone++
-				}
-			}
-		}
-		m := h.URLs.Post(f.KolID, h.Posts.Prefix(j.ID), j.MediaType, j.MediaCount)
-		same := func(n int) *string { return change(last, last != nil && slices.Contains(last.Media, hashes[n])) }
-		for n := range m.Images {
-			out.Pictures = append(out.Pictures, picture{m.SmallImages[n], m.Images[n], same(n)})
-		}
-		if m.Video != nil {
-			out.Film = &film{*m.Video, m.Poster, same(0)}
-		}
+	httpx.Respond(w, r, http.StatusOK, out, err)
+}
+
+// item is version v of the post, with what is new in it since last, which is nil when there is nothing to compare it to.
+func (h *Handler) item(s *seen, v *post.Version, last *post.Verdict) item {
+	out := item{ID: id(s.ID), Kol: discover.Brief(h.URLs, s.KolID, s.KolName, s.AvatarKey), Folder: s.FolderName, Online: s.Online(), Grade: s.Grade,
+		PublishedAt: s.PublishedAt, DownReason: s.DownReason, Saves: s.saves, WaitingSince: s.SentAt, Text: v.Text, Pictures: []picture{}, Videos: []video{}, VideosGone: []string{}}
+	switch kol, stopped := "kol", "stopped"; {
+	case s.Hidden:
+		out.Hidden = &kol
+	case s.HidePosts:
+		out.Hidden = &stopped
 	}
-	if f.Post != nil {
-		out.Status = &f.Post.Status
+	change := func(was func(*post.Verdict) bool) *string {
+		word := "new"
+		if last == nil {
+			return nil
+		}
+		if was(last) {
+			word = "same"
+		}
+		return &word
 	}
-	switch {
-	case f.Post.online():
-		out.Live = &live{f.Post.PublishedAt, f.Post.Grade}
-		hidden := map[int]string{discover.StatusHidden: "kol", discover.StatusStopped: "stopped"}[f.Post.Status]
-		if hidden != "" {
-			out.Hidden = &hidden
-		}
-	case f.Post != nil && (waits || last != nil):
-		// What SetPublishedAt will say once all of it has passed.
-		at := since
-		if first != nil {
-			at = *first
-		} else if !waits {
-			at = last.SentAt
-		}
-		for _, v := range f.Videos {
-			if v.Status != videoRefused && v.CreatedAt.After(at) {
-				at = v.CreatedAt
-			}
-		}
-		out.PublishAt = &at
+	m := h.URLs.Post(s.ID, v.MediaType, v.Media)
+	file := func(n int) *string {
+		return change(func(last *post.Verdict) bool { return v.Media[n] != nil && slices.Contains(last.Media, v.Media[n].Key) })
 	}
-	for _, v := range f.Videos {
-		out.Videos = append(out.Videos, itemVideo{id(v.ID), v.Title, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(last, last.saw(v.ID)), v.Reason})
+	for n := range m.Images {
+		out.Pictures = append(out.Pictures, picture{m.SmallImages[n], m.Images[n], file(n)})
 	}
-	if last != nil {
-		for _, s := range last.Videos {
-			if !slices.ContainsFunc(f.Videos, func(v video) bool { return v.ID == s.ID }) {
-				out.VideosGone = append(out.VideosGone, s.Title)
-			}
-		}
+	if m.Video != nil {
+		out.Film = &film{*m.Video, m.Poster, file(0)}
+	}
+	for _, v := range s.videos {
+		out.Videos = append(out.Videos, video{id(v.ID), v.Title, v.Status, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(func(last *post.Verdict) bool {
+			return slices.ContainsFunc(last.Videos, func(was post.Seen) bool { return was.ID == v.ID })
+		}), v.Reason})
 	}
 	return out
 }
 
-type verdictBody struct {
-	Version string             `json:"version"`
-	Grade   *int               `json:"grade"`
-	Reason  string             `json:"reason"`
-	Videos  map[string]*string `json:"videos"`
-}
-
 // reason is the words a KOL reads, on one line of his page.
-func reason(s string) (*string, error) {
-	s, err := httpx.Text(s, "reason", 1, 50)
-	return &s, err
-}
-
-// read takes the verdict out of the request; why is nil when it passes.
-func (b *verdictBody) read(w http.ResponseWriter, r *http.Request) (grade int, why *string, err error) {
-	if err := httpx.DecodeLargeJSON(w, r, b); err != nil {
-		return 0, nil, err
-	}
-	if b.Grade == nil || *b.Grade < 0 || *b.Grade > 4 {
-		return 0, nil, httpx.InvalidArgument("grade")
-	}
-	if *b.Grade == 0 {
-		why, err = reason(b.Reason)
-	}
-	return *b.Grade, why, err
-}
+func reason(s string) (string, error) { return httpx.Text(s, "reason", 1, 50) }
 
 func (h *Handler) Judge(w http.ResponseWriter, r *http.Request) {
-	var b verdictBody
-	grade, why, err := b.read(w, r)
-	marks := map[uint64]*string{}
-	for key, words := range b.Videos {
-		n, e := strconv.ParseUint(key, 10, 64)
-		if e != nil {
-			err = httpx.InvalidArgument("videos")
-		} else if words != nil && err == nil {
-			words, err = reason(*words)
-		}
-		marks[n] = words
-	}
-	var folderID, replaced uint64
-	if err == nil {
-		folderID, err = pathID(r)
-	}
-	if err == nil {
-		replaced, err = h.Store.Judge(r.Context(), folderID, b.Version, grade, why, marks, staff.ID(r), h.now())
-	}
-	if err == nil {
-		h.Posts.Delete(replaced)
-	}
-	answer(w, r, err)
-}
-
-func (h *Handler) Change(w http.ResponseWriter, r *http.Request) {
-	var b verdictBody
-	grade, why, err := b.read(w, r)
-	var folderID uint64
-	if err == nil {
-		folderID, err = pathID(r)
-	}
-	if err == nil {
-		err = h.Store.Change(r.Context(), folderID, b.Version, grade, why, staff.ID(r), h.now())
-	}
-	answer(w, r, err)
-}
-
-func (h *Handler) Again(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Version string `json:"version"`
+		Stamp  string            `json:"stamp"`
+		Grade  *int              `json:"grade"`
+		Reason string            `json:"reason"`
+		Videos map[string]string `json:"videos"`
+	}
+	err := httpx.DecodeLargeJSON(w, r, &b)
+	if err == nil && (b.Grade == nil || *b.Grade < 0 || *b.Grade > 3) {
+		err = httpx.InvalidArgument("grade")
+	}
+	var why *string
+	if err == nil && *b.Grade == 0 {
+		b.Reason, err = reason(b.Reason)
+		why = &b.Reason
+	}
+	marks := map[uint64]string{}
+	for key, words := range b.Videos {
+		videoID, wrong := strconv.ParseUint(key, 10, 64)
+		if err == nil && wrong != nil {
+			err = httpx.InvalidArgument("videos")
+		}
+		if err == nil {
+			marks[videoID], err = reason(words)
+		}
+	}
+	var postID uint64
+	if err == nil {
+		postID, err = httpx.PathID(r)
+	}
+	if err == nil {
+		given, _ := hex.DecodeString(b.Stamp) // what is no stamp is never the right one
+		err = h.Posts.Judge(r.Context(), staff.ID(r), postID, given, *b.Grade, why, marks)
+	}
+	httpx.Respond(w, r, http.StatusNoContent, nil, err)
+}
+
+func (h *Handler) Regrade(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Grade int `json:"grade"`
 	}
 	err := httpx.DecodeJSON(w, r, &b)
-	var folderID uint64
+	if err == nil && (b.Grade < 1 || b.Grade > 3) {
+		err = httpx.InvalidArgument("grade")
+	}
+	var postID uint64
 	if err == nil {
-		folderID, err = pathID(r)
+		postID, err = httpx.PathID(r)
 	}
 	if err == nil {
-		err = h.Store.Again(r.Context(), folderID, b.Version, staff.ID(r), h.now())
+		err = h.Posts.Regrade(r.Context(), staff.ID(r), postID, b.Grade)
 	}
-	answer(w, r, err)
+	httpx.Respond(w, r, http.StatusNoContent, nil, err)
 }
 
+// SetDown takes a post offline for a reason, or, with null for one, puts it back.
+func (h *Handler) SetDown(w http.ResponseWriter, r *http.Request) {
+	postID, why, err := h.readReason(w, r)
+	switch {
+	case err != nil:
+	case why != nil:
+		err = h.Posts.TakeDown(r.Context(), staff.ID(r), postID, *why)
+	default:
+		err = h.Posts.PutBack(r.Context(), staff.ID(r), postID)
+	}
+	httpx.Respond(w, r, http.StatusNoContent, nil, err)
+}
+
+// JudgeVideo refuses a video for a reason, or, with null for one, lets it through.
 func (h *Handler) JudgeVideo(w http.ResponseWriter, r *http.Request) {
+	videoID, why, err := h.readReason(w, r)
+	if err == nil {
+		err = h.Posts.JudgeVideo(r.Context(), staff.ID(r), videoID, why)
+	}
+	httpx.Respond(w, r, http.StatusNoContent, nil, err)
+}
+
+func (h *Handler) readReason(w http.ResponseWriter, r *http.Request) (id uint64, why *string, err error) {
 	var b struct {
 		Reason *string `json:"reason"`
 	}
-	err := httpx.DecodeJSON(w, r, &b)
+	err = httpx.DecodeJSON(w, r, &b)
 	if err == nil && b.Reason != nil {
-		b.Reason, err = reason(*b.Reason)
-	}
-	var videoID uint64
-	if err == nil {
-		videoID, err = pathID(r)
+		*b.Reason, err = reason(*b.Reason)
 	}
 	if err == nil {
-		err = h.Store.SetVideo(r.Context(), videoID, b.Reason, staff.ID(r), h.now())
+		id, err = httpx.PathID(r)
 	}
-	answer(w, r, err)
+	return id, b.Reason, err
+}
+
+func (h *Handler) Undo(w http.ResponseWriter, r *http.Request) {
+	verdictID, err := httpx.PathID(r)
+	if err == nil {
+		err = h.Posts.Undo(r.Context(), staff.ID(r), verdictID)
+	}
+	httpx.Respond(w, r, http.StatusNoContent, nil, err)
 }
 
 type livePost struct {
@@ -433,93 +379,76 @@ type livePost struct {
 	Saves       int       `json:"saves"`
 }
 
+// Live is the feed that users get, with the grades.
 func (h *Handler) Live(w http.ResponseWriter, r *http.Request) {
-	p, err := httpx.ParsePage(r, 2)
-	var after *liveRow
-	if err == nil && p.Cursor != nil {
-		after = &liveRow{}
-		after.RankAt, after.PostID, err = httpx.ParseTimeCursor(p.Cursor[0], p.Cursor[1])
+	page, err := httpx.ParsePage(r, 2)
+	var after *discover.Cursor
+	if err == nil && page.Cursor != nil {
+		after = &discover.Cursor{}
+		after.At, after.ID, err = httpx.ParseTimeCursor(page.Cursor[0], page.Cursor[1])
 	}
-	var rows []liveRow
+	var rows []discover.FeedRow
 	if err == nil {
-		rows, err = h.Store.Live(r.Context(), after, p.Limit+1)
+		rows, err = h.Feed.Feed(r.Context(), 0, after, page.Limit+1)
 	}
-	if err != nil {
-		writeError(w, r, err)
-		return
+	var ids []uint64
+	for _, p := range rows {
+		ids = append(ids, p.ID)
 	}
-	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p,
-		func(l liveRow) []string { return httpx.TimeCursor(l.RankAt, l.PostID) },
-		func(l liveRow) livePost {
-			return livePost{id(l.FolderID), l.Kol, l.Text, l.Folder, l.PublishedAt, l.Grade, l.Saves}
-		}))
+	var saves map[uint64]int
+	if err == nil {
+		saves, err = h.Store.Saves(r.Context(), ids)
+	}
+	httpx.Respond(w, r, http.StatusOK, httpx.Cut(rows, page,
+		func(p discover.FeedRow) []string { return httpx.TimeCursor(p.RankAt, p.ID) },
+		func(p discover.FeedRow) livePost {
+			return livePost{id(p.ID), p.KolName, p.Text, p.FolderName, p.PublishedAt, p.Grade, saves[p.ID]}
+		}), err)
 }
 
 type pastVerdict struct {
-	ID       string    `json:"id"`
-	FolderID *string   `json:"folder_id"`
-	At       time.Time `json:"at"`
-	By       string    `json:"by"`
-	Kol      string    `json:"kol"`
-	Text     string    `json:"text"`
-	Folder   *string   `json:"folder"`
-	Kind     string    `json:"kind"`
-	Grade    int       `json:"grade"`
-	Reason   *string   `json:"reason"`
+	ID     string    `json:"id"`
+	PostID *string   `json:"post_id"`
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Kol    string    `json:"kol"`
+	Text   string    `json:"text"`
+	Folder *string   `json:"folder"`
+	Action int       `json:"action"`
+	Label  *string   `json:"label"`
+	Video  *string   `json:"video"`
+	Grade  *int      `json:"grade"`
+	Reason *string   `json:"reason"`
+	Undone *undone   `json:"undone"`
+}
+
+type undone struct {
+	At time.Time `json:"at"`
+	By string    `json:"by"`
 }
 
 func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
-	p, before, err := httpx.IDPage(r)
+	page, before, err := httpx.IDPage(r)
 	var grade *int
 	if q := r.URL.Query(); err == nil && q.Has("grade") {
-		n, e := strconv.Atoi(q.Get("grade"))
-		if grade = &n; e != nil || n < 0 || n > 4 {
+		n, wrong := strconv.Atoi(q.Get("grade"))
+		if grade = &n; wrong != nil || n < 0 || n > 3 {
 			err = httpx.InvalidArgument("grade")
 		}
 	}
-	var rows []historyRow
+	var rows []*historyRow
 	if err == nil {
-		rows, err = h.Store.History(r.Context(), strings.TrimSpace(r.URL.Query().Get("q")), grade, before, p.Limit+1)
+		rows, err = h.Store.History(r.Context(), strings.TrimSpace(r.URL.Query().Get("q")), grade, before, page.Limit+1)
 	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(v historyRow) []string { return []string{id(v.ID)} }, func(v historyRow) pastVerdict {
-		out := pastVerdict{ID: id(v.ID), At: v.At, By: v.By, Kol: v.Kol, Text: v.Text, Folder: v.Folder, Kind: kinds[v.Kind], Grade: v.Grade, Reason: v.Reason}
-		if v.FolderID != nil {
-			s := id(*v.FolderID)
-			out.FolderID = &s
+	httpx.Respond(w, r, http.StatusOK, httpx.Cut(rows, page, func(v *historyRow) []string { return []string{id(v.ID)} }, func(v *historyRow) pastVerdict {
+		out := pastVerdict{ID: id(v.ID), At: v.At, By: v.By, Kol: v.Kol, Text: v.Text, Folder: v.Folder, Action: v.Action, Label: v.Label, Video: v.Video, Grade: v.Grade, Reason: v.Reason}
+		if v.PostID != nil {
+			postID := id(*v.PostID)
+			out.PostID = &postID
+		}
+		if v.UndoneAt != nil {
+			out.Undone = &undone{*v.UndoneAt, *v.UndoneBy}
 		}
 		return out
-	}))
-}
-
-// HLS plays a video of a folder to a reviewer, who has neither saved it nor a membership. The token is in the header, so
-// neither address needs a signature.
-func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
-	name, isList := strings.CutSuffix(r.PathValue("name"), ".m3u8")
-	name, isKey := strings.CutSuffix(name, ".key")
-	videoID, err := strconv.ParseUint(name, 10, 64)
-	if err != nil || isList == isKey {
-		httpx.WriteError(w, r, httpx.ErrNotFound)
-		return
-	}
-	playlist, key, err := h.Store.Film(r.Context(), videoID)
-	contentType, body := "application/octet-stream", []byte(nil)
-	if err == nil && isKey {
-		body, err = media.OpenContentKey(h.ContentKey, videoID, key)
-	} else if err == nil {
-		host, exp := h.VideoHost(), h.now().Add(drive.PlayTTL)
-		playlist, err = drive.RewritePlaylist(playlist, "https://"+r.Host+"/api/v1/review/hls/"+id(videoID)+".key", func(n int) string {
-			return media.SegmentURL(host, h.VideoAuthKey, videoID, n, exp)
-		})
-		contentType, body = "application/vnd.apple.mpegurl", []byte(playlist)
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Write(body)
+	}), err)
 }
