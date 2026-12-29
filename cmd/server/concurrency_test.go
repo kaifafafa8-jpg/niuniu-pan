@@ -99,19 +99,15 @@ func (e *env) atOnce(calls ...call) (statuses []int, answers []map[string]any) {
 	return statuses, answers
 }
 
-// inOrder lets the second call begin first, and the first one be quicker at the lock on the post.
-func (e *env) inOrder(db *faultDB, first, second call) (firstStatus, secondStatus int) {
-	e.t.Helper()
+// beforeLock lets a write begin and something else be quicker at the lock on the post: do runs just before the next lock.
+func beforeLock(db *faultDB, do func()) {
 	var once atomic.Bool
 	db.setFault(func(query string, _ []driver.NamedValue) (bool, error) {
 		if strings.Contains(query, "FROM posts") && strings.HasSuffix(query, "FOR UPDATE") && once.CompareAndSwap(false, true) {
-			firstStatus, _ = e.do(first)
+			do()
 		}
 		return true, nil
 	})
-	defer db.setFault(nil)
-	secondStatus, _ = e.do(second)
-	return firstStatus, secondStatus
 }
 
 // meanwhile does each of these over and over, until the function it returns is called.
@@ -395,5 +391,114 @@ func TestRule_WritesLockPostFirst(t *testing.T) {
 		if after := e.stored(testDB, id); status != c.want || after != before {
 			t.Errorf("%s = %d %v, want %d; before it\n%s after it\n%s", name, status, out, c.want, before, after)
 		}
+	}
+}
+
+// What goes to the reviewers is what the KOL saw when he sent it in, whatever he saves in another window at the same moment.
+func TestRule_SubmitVsSave(t *testing.T) {
+	e := newEnv(t)
+	db, k := newFaultDB(t), e.newKol()
+	e.serve(db.DB)
+	draft := e.kolFolder(k, "never online")
+	e.addVideo(k, draft, "v", post.VideoFresh)
+	edited, _ := e.published(k, "v")
+	e.edit(k, edited, "edited", 0, []any{})
+	online, _ := e.published(k, "v")
+	e.addVideo(k, online, "new", post.VideoFresh)
+	for _, id := range []string{draft, edited, online} {
+		seen := e.post(k, id)["version"]
+		send, save := e.sendCall(k, id), e.saveCall(k, id, "later")
+		beforeLock(db, func() { e.must(send, http.StatusOK) })
+		e.must(save, http.StatusConflict)
+		if p := e.post(k, id); p["sent_at"] == nil || p["version"] != seen {
+			t.Fatalf("sent in version %v, then saved: %v", seen, p)
+		}
+		e.cancel(k, id)
+		beforeLock(db, func() { e.must(save, http.StatusOK) })
+		e.must(send, http.StatusConflict)
+		if p := e.post(k, id); p["sent_at"] != nil || p["version"] == seen {
+			t.Fatalf("saved over version %v, then sent in: %v", seen, p)
+		}
+	}
+}
+
+// Whichever comes second does nothing: a verdict on what was cancelled is refused, and there is nothing left to cancel after a
+// verdict.
+func TestRule_CancelVsVerdict(t *testing.T) {
+	e := newEnv(t)
+	db, k := newFaultDB(t), e.newKol()
+	e.serve(db.DB)
+	for grade, list := range []string{"rejected", "published"} {
+		id := e.kolFolder(k, "f")
+		e.addVideo(k, id, "v", post.VideoFresh)
+		e.send(k, id)
+		beforeLock(db, func() { e.cancel(k, id) })
+		e.must(e.judgeCall(id, grade), http.StatusConflict)
+		if p := e.post(k, id); p["list"] != "draft" || e.rows(`SELECT id FROM verdicts WHERE post_id = ?`, id) != 0 {
+			t.Fatalf("cancelled, then judged %d: %v", grade, p)
+		}
+		e.send(k, id)
+		verdict := e.judgeCall(id, grade)
+		beforeLock(db, func() { e.must(verdict, http.StatusNoContent) })
+		e.cancel(k, id)
+		if p := e.post(k, id); p["list"] != list || e.rows(`SELECT id FROM verdicts WHERE post_id = ?`, id) != 1 {
+			t.Fatalf("judged %d, then cancelled: %v", grade, p)
+		}
+	}
+}
+
+func TestRule_TwoReviewersOneVerdict(t *testing.T) {
+	e := newEnv(t)
+	k, other := e.newKol(), e.newStaff("review")
+	for range 20 {
+		id := e.kolFolder(k, "f")
+		e.addVideo(k, id, "v", post.VideoFresh)
+		e.send(k, id)
+		pass, refuse := e.judgeCall(id, 1), e.judgeCall(id, 0)
+		refuse.token = other.token
+		statuses, _ := e.atOnce(pass, refuse)
+		list := map[int]string{http.StatusNoContent: "published", http.StatusConflict: "rejected"}[statuses[0]]
+		if statuses[0]+statuses[1] != http.StatusNoContent+http.StatusConflict || e.post(k, id)["list"] != list {
+			t.Fatalf("statuses %v, the post is %v", statuses, e.post(k, id)["list"])
+		}
+		if n := e.rows(`SELECT id FROM verdicts WHERE post_id = ?`, id); n != 1 {
+			t.Fatalf("%d verdicts", n)
+		}
+	}
+}
+
+func TestRule_UndoKeepsLaterVerdict(t *testing.T) {
+	s := newScene(t)
+	id := s.kolFolder(s.k, "f")
+	var videos []string
+	for _, title := range []string{"again", "back", "alone", "unmarked"} {
+		videos = append(videos, s.addVideo(s.k, id, title, post.VideoFresh))
+	}
+	s.send(s.k, id)
+	s.judge(id, 0, map[string]string{videos[0]: "first", videos[1]: "first", videos[2]: "first"})
+	s.judgeVideo(videos[0], nil, http.StatusNoContent)
+	s.judgeVideo(videos[0], "later", http.StatusNoContent)
+	s.judgeVideo(videos[1], nil, http.StatusNoContent)
+	s.undo(id, http.StatusNoContent)
+	s.expect(id, "", "new text again:refused(later) back:passed alone:fresh unmarked:fresh", "")
+}
+
+// Somebody who opens, saves or follows where there is no video to see has seen none: the first one is news to him.
+func TestRule_NothingToSee(t *testing.T) {
+	s := newScene(t)
+	id, videos := s.published(s.k, "old")
+	s.kolDo(s.k, "DELETE", "/videos/"+videos[0], nil, http.StatusNoContent)
+	s.save(s.saver, id)
+	if list := s.open(s.saver, id); len(list) != 0 {
+		t.Fatalf("an empty folder has %v", list)
+	}
+	s.kolPage(s.fan, s.k)
+	s.follow(s.guest, s.k)
+	s.expect(id, "", "", "card=text folder=")
+	s.addVideo(s.k, id, "first", post.VideoFresh)
+	s.pass(s.k, id)
+	s.expect(id, "", "", "card=text folder=first update dot")
+	if !s.dot(s.guest) {
+		t.Fatal("no red dot for who followed before the first video")
 	}
 }
