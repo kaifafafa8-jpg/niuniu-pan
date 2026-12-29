@@ -150,7 +150,7 @@ test('Rule_内容已下架_浮窗里不能保存', async ({ page, api }) => {
   api.published = [f]
   await say(page, { type: 'save', folder_id: f.id })
   await expect(go(page)).toBeEnabled()
-  api.fail = call => (call === 'POST /saves' ? [409, 'NOT_SAVABLE'] : undefined)
+  api.published = []
   await go(page).click()
   await expect(page.locator('.sheet')).toContainText('内容已下架，无法保存')
   await expect(go(page)).toBeDisabled()
