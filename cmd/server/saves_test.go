@@ -422,6 +422,9 @@ func (e *env) walk(c call, limit int) []map[string]any {
 		if page["next_cursor"] == nil {
 			return out
 		}
+		if len(out) > 10000 {
+			e.t.Fatalf("%s has no end", c.path)
+		}
 		c = c.with("cursor", page["next_cursor"].(string))
 	}
 }
