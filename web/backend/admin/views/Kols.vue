@@ -46,7 +46,7 @@ async function create() {
         <td style="width: 52px"><img v-if="k.avatar_url" v-picture="k.avatar_url" class="face" alt="" /><div v-else class="face" /></td>
         <td class="wrap"><RouterLink :to="`/kols/${k.id}`">{{ k.name }}</RouterLink></td>
         <td>{{ k.account }}</td>
-        <td :class="{ err: k.state === 3, muted: k.state === 1 }">{{ accountState[k.state] }}<div v-if="k.posts_hidden" class="muted">帖子也隐藏了</div></td>
+        <td :class="{ err: k.state === 3, muted: k.state === 1 }">{{ accountState[k.state] }}<div v-if="k.hide_posts" class="muted">帖子也隐藏了</div></td>
         <td>{{ (k.fans_base + k.follows).toLocaleString() }}</td>
         <td>{{ k.follows.toLocaleString() }}</td>
         <td>{{ k.posts }}</td>

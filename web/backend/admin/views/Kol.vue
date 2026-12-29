@@ -85,7 +85,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
       <section>
         <h3>账号</h3>
         <p>
-          {{ kol.account }}　<span :class="{ err: kol.state === 3 }">{{ accountState[kol.state] }}{{ kol.posts_hidden ? '，帖子也隐藏了' : '' }}</span>　<span class="muted">{{ kol.last_login_at ? `上次登录 ${when(kol.last_login_at)}` : '还没登录过' }}</span>
+          {{ kol.account }}　<span :class="{ err: kol.state === 3 }">{{ accountState[kol.state] }}{{ kol.hide_posts ? '，帖子也隐藏了' : '' }}</span>　<span class="muted">{{ kol.last_login_at ? `上次登录 ${when(kol.last_login_at)}` : '还没登录过' }}</span>
         </p>
         <p class="row">
           <button v-if="kol.state !== 3" @click="reset">重置密码和二步验证</button>
