@@ -1422,7 +1422,7 @@ func TestAC127_Badge(t *testing.T) {
 	expect("edited", "<nil> top <nil>")
 }
 
-// AC108: a dot for a post that is new to its followers, and not for anything done to an old one.
+// AC108: a dot for a video that is new to the followers, in a new post or an old one.
 func TestAC108_FollowDot(t *testing.T) {
 	e := newEnv(t)
 	k, quiet, u := e.newKol(), e.newKol(), e.createUser()
@@ -1471,6 +1471,10 @@ func TestAC108_FollowDot(t *testing.T) {
 	expect("a video added", none)
 	e.pass(k, old)
 	expect("and passed", "k:true quiet:false")
+	e.judgeVideo(added, "x", http.StatusNoContent)
+	expect("and turned down", none)
+	e.judgeVideo(added, nil, http.StatusNoContent)
+	expect("and let through again", "k:true quiet:false")
 	e.kolDo(k, "DELETE", "/videos/"+added, nil, http.StatusNoContent)
 	expect("and deleted", none)
 
