@@ -209,6 +209,7 @@ test('AC130_离开满30分钟回来_网盘重新取一次_嵌在里面的发现�
     await page.run(`{ const now = Date.now; Date.now = () => now() + ${minutes} * 60000 }`)
     await open()
     await until('回到前台', () => page.run(`document.visibilityState === 'visible'`))
+    if (minutes) await until('重新取了一次', async () => (await lists()) > before)
     await sleep(1000)
     assert.equal(await lists(), before + (minutes ? 1 : 0))
   }

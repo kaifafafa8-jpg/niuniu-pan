@@ -239,6 +239,7 @@ test('AC130_回来时开着保存弹窗_停在原来那一步', async ({ page, a
   await expect(page.getByRole('button', { name: '立即查看' })).toBeVisible()
   api.calls = []
   await away(page, 30)
+  await page.waitForTimeout(300)
   expect(saves(api)).toEqual([])
   await page.getByRole('button', { name: '立即查看' }).click()
   await expect(page.locator('.marked')).toContainText('家常菜合集')
