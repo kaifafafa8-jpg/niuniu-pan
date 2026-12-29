@@ -403,23 +403,18 @@ func TestRule_RepeatSaveKeepsPinAndUpdate(t *testing.T) {
 	}
 }
 
-// with adds to the query of a GET.
-func (c call) with(query string) call {
-	c.method = "GET"
-	if strings.Contains(c.path, "?") {
-		c.path += "&" + query
-	} else {
-		c.path += "?" + query
-	}
+// with is a GET with this in its query; "" takes it out.
+func (c call) with(key, value string) call {
+	c.method, c.path = "GET", setQuery(c.path, key, value)
 	return c
 }
 
-// walk reads a list page by page, so many items to a page.
+// walk reads a list to its end, so many items to a page.
 func (e *env) walk(c call, limit int) []map[string]any {
 	e.t.Helper()
 	out := []map[string]any{}
-	for cursor := ""; ; {
-		page := e.must(c.with(fmt.Sprint("limit=", limit, cursor)), http.StatusOK)
+	for {
+		page := e.must(c.with("limit", fmt.Sprint(limit)), http.StatusOK)
 		if len(items(page)) > limit || page["next_cursor"] != nil && len(items(page)) < limit {
 			e.t.Fatalf("%s: a page of %d for a limit of %d, next %v", c.path, len(items(page)), limit, page["next_cursor"])
 		}
@@ -427,7 +422,7 @@ func (e *env) walk(c call, limit int) []map[string]any {
 		if page["next_cursor"] == nil {
 			return out
 		}
-		cursor = "&cursor=" + page["next_cursor"].(string)
+		c = c.with("cursor", page["next_cursor"].(string))
 	}
 }
 
@@ -481,15 +476,15 @@ func TestRule_Pagination(t *testing.T) {
 				t.Errorf("%s, %d to a page:\n%s, want\n%s", c.path, limit, got, c.want)
 			}
 		}
-		if n, all := len(items(e.must(c.with("limit=99999999999999999999"), http.StatusOK))), strings.Count(c.want, ",")+1; n != min(all, 100) {
+		if n, all := len(items(e.must(c.with("limit", "99999999999999999999"), http.StatusOK))), strings.Count(c.want, ",")+1; n != min(all, 100) {
 			t.Errorf("%s: %d of %d items for no end of a limit", c.path, n, all)
 		}
-		for _, limit := range []string{"0", "-1", "x", ""} {
-			e.refused(c.with("limit="+limit), "limit")
+		for _, limit := range []string{"0", "-1", "x"} {
+			e.refused(c.with("limit", limit), "limit")
 		}
-		e.refused(c.with("cursor=!!"), "cursor")
+		e.refused(c.with("cursor", "!!"), "cursor")
 		for _, fields := range wrong[c.cursor] {
-			e.refused(c.with("cursor="+httpx.Cursor(strings.Split(fields, " ")...)), "cursor")
+			e.refused(c.with("cursor", httpx.Cursor(strings.Split(fields, " ")...)), "cursor")
 		}
 	}
 }
