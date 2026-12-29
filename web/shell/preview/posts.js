@@ -100,12 +100,12 @@ window.__DEMO_POSTS__ = (function () {
     return {
       raw: { ...p, unit: kol.unit, covers: kol.covers.map(key => photos[key].url) },
       json: {
-        id: String(9000 - i), kol: { id: kol.id, name: kol.name, avatar_url: kol.avatar_url }, text: p.text,
+        id: String(p.saved === undefined ? 700 + i : 500 + p.saved), kol: { id: kol.id, name: kol.name, avatar_url: kol.avatar_url }, text: p.text,
         media_type: film ? 2 : sizes.length ? 1 : 0,
         image_urls: images, image_small_urls: images,
         video_url: film ? film.url : null, video_poster_url: film ? film.poster : null,
         media_sizes: sizes.map(([width, height]) => ({ width, height })),
-        folder: { id: String(p.saved === undefined ? 700 + i : 500 + p.saved), name: p.folder.title }, pinned: !!p.pinned,
+        folder_name: p.folder.title, pinned: !!p.pinned,
         published_at: new Date(Date.now() - p.ago).toISOString().replace(/\.\d+Z$/, 'Z'),
       },
     }

@@ -45,7 +45,7 @@
       videos: [video('一个特别特别长的视频标题，用来看标题最多显示两行、超出的部分用省略号结束的效果是否正常，以及换行的位置.mp4', 75, false), video('short.mp4', 12, false)],
     },
     { name: '新番预告（作者还没上传视频）', kol: kol('番剧君'), days: 25, videos: [] },
-    { name: '（演示）作者已删除的文件夹', kol: kol('已注销作者'), days: 30, videos: range(6, i => video(`第${i}集.mp4`, 1200, false)), gone: true },
+    { name: '（演示）刚被下架的文件夹', kol: kol('测试作者'), days: 30, videos: range(6, i => video(`第${i}集.mp4`, 1200, false)), gone: true },
   ]
   const { kols, posts } = window.__DEMO_POSTS__
   const drives = {
@@ -115,8 +115,8 @@
     const kept = raw.saved !== undefined && drive[raw.saved]
     if (kept) kept.kol = json.kol
     const { n, sec, covered } = raw.folder
-    return [json.folder.id, kept || {
-      folder_id: json.folder.id, name: json.folder.name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned: false,
+    return [json.id, kept || {
+      folder_id: json.id, name: json.folder_name, kol: json.kol, hidden: raw.hidden, flaky: raw.flaky, pinned: false,
       videos: illustrate(range(n, i => video(`第${i}${raw.unit}.mp4`, sec + ((i * 97) % 400), covered)), raw.covers),
     }]
   }))
@@ -127,7 +127,9 @@
   }
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const err = (status, code) => json(status, { error: { code, message: code } })
-  const updated = f => f.videos.some(v => v.ready_at > f.seen_at)
+  // What a user has seen of a folder is the time of its newest video, 1970 when there is none.
+  const newest = f => Math.max(0, ...f.videos.map(v => Date.parse(v.ready_at)))
+  const updated = f => newest(f) > Date.parse(f.seen_at)
   const saved = f => ({ folder_id: f.folder_id, name: f.name, kol: f.kol, saved_at: f.saved_at, video_count: f.videos.length, pinned: f.pinned, has_update: updated(f), seen_at: f.seen_at })
 
   // Plays the same 12 min clip for every video. hls.js gets a playlist of blob segments; the iPhone player
@@ -192,12 +194,11 @@
     if (path === '/saves' && m === 'POST') {
       const f = shared.get(JSON.parse(init.body).folder_id)
       if (f.flaky) return (f.flaky = false), err(500, 'INTERNAL')
-      const already_saved = db.saves.includes(f)
-      if (!already_saved) f.seen_at = iso(Date.now())
+      if (!db.saves.includes(f)) f.seen_at = iso(newest(f))
       f.saved_at = iso(Date.now())
       db.saves = [f, ...db.saves.filter(g => g !== f)]
       flags.empty = false
-      return json(200, { folder_id: f.folder_id, already_saved })
+      return json(204)
     }
     if (path === '/saves' && m === 'GET') return json(200, { items: flags.empty ? [] : db.saves.map(saved), next_cursor: null })
     if ((x = path.match(/^\/saves\/(\d+)$/)) && m === 'DELETE') {
@@ -212,11 +213,12 @@
     }
     if ((x = path.match(/^\/saves\/(\d+)\/videos$/))) {
       const f = db.saves.find(f => f.folder_id === x[1])
-      if (!f || f.gone) {
-        db.saves = db.saves.filter(g => g !== f) // the author's delete reaches the list on its next load
-        return err(404, 'NOT_FOUND')
+      if (!f) return err(404, 'NOT_FOUND')
+      if (f.gone) {
+        db.saves = db.saves.filter(g => g !== f) // taken down: nothing to see any more, and the list drops it on its next load
+        return json(200, { items: [], next_cursor: null })
       }
-      f.seen_at = iso(Date.now())
+      f.seen_at = iso(newest(f))
       return json(200, { items: f.videos, next_cursor: null })
     }
     if ((x = path.match(/^\/videos\/(\d+)\/play$/))) {
