@@ -62,7 +62,7 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
       async () => ((await small) ? content.onLoaded() : content.onError()))
   })
   p.on('uiRegister', () => p.ui!.registerElement({
-    name: 'get', appendTo: 'root', isButton: true, html: '获得资源', onClick: () => getFolder(post.folder.id),
+    name: 'get', appendTo: 'root', isButton: true, html: '获得资源', onClick: () => getFolder(post.id),
   }))
   p.on('initialZoomPan', ({ slide }) => {
     if (slide.bounds.center.y < 0) slide.pan.y = slide.bounds.min.y

@@ -7,7 +7,7 @@ export type Kol = { id: string; name: string; avatar_url: string | null; bio: st
 export type Size = { width: number; height: number }
 export type Post = {
   id: string; kol: Kol; text: string; media_type: 0 | 1 | 2; image_urls: string[]; image_small_urls: string[]; video_url: string | null; video_poster_url: string | null
-  media_sizes: Size[]; folder: { id: string; name: string }; published_at: string; pinned: boolean; badge: string | null
+  media_sizes: Size[]; folder_name: string; published_at: string; pinned: boolean; badge: string | null
 }
 
 let lastId = 0
@@ -18,7 +18,7 @@ export const APP = 'https://discover.test'
 const STATIC = 'https://static.test'
 const post = (author: Kol, text: string, more: Partial<Post>): Post => ({
   id: String(++lastId), kol: author, text, media_type: 0, image_urls: [], image_small_urls: [], video_url: null, video_poster_url: null,
-  media_sizes: [], folder: { id: String(++lastId), name: text }, published_at: '2026-01-01T00:00:00Z', pinned: false, badge: null, ...more,
+  media_sizes: [], folder_name: text, published_at: '2026-01-01T00:00:00Z', pinned: false, badge: null, ...more,
 })
 export const words = post as (author: Kol, text: string, more?: Partial<Post>) => Post
 // The sizes of the large ones.

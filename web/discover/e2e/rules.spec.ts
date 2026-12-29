@@ -41,7 +41,7 @@ test('Rule_ShellIsTheEmbedder_换一个外壳的域名不用重新构建', async
     await page.goto(shell)
     await expect(posts(app).locator('.follow')).toHaveText('关注')
     await posts(app).getByRole('button', { name: '获得资源' }).click()
-    await expect.poll(() => heard(page)).toEqual([{ type: 'ready' }, { type: 'save', folder_id: api.posts[0].folder.id }])
+    await expect.poll(() => heard(page)).toEqual([{ type: 'ready' }, { type: 'save', folder_id: api.posts[0].id }])
   }
 })
 
@@ -379,5 +379,5 @@ test('Rule_列表里点获得资源_告诉外壳是哪个文件夹', async ({ pa
   api.posts = [words(a, '饺子'), clip(a, '包子')]
   await open(page)
   await posts(app).nth(1).getByRole('button', { name: '获得资源' }).click()
-  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[1].folder.id })
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[1].id })
 })

@@ -421,7 +421,7 @@ test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播'
   await playing(full)
   await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
   await expect.poll(async () => (await film(full)).paused).toBe(true)
-  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].id })
   await tell(page, { type: 'resume' })
   await playing(full)
 
@@ -442,7 +442,7 @@ test('AC56_主页的大图里获得资源_立即查看之后全都关掉', async
   await app.locator('.sub .strip img').first().click()
   await settled(page)
   await app.locator('.pswp').getByRole('button', { name: '获得资源' }).click()
-  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].folder.id })
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].id })
   await expect(app.locator('.pswp')).toBeVisible()
 
   await tell(page, { type: 'home' })

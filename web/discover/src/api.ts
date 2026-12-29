@@ -6,7 +6,7 @@ export type Kol = { id: string; name: string; avatar_url: string | null }
 export type KolPage = Kol & { bio: string; fans: number; followed: boolean }
 export type Size = { width: number; height: number }
 export type Post = {
-  id: string
+  id: string // also that of its folder, for the shell
   kol: Kol
   text: string
   media_type: 0 | 1 | 2 // text only, images, one video
@@ -16,7 +16,7 @@ export type Post = {
   video_poster_url: string | null
   // One per image, or the video's: the page reserves the room before anything has loaded.
   media_sizes: Size[]
-  folder: { id: string; name: string }
+  folder_name: string
   published_at: string
   pinned: boolean // only the KOL's own page puts these first
   badge: 'top' | 'hang' | null // what the platform says of it. The server sends no 'hang' yet.
@@ -38,7 +38,7 @@ export async function request<T>(method: string, path: string): Promise<T> {
 
 // Whom this user follows, in one place: for the row at the top of the feed and for the button of a KOL on every post
 // and on the KOL page. null until known, and then no button shows: a wrong 关注 would be tapped.
-// has_new: a video that became playable since the last visit to the KOL's page. Missing after a tap on 关注.
+// has_new: there is a video newer than the newest one this user has seen on the KOL's page. Missing after a tap on 关注.
 export const followed = ref<readonly (Kol & { has_new?: boolean })[] | null>(null)
 export const follows = (id: string) => !!followed.value?.some(k => k.id === id)
 // Every list that loads anew asks too: a failure is made good by the same 重试 or pull, and a KOL's new name

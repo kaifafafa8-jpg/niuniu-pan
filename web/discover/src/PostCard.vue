@@ -50,7 +50,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     <FeedVideo v-else-if="post.media_type === 2" class="film" :style="{ '--ratio': ratio(0) }" :post="post" :active="active" @open="openVideo(post, $event)" />
 
     <p v-if="badge" class="badge" :class="post.badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in badge.icon" :key="d" :d="d" /></svg>{{ badge.text }}</p>
-    <button class="primary get" @click="getFolder(post.folder.id)">获得资源</button>
+    <button class="primary get" @click="getFolder(post.id)">获得资源</button>
   </article>
 </template>
 
