@@ -19,7 +19,7 @@ func TestCases(t *testing.T) {
 func allCases(t *testing.T) map[string]func(s *scene) {
 	t.Helper()
 	all := map[string]func(s *scene){}
-	for _, chapter := range []map[string]func(s *scene){casesBeforeVerdict, casesFirstVerdict, casesOnline, casesAfter} {
+	for _, chapter := range []map[string]func(s *scene){casesBeforeVerdict, casesFirstVerdict, casesOnline, casesAfter, casesTold} {
 		for name, play := range chapter {
 			if all[name] != nil {
 				t.Fatalf("case %s has two tests", name)
