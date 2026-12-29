@@ -94,7 +94,7 @@ function check() {
   if (!shown.value) return void open()
   const now = waiting.value.find(q => q.id === shown.value)
   if (now?.stamp === stamp) return
-  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，KOL 取消了送审，或者账号停用了。已换下一条。')
+  say(now ? '这条刚有变化，已换成最新的，请重新看。' : '刚才那条不用审了：别人已经审完，KOL 取消了送审，或者账号停用了。' + (turn.value.length ? '已换下一条。' : ''))
   locked.value = true
   open(now)
 }

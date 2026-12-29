@@ -53,7 +53,7 @@ async function create() {
         <td class="muted">{{ k.last_login_at ? when(k.last_login_at) : '还没登录过' }}</td>
       </tr>
     </table></div>
-    <p v-else class="empty">没有找到。</p>
+    <p v-else-if="more !== undefined" class="empty">{{ q ? '没有找到。' : '还没有 KOL。' }}</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </section>
 

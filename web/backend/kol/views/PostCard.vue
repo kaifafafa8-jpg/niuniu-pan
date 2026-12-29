@@ -46,7 +46,7 @@ watch([() => post.version, live, () => c.value.text], () => {
             <div v-else class="gap" :class="{ err: gap === '没传好' }">{{ gap }}</div>
           </template>
         </template>
-        <button v-else-if="c.video_url && c.status !== 2" aria-label="播放短片" @click="emit('look', seen, 0)">
+        <button v-else-if="c.video_url" aria-label="播放短片" @click="emit('look', seen, 0)">
           <video :src="c.video_url" muted playsinline preload="metadata" />
           <svg class="go" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" /></svg>
         </button>

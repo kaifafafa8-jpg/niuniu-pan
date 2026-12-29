@@ -28,13 +28,10 @@ const coverKey = (videoID: string) => `cover:${videoID}`
 const on = actions(() => load(), () => post.value?.sent_at)
 const { said, error, act } = on
 // Every page of them: the numbers on the tabs and the sorting need them all.
-const { all } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos, error)
+const { all, more } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos, error)
 const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => (post.value = p), error)
-const read = ref(false) // both, at least once
-async function load() {
-  await Promise.all([all(), readPost()])
-  read.value ||= !!post.value && !error.value
-}
+const read = computed(() => post.value && more.value !== undefined) // both, at least once
+const load = async () => void (await Promise.all([all(), readPost()]))
 
 poll(load, () => !!post.value && moving(post.value))
 watch(active, load) // includes uploads started before the KOL left this page and came back
@@ -76,8 +73,7 @@ async function renameFolder() {
   if (name) act(() => api('PATCH', `/posts/${props.id}`, { folder_name: name }))
 }
 
-// A finished upload leaves its video transcoding; show that at once rather than "上传未完成" until the
-// reload lands, and so that polling starts even if that reload fails.
+// A finished upload leaves its video transcoding; show that at once rather than "上传未完成" until the reload lands.
 function uploaded(id: string) {
   const v = videos.value.find(v => v.id === id)
   if (v?.status === 1) v.status = 2
@@ -146,10 +142,10 @@ async function rename(v: KolVideo) {
 
 async function remove(v: KolVideo) {
   if (!(await sure(`删除视频「${v.title}」？`, `${v.status === 3 ? '保存过这个文件夹的用户也将看不到。' : ''}删了不能恢复。`, '删除', true))) return
-  act(async () => {
-    await del(`/videos/${v.id}`)
-    stop(key(v.id))
+  act(() => {
+    stop(key(v.id)) // first: the answer to the delete may get lost
     stop(coverKey(v.id))
+    return del(`/videos/${v.id}`)
   }, '', LOCKED)
 }
 
@@ -164,12 +160,9 @@ async function pickCover(v: KolVideo, ev: Event) {
     error.value = `「${file.name}」超过 20MB，未上传`
     return
   }
-  try {
-    const { upload } = await api<{ upload: Upload }>('POST', `/videos/${v.id}/cover-upload`)
-    if (await send(coverKey(v.id), file, upload)) await load()
-  } catch (e) {
-    error.value = errorText(e)
-  }
+  let upload: Upload | undefined
+  await act(async () => ({ upload } = await api<{ upload: Upload }>('POST', `/videos/${v.id}/cover-upload`)), '', '没有换封面：这个视频刚有变化。')
+  if (upload && (await send(coverKey(v.id), file, upload))) await load()
 }
 
 // Reordering works on a copy of the whole folder (the server takes the full order at once), so list

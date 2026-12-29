@@ -20,6 +20,7 @@ export type Item = {
   rejected: Refusal | null // the last verdict, if it was a no
   text_before: string | null // only if it is different
   pictures_gone: number // of the last time, no longer there
+  films_gone: number
   videos_gone: string[] // titles of those the KOL has deleted since
   // Elsewhere only, where all of it is what passed last: the last verdict from the desk, if it was a no, and whether it can
   // be taken back.

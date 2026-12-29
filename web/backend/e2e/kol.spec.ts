@@ -57,7 +57,8 @@ class Api {
       return [201, { post: kolPost(made), uploads: uploads(made) }]
     }
     if (!post) {
-      const [, video] = /^\w+ \/videos\/(\d+)$/.exec(what) ?? [], of = this.posts.find(p => video in p.videos)
+      const [, video, cover] = /^\w+ \/videos\/(\d+)(\/cover-upload)?$/.exec(what) ?? [], of = this.posts.find(p => video in p.videos)
+      if (of && cover) return of.videos[video] === 6 ? no : [200, { upload: upload('cover') }]
       if (method === 'DELETE' && of) delete of.videos[video]
       return of ? [204] : [404, { error: { code: 'NOT_FOUND', message: '' } }]
     }
@@ -196,6 +197,25 @@ for (const [name, post, list, waits, back] of [
   }
 }
 
+test('Rule_LateAnswers_读不到又读到了_视频都在_读的错误收回_操作的错误留着', async ({ page, api }) => {
+  const offline = page.getByText('网络错误，请重试'), refused = page.getByText('没有提交：这条帖子刚有变化，请看一眼再提交。')
+  api.offline = true
+  await page.goto('/#/posts/1')
+  await expect(offline).toBeVisible()
+  api.offline = false
+  await page.evaluate(comeBack)
+  await expect(page.getByText('视频11')).toBeVisible()
+  await expect(offline).toBeHidden()
+  const release = await hold(api, () => page.evaluate(comeBack)) // read before the change
+  api.posts[0].version = '200'
+  await button(page, '提交审核').click()
+  await expect(refused).toBeVisible()
+  release()
+  await page.evaluate(comeBack)
+  await page.waitForResponse('**/posts/1/videos*')
+  await expect(refused).toBeVisible()
+})
+
 test('Rule_LateAnswers_保存还没有回音时_编辑框关不掉', async ({ page, api }) => {
   await open(page)
   await button(page, '编辑').click()
@@ -303,18 +323,31 @@ test('1.4 视频正在上传：蓝色「待提交」，等它传完或删掉才�
   expect(api.asked).toMatchObject([{ what: 'POST /posts/1/videos', body: { title: 'a.mp4', size_bytes: 1 } }])
 })
 
-test('1.8 删掉正在上传的视频、整条草稿：不再往上传', async ({ page, api }) => {
+for (const lose of [false, true]) {
+  test(`1.8 删掉正在上传的视频、整条草稿${lose ? '，没等到回音' : ''}：不再往上传`, async ({ page, api }) => {
+    await open(page)
+    for (const deleted of [page.locator('tr:has(progress)'), page.locator('.head')]) {
+      await page.locator('input[type=file][multiple]').setInputFiles(oneFilm)
+      await expect(button(page, '提交审核')).toBeDisabled()
+      await deleted.getByRole('button', { name: '删除' }).click()
+      api.lose = lose
+      await page.getByRole('dialog').getByRole('button', { name: '删除' }).click()
+      await expect(page.locator('progress')).toBeHidden()
+      if (lose) await expect(page.locator('.err').getByText(/^网络错误，请重试|内容已删除或已更新$/)).toBeVisible()
+      if (api.posts.length) await expect(button(page, '提交审核')).toBeEnabled()
+      await page.reload() // no question whether to leave, which there is as long as something is being uploaded
+    }
+    expect(api.posts).toEqual([])
+  })
+}
+
+test('Rule_LateAnswers_换封面时视频刚被判了不通过_说明没有换_视频到未通过里', async ({ page, api }) => {
+  api.set({ ...passed, videos: { 11: 3, 12: 3 } })
   await open(page)
-  for (const deleted of [page.locator('tr:has(progress)'), page.locator('.head')]) {
-    await page.locator('input[type=file][multiple]').setInputFiles(oneFilm)
-    await expect(button(page, '提交审核')).toBeDisabled()
-    await deleted.getByRole('button', { name: '删除' }).click()
-    await page.getByRole('dialog').getByRole('button', { name: '删除' }).click()
-    await expect(page.locator('progress')).toBeHidden()
-    if (api.posts.length) await expect(button(page, '提交审核')).toBeEnabled()
-    await page.reload() // no question whether to leave, which there is as long as something is being uploaded
-  }
-  expect(api.posts).toEqual([])
+  api.posts[0].videos[11] = 6
+  await page.locator('tr', { hasText: '视频11' }).locator('input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('x') })
+  await expect(page.getByText('没有换封面：这个视频刚有变化。')).toBeVisible()
+  await expect(page.locator('.tabs a', { hasText: '未通过' })).toHaveText('未通过1')
 })
 
 test('1.9 两个页面都改了：后点的保存不成功，打的字留着，刷新后再改', async ({ page, api }) => {

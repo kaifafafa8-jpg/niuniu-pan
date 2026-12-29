@@ -29,7 +29,8 @@ async function act(what: () => Promise<unknown>, said: string) {
     message.value = changed ? '没有改成：这条刚有变化，或者已经是这样了，现在是最新的' : errorText(e)
     failed.value = true
   }
-  await load().catch(() => {}) // what went wrong is on the screen already
+  // What went wrong is on the screen already.
+  await load().catch(e => e instanceof ApiError && e.code === 'NOT_FOUND' && (item.value = undefined))
   busy.value = false
 }
 onMounted(() => load().catch(e => ((message.value = errorText(e)), (failed.value = true))))

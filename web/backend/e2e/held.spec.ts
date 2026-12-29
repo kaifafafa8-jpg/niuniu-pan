@@ -21,6 +21,7 @@ class Api {
   out = false // the login has ended
   at: string | null = '' // what the page said last that the reviewer has in front of him
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
+  deleted = '' // a post that is gone altogether
   taken = '' // the post that another reviewer tells the server of just before this one does
   history: object[] = []
 
@@ -53,12 +54,12 @@ class Api {
       }
       if (id === this.gone && ++this.asked === 2) this.queue = this.queue.filter(q => q[0] !== id)
       const waits = id !== this.gone && this.queue.find(q => q[0] === id)
-      if (list === 'hls' || (list === 'queue' && !waits)) return answer(404, { error: { code: 'NOT_FOUND', message: '' } })
+      if (list === 'hls' || (list === 'queue' && !waits) || id === this.deleted) return answer(404, { error: { code: 'NOT_FOUND', message: '' } })
       // Online, with nothing in its folder: it can get any verdict.
       const plain = {
         id, kol: { id: '7', name: 'KOL', avatar_url: null }, folder: 'f', text: `第 ${id} 条`, pictures: [], film: null, videos: [],
         online: true, grade: 2, published_at: '2026-01-01T00:00:00.123456Z', down_reason: null, hidden: null, saves: 0, waiting_since: null,
-        stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, videos_gone: [], refusal: null,
+        stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, films_gone: 0, videos_gone: [], refusal: null,
       }
       const sent = waits && list === 'queue' && { waiting_since: '2026-01-01T00:00:00.5Z', stamp: waits[1], label: 'change' }
       return answer(200, { ...plain, ...sent, ...this.items[id] })
@@ -242,6 +243,45 @@ test('Rule_HeldVerdict_页面自己换上来的一条_确认看到了才收结�
   await expect.poll(() => api.writes.map(w => w.what)).toEqual(['PUT /queue/2'])
 })
 
+test('Rule_NextItem_最后一条被别人审完_不说换了下一条', async ({ page, api }) => {
+  api.queue = [['1', 'a']]
+  await page.reload()
+  await expect(words(page)).toHaveText('第 1 条')
+  api.queue = []
+  await page.clock.runFor(5000)
+  await expect(page.getByText('都审完了')).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText(/账号停用了。/)
+  await expect(page.getByRole('status')).not.toContainText('已换下一条')
+})
+
+test('Rule_OwnReason_自己写原因时_数字键不选也不清空', async ({ page, api }) => {
+  await judge(page, '1', '4')
+  await page.clock.runFor(500)
+  await page.keyboard.press('6')
+  await page.keyboard.type('画面')
+  await page.getByText('不通过，为什么？').click() // out of the field
+  await page.clock.runFor(500)
+  for (const key of ['1', '6']) await page.keyboard.press(key)
+  await expect(page.getByPlaceholder('写给 KOL 看的原因，回车提交')).toHaveValue('画面')
+  await expect(words(page)).toHaveText('第 1 条')
+  await page.getByPlaceholder('写给 KOL 看的原因，回车提交').press('Enter')
+  await expect(words(page)).toHaveText('第 2 条')
+  await page.clock.runFor(10000)
+  await expect.poll(() => api.writes.map(w => w.body.reason)).toEqual(['画面'])
+})
+
+test('AC101_改动一栏', async ({ page, api }) => {
+  const film = (change: string) => ({ url: '/no.mp4', poster_url: null, change })
+  for (const [item, changes] of [
+    [{}, '没有，和上次一样'], [{ film: film('same') }, '没有，和上次一样'], [{ text_before: '旧', pictures_gone: 2 }, '正文，图片 −2'],
+    [{ films_gone: 1 }, '短片 −1'], [{ film: film('new'), films_gone: 1 }, '短片 +1 −1'], [{ film: film('new'), pictures_gone: 3 }, '图片 −3，短片 +1'],
+  ] as const) {
+    api.items[1] = item
+    await page.reload()
+    await expect(page.getByText(/^改动：/)).toHaveText(`改动：${changes}`)
+  }
+})
+
 test('Rule_DoubleClick_审核台只算一条', async ({ page, api }) => {
   await expect(words(page)).toHaveText('第 1 条')
   await page.clock.runFor(500)
@@ -380,6 +420,17 @@ test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {
   await expect(page.getByRole('button', { name: 'NPC' })).toBeEnabled()
 })
 
+test('Rule_Record_帖子刚被删掉_不留着旧的样子', async ({ page, api }) => {
+  await page.goto('/#/posts/1')
+  await expect(words(page)).toHaveText('第 1 条')
+  await page.clock.runFor(500)
+  api.refuse = 'NOT_FOUND'
+  api.deleted = '1'
+  await page.getByRole('button', { name: '顶级' }).click()
+  await expect(page.getByText('内容已删除或已更新')).toBeVisible()
+  await expect(words(page)).toBeHidden()
+})
+
 const waiting_since = '2026-01-01T00:00:00Z'
 
 test('AC102_单个视频', async ({ page, api }) => {
@@ -453,6 +504,7 @@ test('AC102_按钮', async ({ page, api }) => {
   await look(off)
   await restore.click()
   await expect(page.getByText('已恢复')).toBeVisible()
+  await expect(grade).toBeEnabled() // read again
   await page.clock.runFor(500)
   await grade.click()
   await expect(page.getByText('已改为 顶级')).toBeVisible()

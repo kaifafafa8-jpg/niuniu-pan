@@ -209,8 +209,8 @@ window.__WORLD__ = (function () {
     const seen = p.videos.filter(v => [3, 5, 6].includes(v.status)), marked = seen.filter(v => v.id in marks && v.status !== 6)
     const passing = seen.filter(v => v.status !== 6 && !marked.includes(v))
     demand(canJudge(p) && marked.length === Object.keys(marks).length && (!grade || p.live || passing.length))
-    const { sent } = p, { text, files } = W(p)
-    record(p, by, 1, { grade, reason, text, sent, stamp: stamp(p), media: files.map(f => f.key), videos: seen.map(v => ({ id: v.id, title: v.title, before: v.status, reason: marked.includes(v) ? marks[v.id] : null })) })
+    const { sent } = p, { text, type, files } = W(p)
+    record(p, by, 1, { grade, reason, text, type, sent, stamp: stamp(p), media: files.map(f => f.key), videos: seen.map(v => ({ id: v.id, title: v.title, before: v.status, reason: marked.includes(v) ? marks[v.id] : null })) })
     note(by, `审核${label(p)}：${GRADE[grade]}${grade ? '' : `（${reason}）`}${marked.length ? `，其中 ${marked.length} 个视频不通过` : ''}`)
     marked.forEach(v => Object.assign(v, { status: 6, reason: marks[v.id] }))
     Object.assign(p, { sent: null, reason })
@@ -223,7 +223,7 @@ window.__WORLD__ = (function () {
     settle(p)
   }
   function regrade(p, grade, by) { // R2
-    demand(p.live)
+    demand(p.live && p.grade !== grade)
     p.grade = grade
     record(p, by, 4, { grade })
     note(by, `改等级${label(p)}：${GRADE[grade]}`)
@@ -290,15 +290,15 @@ window.__WORLD__ = (function () {
       pictures: film ? [] : v.files.map(f => ({ small_url: f?.small ?? null, url: f?.url ?? null, change: change(was?.media.includes(f?.key)) })),
       film: film && first ? { url: first.url, poster_url: first.poster, change: change(was?.media.includes(first.key)) } : null,
       videos: p.videos.filter(v => [3, 5, 6].includes(v.status)).map(v => ({ id: v.id, title: v.title, status: v.status, duration_sec: v.duration_sec, cover_url: v.cover_url, change: change(was?.videos.some(w => w.id === v.id)), reason: v.reason })),
-      stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, videos_gone: [], refusal: null,
+      stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, films_gone: 0, videos_gone: [], refusal: null,
     }
   }
   const refused = v => ({ reason: v.reason, at: iso(v.at), by: v.by.name })
   function onDesk(p) {
-    const was = last(p, true), v = W(p)
+    const was = last(p, true), v = W(p), gone = was ? was.media.filter(key => !v.files.some(f => f.key === key)).length : 0
     return {
       ...item(p, v, was), stamp: stamp(p), label: p.live ? 'change' : was ? 'again' : 'new', rejected: was && !was.grade ? refused(was) : null,
-      text_before: was && was.text !== v.text ? was.text : null, pictures_gone: was ? was.media.filter(key => !v.files.some(f => f.key === key)).length : 0,
+      text_before: was && was.text !== v.text ? was.text : null, pictures_gone: was?.type === 2 ? 0 : gone, films_gone: was?.type === 2 ? gone : 0,
       videos_gone: was ? was.videos.filter(w => !p.videos.some(v => v.id === w.id)).map(w => w.title) : [],
     }
   }
@@ -759,7 +759,7 @@ window.__WORLD__ = (function () {
         if (mine) followed.set(k, Math.max(followed.get(k), newest(k)))
         return { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: mine }
       }
-      if (m === 'PUT' && !mine) followed.set(k, newest(k)), k.follows++
+      if (m === 'PUT' && !mine) followed.set(k, Math.max(0, ...posts.filter(p => p.kol === k).flatMap(p => p.videos).map(v => v.ready_at ?? 0))), k.follows++ // U3
       if (m === 'DELETE' && mine) followed.delete(k), k.follows--
       return
     }

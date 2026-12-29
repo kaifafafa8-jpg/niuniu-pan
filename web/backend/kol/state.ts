@@ -54,6 +54,6 @@ export function lacks(p: KolPost): string {
 // There is something that he may send in, now or once nothing is missing. A post that was online once needs a change for it.
 export const unsent = (p: KolPost) => !p.sent_at && (!p.live || !p.nothing || p.uploading)
 // Next to a grey button.
-export const why = (p: KolPost) => (unsent(p) && lacks(p)) || (!p.sent_at && latest(p).status === 2 ? '短片处理好以后才能编辑。' : '')
+export const why = (p: KolPost) => (unsent(p) ? lacks(p) : '') + (!p.sent_at && latest(p).status === 2 ? '短片处理好以后才能编辑。' : '')
 // Something changes without the KOL: the page has to read it again to see it.
 export const moving = (p: KolPost) => p.uploading || p.processing || underway(p)

@@ -34,10 +34,10 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
   async function remove(p: KolPost, after?: () => unknown) {
     const n = Object.values(p.videos).reduce((sum, n) => sum + n)
     if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
-    await act(async () => {
-      await del(`/posts/${p.id}`)
-      stop(`post:${p.version}:`)
+    await act(() => {
+      stop(`post:${p.version}:`) // first: the answer to the delete may get lost
       stop(`video:${p.id}:`)
+      return del(`/posts/${p.id}`)
     }, '已删除。', '没有删除：这条帖子刚有变化。', after)
   }
 

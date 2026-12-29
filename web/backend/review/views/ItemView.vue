@@ -96,7 +96,8 @@ const judge = (grade: number) => early() || !mayPass.value || emit('verdict', { 
 const toggle = (v: Video) => early() || !markable(v) || (why(v) ? mark(v, null) : ask(v))
 
 function digit(n: number) {
-  if (asking.value) return n === 6 ? write() : answer(reasons[n - 1])
+  // While he writes his own reason, the numbered ones are not on the screen.
+  if (asking.value) return own.value !== null || (n === 6 ? write() : answer(reasons[n - 1]))
   if (desk && n < 5) n === 4 ? ask() : judge(n)
 }
 keys({
@@ -119,8 +120,8 @@ function count(list: { change: string | null }[], gone: number) {
 }
 // What is different from the last verdict: in the post itself, and in all.
 const inPost = computed(() => {
-  const pictures = count(item.pictures, item.pictures_gone)
-  return [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, item.film?.change === 'new' && '短片'].filter(Boolean)
+  const pictures = count(item.pictures, item.pictures_gone), films = count(item.film ? [item.film] : [], item.films_gone)
+  return [item.text_before !== null && '正文', pictures && `图片 ${pictures}`, films && `短片 ${films}`].filter(Boolean)
 })
 const changes = computed(() => {
   const videos = count(item.videos, item.videos_gone.length)

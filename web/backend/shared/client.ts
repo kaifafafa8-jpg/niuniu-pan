@@ -48,19 +48,23 @@ const pagePath = (path: string, cursor: string | null) =>
   `${path}${path.includes('?') ? '&' : '?'}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 
 // newest makes a function that reads and shows the answer. Reads may overlap (a poll tick and an action) and answer out of
-// order: only the one begun last is shown, and whoever waits for an earlier one waits for that.
+// order: only the one begun last is shown, and whoever waits for an earlier one waits for that. An answer takes back
+// the error of the read before it.
 export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: (answer: T) => void, error: Ref<string>) {
   let seq = 0
   let latest = Promise.resolve()
+  let failed = ''
   async function go(n: number): Promise<void> {
     const overtaken = () => n !== seq
     try {
       const answer = await read(overtaken)
       if (overtaken()) return latest
       show(answer)
+      if (error.value === failed) error.value = ''
+      failed = ''
     } catch (e) {
       if (overtaken()) return latest
-      error.value = errorText(e)
+      error.value = failed = errorText(e)
     }
   }
   return () => (latest = go(++seq))
@@ -69,7 +73,7 @@ export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: 
 // pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen, so polling
 // and actions refresh what is seen; again starts over, after a change of what path asks for.
 export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>) {
-  const more = ref(false)
+  const more = ref<boolean>() // undefined before the first answer
   let pages = 1
   const load = newest(async overtaken => {
     const out: T[] = []
