@@ -238,18 +238,22 @@ test('Rule_LateAnswers_页签上的数字没有读到_列表说着', async ({ pa
   await expect(page.getByText('网络错误，请重试')).toBeVisible()
 })
 
-test('Rule_LateAnswers_改名还没有回音时续传选错了文件_改名成功以后还说着', async ({ page, api }) => {
+test('Rule_LateAnswers_改名还没有回音时续传选错了文件_改名成功以后还说着_选对了收回', async ({ page, api }) => {
   api.set({ videos: { 11: 1 } })
   await open(page)
   await button(page, '改文件夹名字').click()
   await page.getByRole('dialog').getByRole('textbox').fill('冬天')
   const release = await hold(api, () => page.getByRole('dialog').getByRole('textbox').press('Enter'))
-  await page.locator('label', { hasText: '续传' }).locator('input').setInputFiles({ name: '别的.mp4', mimeType: 'video/mp4', buffer: Buffer.from('xx') })
+  const pick = (name: string, content: string) =>
+    page.locator('label', { hasText: '续传' }).locator('input').setInputFiles({ name, mimeType: 'video/mp4', buffer: Buffer.from(content) })
+  await pick('别的.mp4', 'xx')
   const wrong = page.getByText('「别的.mp4」不是这个视频原来的文件')
   await expect(wrong).toBeVisible()
   release()
   await expect(button(page, '置顶')).toBeEnabled() // the page shows what came of it
   await expect(wrong).toBeVisible()
+  await pick('原来的.mp4', 'x')
+  await expect(wrong).toBeHidden()
 })
 
 test('Rule_LateAnswers_保存还没有回音时_编辑框关不掉', async ({ page, api }) => {

@@ -465,7 +465,7 @@ ossutil sync /data/backup/restore/ "oss://<新的静态桶>/" --cache-control "p
 
 三个入口各自部署在 `https://kol.backend/`、`https://review.backend/`、`https://admin.backend/`，每个后台的接口只在自己的域名上，只接受自己这个来源：浏览器本地存储互相隔离，一个后台的凭证另一个读不到。
 
-端到端测试有两个文件，只测存在于页面里、后端测不到的规则：审核后台的 `held.spec.ts`（结论先留在页面里 10 秒、换下一条的时机、双击只算一次），KOL 后台的 `kol.spec.ts`（状态和文件夹两栏写什么、什么时候能点哪个按钮、应答晚到或丢了时怎么办）。其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
+端到端测试有三个文件，只测存在于页面里、后端测不到的规则：审核后台的 `held.spec.ts`（结论先留在页面里 10 秒、换下一条的时机、双击只算一次），KOL 后台的 `kol.spec.ts`（状态和文件夹两栏写什么、什么时候能点哪个按钮、应答晚到或丢了时怎么办），管理后台的 `admin.spec.ts`（操作没有成功的提示不会被重读冲掉）。其余规则都在服务器上，由 Go 测试覆盖；页面长什么样由人验收。
 
 ```sh
 npx playwright install --with-deps chromium

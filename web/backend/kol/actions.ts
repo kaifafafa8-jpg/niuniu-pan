@@ -23,8 +23,8 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
       failed = invalid && e instanceof ApiError && e.code === 'INVALID_STATE' ? invalid : errorText(e)
     }
     await (failed ? load : after)()
-    if (!failed) said.value = done // now that the page shows it, see sent
     if (failed) error.value = failed
+    else said.value = done // now that the page shows it, see sent
     busy.value = false
   }
   const submit = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: true, from: p.version }), '已提交审核。', '没有提交：这条帖子刚有变化，请看一眼再提交。')
