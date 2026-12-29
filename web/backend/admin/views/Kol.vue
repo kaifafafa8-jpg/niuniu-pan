@@ -108,7 +108,7 @@ const stop = (stopped: boolean) => act(() => api('PUT', `/kols/${id}/stopped`, {
       <label class="choice"><input v-model="hide" type="radio" :value="false" />他已经发布的帖子照常显示</label><br />
       <label class="choice"><input v-model="hide" type="radio" :value="true" />他的帖子一起隐藏</label>
     </p>
-    <p class="muted">不管选哪个，已经存过他内容的用户都照常能看。</p>
+    <p class="muted">不管选哪个，保存过他内容的用户都照常能看。</p>
     <p class="row"><button class="primary" @click="stopping!.close(), stop(true)">停用</button><button @click="stopping!.close()">取消</button></p>
   </dialog>
   <LoginCard v-if="login" :login="login" @close="login = undefined" />

@@ -137,7 +137,7 @@ const time = computed(() => {
 })
 // What the red button does, for this one. At the desk only what was sent in is refused, and what is online stays.
 const no = computed(() => {
-  if (!desk) return `谁都看不到${item.saves ? `，存过的 ${item.saves} 人也一样` : ''}`
+  if (!desk) return `谁都看不到${item.saves ? `，保存过的 ${item.saves} 人也一样` : ''}`
   if (item.online) return item.hidden ? '帖子照旧隐藏' : '用户继续看旧版'
   return item.down_reason ? '帖子仍然下架' : '用户看不到，KOL 看到原因'
 })
