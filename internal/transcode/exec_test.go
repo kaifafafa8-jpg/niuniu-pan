@@ -117,10 +117,6 @@ func TestSandboxEmptyEnvironment(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("env in sandbox = %q %v", out, err)
 	}
-	out, err = sandbox{}.run(context.Background(), time.Minute, "/usr/bin/env")
-	if err != nil || strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("env in sandbox = %q %v", out, err)
-	}
 	start := time.Now()
 	if _, err := (sandbox{}).run(context.Background(), 100*time.Millisecond, "/bin/sh", "-c", "sleep 30 & wait"); err == nil {
 		t.Fatal("timeout not enforced")
