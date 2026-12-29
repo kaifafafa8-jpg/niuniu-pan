@@ -5,7 +5,7 @@ import { api, newest, pager, poll } from '../../shared/client'
 import { time } from '../../shared/format'
 import { active } from '../../shared/upload'
 import { actions } from '../actions'
-import { count, moving, ofPost, ofVideos, seen } from '../state'
+import { moving, ofPost, ofVideos, online, why } from '../state'
 import { latest, lists, type Counts, type KolPost, type List } from '../types'
 import Home from './Home.vue'
 import PostActions from './PostActions.vue'
@@ -26,7 +26,7 @@ const counts = ref<Counts>()
 const posts = ref<KolPost[]>([])
 const shown = ref<List>() // the list that posts are from
 
-const on = actions(() => load(), () => [counts.value?.waiting, ...posts.value.map(p => p.sent_at)].join())
+const on = actions(() => load(), () => [counts.value?.waiting.count, ...posts.value.map(p => p.sent_at)].join())
 const { said, error, act } = on
 const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, error)
 const { more, next } = rows
@@ -37,12 +37,9 @@ async function load() {
 // Without a list in the address, the first one that has something in it: they stand in the order a post goes through them.
 async function first() {
   await readCounts()
-  if (!list.value && route.path === '/posts') await router.replace({ query: { list: names.find(n => counts.value?.[n]) ?? 'draft' } })
+  if (!list.value && route.path === '/posts') await router.replace({ query: { list: names.find(n => counts.value?.[n].count) ?? 'draft' } })
 }
-watch(posts, read => {
-  seen(read)
-  shown.value = list.value
-})
+watch(posts, () => (shown.value = list.value))
 watch(list, (now, before) => {
   if (!now) return first()
   if (before) said.value = ''
@@ -60,12 +57,10 @@ async function saved(text: string) {
   await act(async () => {}, text)
 }
 
-// Something in this list was turned down or could not be processed, and nobody tells the KOL.
-const alert = (n: List) => n !== 'rejected' && counts.value?.[`${n}_alert`]
 const home = ref(false)
 
 // Of a post that is online, what users see; of any other, what was saved last.
-const content = (p: KolPost) => (p.published_at ? p : latest(p))
+const content = (p: KolPost) => (online(p) ? p.live! : latest(p))
 const short = (text: string) => (text.length > 80 ? `${text.slice(0, 80)}…` : text)
 const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejected: null, published: p.published_at, hidden: p.published_at }[p.list])
 </script>
@@ -82,8 +77,7 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
 
     <div class="tabs">
       <RouterLink v-for="n in names" :key="n" :to="{ query: { list: n } }" :class="{ on: n === list }">
-        {{ lists[n] }}<b v-if="counts?.[n]" :class="{ err: n === 'rejected' }">{{ counts[n] }}</b>
-        <i v-if="alert(n)" title="有内容要处理" />
+        {{ lists[n] }}<b v-if="counts?.[n].count">{{ counts[n].count }}</b><i v-if="counts?.[n].red" title="有内容要处理" />
       </RouterLink>
     </div>
     <template v-if="shown && shown === list">
@@ -100,8 +94,8 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
           </td>
           <td class="wrap text" style="white-space: pre-wrap"><span v-if="p.pinned" class="tag pin">置顶</span><RouterLink :to="`/posts/${p.id}`" :class="{ muted: !content(p).text }">{{ short(content(p).text) || '（没有正文）' }}</RouterLink></td>
           <td class="narrow folder">
-            <RouterLink :to="`/posts/${p.id}`">{{ p.folder_name }}</RouterLink><span class="muted">{{ count(p) ? ` · ${count(p)} 个视频` : '' }}</span>
-            <div v-for="line in ofVideos(p)" :key="line.text" class="note" :class="line.tone"><RouterLink :to="`/posts/${p.id}?tab=${line.tab}`">{{ line.text }}</RouterLink></div>
+            <RouterLink :to="`/posts/${p.id}`">{{ p.folder_name }}</RouterLink>
+            <div v-for="line in ofVideos(p)" :key="line.tab" :class="line.tone"><RouterLink :to="`/posts/${p.id}?tab=${line.tab}`">{{ line.text }}</RouterLink></div>
           </td>
           <td class="state">
             <div v-for="line in ofPost(p)" :key="line.text" :class="line.tone">{{ line.text }}</div>
@@ -109,6 +103,7 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
           <td v-if="words[shown].when" class="muted narrow">{{ at(p) }}</td>
           <td class="actions many">
             <PostActions :post="p" :on="on" @edit="form = { post: p }" />
+            <div class="muted note">{{ why(p) }}</div>
           </td>
         </tr>
       </table></div>

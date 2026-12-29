@@ -152,4 +152,9 @@ export function poll(load: () => Promise<void>, needed: () => boolean) {
   onUnmounted(() => clearInterval(timer))
 }
 
+// Goes with a request that makes something, and with the same request again after no answer came: the server makes only one.
+export const newKey = () => crypto.randomUUID().replaceAll('-', '')
+// Whatever was asked for may have happened all the same.
+export const unanswered = (e: unknown) => e instanceof ApiError && ['NETWORK', 'INTERNAL'].includes(e.code)
+
 export type Upload = { url: string; token: string; max_bytes: number; expires_at: string }

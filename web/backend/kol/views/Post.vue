@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, api, errorText, newest, pager, poll, remove as del, type Upload } from '../../shared/client'
+import { ApiError, api, errorText, newest, newKey, pager, poll, remove as del, unanswered, type Upload } from '../../shared/client'
 import { rename as askName, sure } from '../../shared/Ask.vue'
 import { bytes, duration, time } from '../../shared/format'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
 import { actions } from '../actions'
 import { dragSort } from '../dragsort'
-import { lacking, ofPost, seen, tabOf } from '../state'
-import { latest, tabs, type KolPost, type KolVideo, type Tab } from '../types'
+import { moving, ofPost, online, tabOf, tones, why } from '../state'
+import { tabs, type KolPost, type KolVideo, type Tab } from '../types'
 import Cover from './Cover.vue'
 import Look, { type Seen } from './Look.vue'
 import PostActions from './PostActions.vue'
@@ -28,18 +28,15 @@ const coverKey = (videoID: string) => `cover:${videoID}`
 const on = actions(() => load(), () => post.value?.sent_at)
 const { said, error, act } = on
 // Every page of them: the numbers on the tabs and the sorting need them all.
-const { all } = pager<KolVideo>(() => `/folders/${props.id}/videos`, videos, error)
-const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => {
-  seen([p])
-  post.value = p
-}, error)
+const { all } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos, error)
+const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => (post.value = p), error)
 const read = ref(false) // both, at least once
 async function load() {
   await Promise.all([all(), readPost()])
   read.value ||= !!post.value && !error.value
 }
 
-poll(load, () => videos.value.some(v => v.status === 2) || (!!post.value && latest(post.value).status === 2))
+poll(load, () => !!post.value && moving(post.value))
 watch(active, load) // includes uploads started before the KOL left this page and came back
 onMounted(load)
 
@@ -49,7 +46,7 @@ const route = useRoute()
 const router = useRouter()
 const names = Object.keys(tabs) as Tab[]
 const tab = computed(() => names.find(t => t === route.query.tab))
-const inTab = (t?: Tab) => videos.value.filter(v => tabOf(v, post.value) === t)
+const inTab = (t?: Tab) => videos.value.filter(v => post.value && tabOf(v, post.value) === t)
 const shown = computed(() => inTab(tab.value))
 const here = () => route.params.id === props.id // the KOL may have left while something was on its way
 watchEffect(() => {
@@ -57,14 +54,12 @@ watchEffect(() => {
   router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused', 'failed'] as const).find(t => inTab(t).length) ?? 'todo' } })
 })
 const go = (t: Tab) => void (here() && inTab(t).length && router.replace({ query: { tab: t } }))
-const none = { live: '还没有已发布的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。', failed: '没有处理失败的视频。' }
+const none = { live: '还没有已通过的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。', failed: '没有处理失败的视频。' }
 
-// The words of the list about the post, and why it cannot be sent in where that is about the videos.
+// What the list says of it; the list has a column for the time.
 const state = computed(() => {
-  if (!post.value) return []
-  const p = post.value, lines = ofPost(p), rest = lacking(p)
-  if (p.published_at && !p.sent_at && p.todo === 'nothing') lines[0].text += ` · 发布时间 ${time(p.published_at)}`
-  return rest ? [...lines, rest] : lines
+  const [first, ...rest] = ofPost(post.value!)
+  return online(post.value!) ? [{ ...first, text: `${first.text} · 发布时间 ${time(post.value!.published_at)}` }, ...rest] : [first, ...rest]
 })
 const hint = computed(() =>
   sorting.value ? (saving.value ? '保存中…' : '按住左侧把手拖动，松手即保存。用户看到的默认顺序就是这个顺序。')
@@ -78,7 +73,7 @@ function saved(text: string) {
 
 async function renameFolder() {
   const name = await askName('改文件夹名字', '文件夹名字', post.value!.folder_name, 64)
-  if (name) act(() => api('PATCH', `/folders/${props.id}`, { name }))
+  if (name) act(() => api('PATCH', `/posts/${props.id}`, { folder_name: name }))
 }
 
 // A finished upload leaves its video transcoding; show that at once rather than "上传未完成" until the
@@ -88,35 +83,42 @@ function uploaded(id: string) {
   if (v?.status === 1) v.status = 2
 }
 
-const status = (v: KolVideo): { text: string | null; tone?: string } =>
-  v.status === 6 ? { text: v.reason, tone: 'err' }
-    : v.status === 4 ? { text: '处理失败，需要重新上传', tone: 'err' }
-      : post.value?.sent_at ? { text: v.status === 2 ? '视频处理中' : '待审核', tone: 'wait' }
-        : v.status === 2 ? { text: '转码中' } : { text: '待提交审核', tone: 'todo' }
+const words = (v: KolVideo) =>
+  v.status === 6 ? v.reason : v.status === 4 ? '处理失败，需要重新上传' : `${tabs[tabOf(v, post.value!)]}${v.status === 2 ? '（处理中）' : ''}`
+
+// Files whose video may or may not have been made: no answer came back. Their keys make it safe to ask again.
+type Picked = { file: File; key: string }
+const unsure = ref<Picked[]>([])
+
+function pick(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const files = [...(input.files ?? [])].map(file => ({ file, key: newKey() }))
+  input.value = ''
+  add(files)
+}
 
 // Every file gets its video record first, so all of them show up at once; the files then go up one
 // after another, because parallel multi-GB uploads only compete for the same uplink.
-async function pick(ev: Event) {
-  const input = ev.target as HTMLInputElement
-  const files = [...(input.files ?? [])]
-  input.value = ''
+async function add(files: Picked[]) {
   said.value = error.value = ''
   const queued: [string, File, Upload][] = []
-  for (const file of files) {
+  for (const { file, key: k } of files) {
     if (file.size > MAX) {
       error.value = `「${file.name}」超过 4GB，未上传`
       continue
     }
     try {
-      const r = await api<{ video: KolVideo; upload: Upload }>('POST', `/folders/${props.id}/videos`, {
-        title: file.name.slice(0, 128), size_bytes: file.size,
+      const { video, upload } = await api<{ video: KolVideo; upload: Upload | null }>('POST', `/posts/${props.id}/videos`, {
+        key: k, title: file.name.slice(0, 128), size_bytes: file.size,
       })
-      uploads.set(key(r.video.id), { percent: 0, error: null }) // queued
-      queued.push([r.video.id, file, r.upload])
+      if (!upload) continue // it is there already
+      uploads.set(key(video.id), { percent: 0, error: null }) // queued
+      queued.push([video.id, file, upload])
     } catch (e) {
       const code = e instanceof ApiError && e.code
-      error.value = code === 'INVALID_STATE' ? LOCKED : `「${file.name}」：${errorText(e)}`
       if (code === 'UNAUTHENTICATED') return // already sent to the login page
+      if (unanswered(e)) unsure.value.push({ file, key: k })
+      else error.value = code === 'INVALID_STATE' ? LOCKED : `「${file.name}」：${errorText(e)}`
       if (code === 'INVALID_STATE') break
     }
   }
@@ -200,7 +202,7 @@ async function saveOrder() {
   error.value = ''
   const moved = order.value.values()
   try {
-    await api('PUT', `/folders/${props.id}/video-order`, { video_ids: whole.map(v => (fixed(v) ? v : moved.next().value!).id) })
+    await api('PUT', `/posts/${props.id}/video-order`, { video_ids: whole.map(v => (fixed(v) ? v : moved.next().value!).id) })
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '文件夹里的视频有变化，已刷新，请重新调整' : errorText(e)
     await all()
@@ -229,8 +231,11 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
     </div>
     <p v-if="error" class="err" role="status">{{ error }}</p>
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
+    <p v-if="unsure.length" class="err" role="status">
+      {{ unsure.map(p => `「${p.file.name}」`).join('') }}没有传上去：网络或服务器出错了。 <button @click="add(unsure.splice(0))">重试</button>
+    </p>
     <template v-if="post">
-      <PostCard :post="post" :lines="state" @look="(items, at) => (look = { items, at })" />
+      <PostCard :post="post" :lines="state" :note="why(post)" @look="(items, at) => (look = { items, at })" />
       <div class="row folder">
         <span class="muted">文件夹</span><h3>{{ post.folder_name }}</h3>
         <button @click="renameFolder">改文件夹名字</button>
@@ -255,7 +260,7 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
         </span>
         <Cover :url="v.cover_url" small />
         <span class="title">{{ v.title }}</span>
-        <span class="muted">{{ tabs[tabOf(v, post)] }}</span>
+        <span class="muted">{{ tabs[tabOf(v, post!)] }}</span>
       </li>
     </ol>
     <template v-else-if="read && tab">
@@ -278,15 +283,15 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
           </td>
           <td class="wrap">{{ v.title }}</td>
           <td v-if="tab !== 'live'" class="narrow">
+            <div :class="tones[tab]">{{ words(v) }}</div>
             <template v-if="uploads.get(key(v.id))?.error === null">
               <progress max="100" :value="uploads.get(key(v.id))!.percent" /> {{ uploads.get(key(v.id))!.percent }}%
             </template>
             <template v-else-if="v.status === 1">
-              <div class="err">{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
+              <div>{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
               <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
               <div class="muted note">续传不了就删除后重新上传</div>
             </template>
-            <span v-else :class="status(v).tone">{{ status(v).text }}</span>
           </td>
           <td>{{ duration(v.duration_sec) }}</td>
           <td>{{ bytes(v.size_bytes) }}</td>

@@ -1,8 +1,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { sure } from '../shared/Ask.vue'
-import { ApiError, api, errorText } from '../shared/client'
+import { ApiError, api, errorText, remove as del } from '../shared/client'
 import { cancel as stop } from '../shared/upload'
-import { count } from './state'
 import type { KolPost } from './types'
 
 // What the KOL does with a post, in the list and on its page, and the line at the top that says what came of it. load:
@@ -29,14 +28,14 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
     busy.value = false
   }
   const submit = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: true, from: p.version }), '已提交审核。', '没有提交：这条帖子刚有变化，请看一眼再提交。')
-  const cancel = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: false }), '已取消送审。', '这条已经不在等审核了。')
+  const cancel = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: false }), '这条帖子不在等审核了。') // cancelled, or judged a moment before
   const setHidden = (p: KolPost, hidden: boolean) => act(() => api('PUT', `/posts/${p.id}/hidden`, { hidden }))
   const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
   async function remove(p: KolPost, after?: () => unknown) {
-    const n = count(p)
+    const n = Object.values(p.videos).reduce((sum, n) => sum + n)
     if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
     await act(async () => {
-      await api('DELETE', `/posts/${p.id}`)
+      await del(`/posts/${p.id}`)
       stop(`post:${p.version}:`)
       stop(`video:${p.id}:`)
     }, '已删除。', '没有删除：这条帖子刚有变化。', after)

@@ -1,83 +1,59 @@
-import { reactive } from 'vue'
 import { uploads } from '../shared/upload'
-import { latest, lists, type KolPost, type KolVideo, type Tab } from './types'
+import { latest, lists, tabs, type KolPost, type KolVideo, type Tab } from './types'
 
-// What the KOL reads about a post, in the list and on its page. One column speaks of the post, the other of its videos.
-// The server says why it cannot be sent in (todo); only this page knows whether it is sending the missing files itself.
-// Red (err): turned down or broken. Blue (todo): waits for a click on 提交审核. Green (wait): sent in, waits for a reviewer.
-// Black: nothing to do, or not yet.
-export type Line = { text: string; tone?: 'err' | 'todo' | 'wait' }
+// What the KOL reads about a post, made from what the server says of it. Red (err): refused or broken. Blue (todo): waits for
+// a click on 提交审核. Green (wait): sent in. Black: nothing to do.
+type Tone = 'err' | 'todo' | 'wait'
+export type Line = { text: string; tone?: Tone }
 
-const sending = (prefix: string) => [...uploads].filter(([key, up]) => key.startsWith(prefix) && !up.error).map(([, up]) => up)
-// As it was when the post was read: after an upload has ended, its post looks unfinished until it is read again.
-const here = reactive(new Map<string, { media: boolean; videos: number }>())
-export const seen = (posts: KolPost[]) => posts.forEach(p =>
-  here.set(p.id, { media: sending(`post:${p.version}:`).length > 0, videos: sending(`video:${p.id}:`).length }))
+export const online = (p: KolPost) => p.list === 'published' || p.list === 'hidden'
+// Sent in, and no reviewer has it: something is still being processed, or nothing is left to judge and the system is about to
+// take the post back.
+const underway = (p: KolPost) => !!p.sent_at && (p.processing || p.own_failed || p.nothing)
+const own = (p: KolPost) => (latest(p).media_type === 2 ? '短片' : '图片')
 
-// The files of the post itself are on their way or being processed: a version saved now would lose them.
-export const busy = (p: KolPost) => latest(p).status === 2 || (latest(p).status === 1 && !!here.get(p.id)?.media)
-
-function files(p: KolPost): Line | null {
-  const { status, media_type, image_small_urls } = latest(p), film = media_type === 2
-  if (status === 2) return p.sent_at ? { text: '帖子的视频处理中，转好后开始审核', tone: 'wait' } : { text: '帖子的视频处理中，转好后才能编辑' }
-  if (p.todo !== 'media') return null
-  if (busy(p)) {
-    const mine = sending(`post:${p.version}:`)
-    const percent = mine.length ? mine.reduce((sum, up) => sum + up.percent, 0) / mine.length : 100
-    return { text: `${film ? '视频' : '图片'}上传中 ${Math.floor(percent)}%，传完再编辑` }
-  }
-  // Once one file is refused, the others only get 上传已失效.
-  const errors = [...uploads].flatMap(([key, up]) => (key.startsWith(`post:${p.version}:`) && up.error) || [])
-  const why = errors.find(e => e !== '上传已失效') ?? errors[0]
-  const what = film ? '视频没传好' : `有 ${image_small_urls.filter(url => !url).length} 张图片没传好`
-  return { text: `${why ? `${why}。` : ''}${what}。点“编辑”重新选。`, tone: 'err' }
-}
-
-// What the reviewers said about the post, and about the last change of it.
-export const refusals = (p: KolPost): Line[] => [
-  ...(p.status === 7 ? [{ text: `${p.was_live ? '已下架' : '未通过'}：${p.reason}`, tone: 'err' as const }] : []),
-  ...(p.draft?.reason ? [{ text: `修改没通过：${p.draft.reason}`, tone: 'err' as const }] : []),
-]
-
-// Of the post alone: new videos are no change of it.
+// The column 状态 speaks of the post alone.
 export function ofPost(p: KolPost): Line[] {
-  const [no] = refusals(p), own = files(p), after = p.list === 'hidden' ? '，通过后恢复显示' : ''
-  const out: Line[] = p.list === 'rejected' ? [no] : [{ text: lists[p.list], tone: p.list === 'waiting' ? 'wait' : undefined }]
-  if (p.list === 'waiting' && p.was_live) out.push(no)
-  if (p.published_at && p.draft) out.push(p.sent_at ? { text: `修改待审核${after}`, tone: 'wait' } : no ?? { text: `有未提交的修改${after}`, tone: 'todo' })
-  if (own) out.push(own)
+  const out: Line[] = p.list === 'rejected' ? [] : [{ text: lists[p.list], tone: p.list === 'waiting' ? 'wait' : undefined }]
+  if (p.down_reason) out.push({ text: `已下架：${p.down_reason}`, tone: 'err' })
+  if (p.sent_at) return [...out, { text: underway(p) ? '处理中' : online(p) ? '修改待审核' : '排队中', tone: 'wait' }]
+  if (p.reason) out.push({ text: `${online(p) ? '修改' : ''}未通过：${p.reason}`, tone: 'err' })
+  if (p.own_failed) out.push({ text: `${own(p)}处理失败`, tone: 'err' })
+  if (online(p) && p.draft && !p.reason && !p.own_failed) out.push({ text: '有未提交的修改', tone: 'todo' })
   return out
 }
 
-// Of the videos: what they lack, or what the reviewers wait for.
-export function lacking(p: KolPost): Line | null {
-  const { uploading, processing, failed, refused } = p.videos
-  if (p.sent_at) return processing ? { text: `${processing} 个视频处理中，转好后开始审核`, tone: 'wait' } : null
-  if (p.todo === 'video_uploading') {
-    const lost = uploading - (here.get(p.id)?.videos ?? 0)
-    return lost > 0 ? { text: `${lost} 个视频没传完，续传或删除后才能提交。`, tone: 'err' } : { text: `${uploading} 个视频还在上传，传完就能提交。` }
-  }
-  if (p.todo === 'no_video') return { text: refused + failed ? '没有能提交的视频，至少再传 1 个。' : '还没有视频，至少传 1 个。' }
-  return null
-}
-
-// tab: where on the page of the folder these videos are.
+// The column 文件夹 speaks of the videos alone. tab: where on the page of the post they are.
+export const tones: Record<Tab, Tone | undefined> = { live: undefined, todo: 'todo', waiting: 'wait', refused: 'err', failed: 'err' }
 export function ofVideos(p: KolPost): (Line & { tab: Tab })[] {
-  const { processing, fresh, failed, refused } = p.videos, n = processing + fresh, tab = p.sent_at ? 'waiting' : 'todo', rest = lacking(p)
-  return [
-    ...(n ? [p.sent_at ? { text: `有 ${n} 个视频待审核`, tone: 'wait', tab } as const : { text: `有 ${n} 个视频待提交审核`, tone: 'todo', tab } as const] : []),
-    ...(rest ? [{ ...rest, tab } as const] : []),
-    ...(failed ? [{ text: `${failed} 个视频处理失败，需要重新上传`, tone: 'err', tab: 'failed' } as const] : []),
-    ...(refused ? [{ text: `有 ${refused} 个未通过视频`, tone: 'err', tab: 'refused' } as const] : []),
-  ]
+  const { uploading, processing, fresh, live, refused, failed } = p.videos
+  const n = { live, [p.sent_at ? 'waiting' : 'todo']: uploading + processing + fresh, refused, failed } as Partial<Record<Tab, number>>
+  return (Object.keys(tabs) as Tab[]).filter(tab => n[tab]).map(tab => ({ tab, text: `${tabs[tab]} ${n[tab]}`, tone: tones[tab] }))
 }
+export const tabOf = (v: KolVideo, p: KolPost): Tab =>
+  ({ 3: 'live', 4: 'failed', 6: 'refused' } as Record<number, Tab>)[v.status] ?? (p.sent_at ? 'waiting' : 'todo')
 
-export const tabOf = (v: KolVideo, p?: KolPost): Tab =>
-  v.status === 3 ? 'live' : v.status === 6 ? 'refused' : v.status === 4 ? 'failed' : p?.sent_at && [2, 5].includes(v.status) ? 'waiting' : 'todo'
+// Only this page knows what it is uploading itself.
+const sending = (prefix: string) => [...uploads].filter(([key, up]) => key.startsWith(prefix) && !up.error).map(([, up]) => up.percent)
+// The files of the post are on their way, or its film is being processed: a version saved now would lose them.
+export const busy = (p: KolPost) => latest(p).status === 2 || sending(`post:${p.version}:`).length > 0
 
-export const count = (p: KolPost) => Object.values(p.videos).reduce((sum, n) => sum + n)
-
-// Whether there is something new that the KOL may send in, now or once nothing is missing.
-export const unsent = (p: KolPost) => !p.sent_at && p.todo !== 'nothing'
-// Files are on their way or being processed: the page has to read it again to see the end.
-export const moving = (p: KolPost) => [1, 2].includes(latest(p).status) || p.videos.uploading + p.videos.processing > 0
+// Why it cannot be sent in yet, '' when it can.
+export function lacks(p: KolPost): string {
+  const files = `post:${p.version}:`, mine = sending(files)
+  if (mine.length) return `${own(p)}上传中 ${Math.floor(mine.reduce((a, b) => a + b) / mine.length)}%，传完才能编辑和提交。`
+  const { status, image_small_urls } = latest(p)
+  if (status === 1 || status === 3) {
+    const error = [...uploads].find(([key]) => key.startsWith(files))?.[1].error
+    const lost = own(p) === '短片' ? '短片' : `${image_small_urls.filter(url => !url).length} 张图片`
+    return `${error ? `${error}。` : ''}${lost}没传${status === 1 ? '完' : '好'}，点“编辑”重新选。`
+  }
+  if (p.uploading) return '有视频还没传完：传完它，或者删掉它，才能提交。'
+  return p.nothing ? '至少要有 1 个视频（红色的不算）。' : ''
+}
+// There is something that he may send in, now or once nothing is missing. A post that was online once needs a change for it.
+export const unsent = (p: KolPost) => !p.sent_at && (!p.live || !p.nothing || p.uploading)
+// Next to a grey button.
+export const why = (p: KolPost) => (unsent(p) && lacks(p)) || (!p.sent_at && latest(p).status === 2 ? '短片处理好以后才能编辑。' : '')
+// Something changes without the KOL: the page has to read it again to see it.
+export const moving = (p: KolPost) => p.uploading || p.processing || underway(p)

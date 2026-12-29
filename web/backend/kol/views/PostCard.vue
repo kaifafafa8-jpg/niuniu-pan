@@ -4,18 +4,18 @@ import { busy, type Line } from '../state'
 import { latest, type KolPost } from '../types'
 import type { Seen } from './Look.vue'
 
-// What the KOL wrote. lines: how it stands with it.
-const { post, lines } = defineProps<{ post: KolPost; lines: Line[] }>()
+// What the KOL wrote. lines: how it stands with it. note: what the KOL has to do or wait for before he can go on.
+const { post, lines, note } = defineProps<{ post: KolPost; lines: Line[]; note: string }>()
 const emit = defineEmits<{ look: [items: Seen[], at: number] }>()
 
-// While a change is not online yet there are two of it: what was saved last, and what users see.
-const both = computed(() => !!post.published_at && !!post.draft)
+// While a change has not passed yet there are two of it: what was saved last, and what users see.
+const both = computed(() => !!post.live && !!post.draft)
 const live = ref(false)
-const c = computed(() => (both.value && live.value ? post : latest(post)))
+const c = computed(() => (live.value && post.live) || latest(post))
 watch(() => post.version, () => (live.value = false)) // saved: what he has just written, not what it will replace
 
 const one = computed(() => c.value.media_type === 2 || c.value.image_small_urls.length === 1)
-const gap = computed(() => (c.value.status === 2 ? '处理中' : busy(post) ? '上传中' : '没传好'))
+const gap = computed(() => (c.value.status === 2 ? '处理中' : busy(post) ? '上传中' : c.value.status === 1 ? '没传完' : '没传好'))
 const seen = computed<Seen[]>(() => c.value.media_type === 2 ? [{ film: c.value.video_url! }]
   : c.value.image_small_urls.flatMap((small, i) => (small ? [{ picture: small, large: c.value.image_urls[i] }] : [])))
 
@@ -33,9 +33,10 @@ watch([() => post.version, live, () => c.value.text], () => {
 <template>
   <div class="post">
     <div v-for="(line, i) in lines" :key="i" :class="line.tone">{{ line.text }}</div>
+    <div v-if="note" class="muted">{{ note }}</div>
     <div v-if="both" class="choices" role="group" aria-label="看哪一版">
       <button :class="{ on: !live }" @click="live = false">修改版（未上线）</button>
-      <button :class="{ on: live }" @click="live = true">{{ post.list === 'hidden' ? '隐藏前的版本' : '线上版（用户看到的）' }}</button>
+      <button :class="{ on: live }" @click="live = true">线上版（用户看到的）</button>
     </div>
     <div class="body">
       <div v-if="c.media_type" class="shots" :class="{ one }">
@@ -45,7 +46,7 @@ watch([() => post.version, live, () => c.value.text], () => {
             <div v-else class="gap" :class="{ err: gap === '没传好' }">{{ gap }}</div>
           </template>
         </template>
-        <button v-else-if="c.video_url && c.status !== 2" aria-label="播放视频" @click="emit('look', seen, 0)">
+        <button v-else-if="c.video_url && c.status !== 2" aria-label="播放短片" @click="emit('look', seen, 0)">
           <video :src="c.video_url" muted playsinline preload="metadata" />
           <svg class="go" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" /></svg>
         </button>
