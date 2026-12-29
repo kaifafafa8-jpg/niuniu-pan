@@ -699,11 +699,22 @@ window.__WORLD__ = (function () {
     const s = String.fromCharCode(...new Uint8Array(await blob.slice(0, 12).arrayBuffer()))
     return s.startsWith('\xff\xd8\xff') || s.startsWith('\x89PNG') || (s.startsWith('RIFF') && s.slice(8, 12) === 'WEBP')
   }
+  // A film that was uploaded, as this browser plays it. Nothing if it cannot: then one of the samples is there instead.
+  async function filmed(blob) {
+    const film = Object.assign(document.createElement('video'), { src: URL.createObjectURL(blob), preload: 'auto' })
+    await new Promise(done => (film.onloadeddata = film.onerror = done))
+    const { src: url, videoWidth: width, videoHeight: height } = film
+    if (!width) return
+    const canvas = Object.assign(document.createElement('canvas'), { width, height })
+    canvas.getContext('2d').drawImage(film, 0, 0)
+    return { url, duration_sec: Math.ceil(film.duration), poster: canvas.toDataURL('image/jpeg'), size: [width, height] }
+  }
   async function arrived(token, blob) {
     const { kind, target } = uploads[token]
     const bad = blob.name.includes('失败') // stands for a film that cannot be processed
     if (kind === 'video') {
       target.status = 2
+      filmed(blob).then(own => Object.assign(target, own))
       return void setTimeout(() => (target.status = bad ? 4 : 5), 8000)
     }
     const picture = kind !== 'post' || target.v.type === 1
@@ -726,8 +737,9 @@ window.__WORLD__ = (function () {
       if (v.status === 1 && !v.files.includes(null)) v.status = 4
     } else {
       v.status = 2
-      setTimeout(() => {
-        if (!bad) v.files[0] = { key: url, url, poster: null, size: [640, 360] }
+      const own = filmed(blob)
+      setTimeout(async () => {
+        if (!bad) v.files[0] = { key: url, ...((await own) ?? short('steel')) }
         v.status = bad ? 3 : 4
       }, 5000)
     }
