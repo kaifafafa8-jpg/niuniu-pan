@@ -255,17 +255,25 @@ func TestRule_NoDeadlock(t *testing.T) {
 		"U3 follow":      func(p *post.Post) error { return discovers.Follow(ctx, fan, kol, e.now) },
 	}
 	transcoder := func() {
-		for table, steps := range map[string][2]int{"videos": {post.VideoProcessing, post.VideoFresh}, "versions": {post.Processing, post.Complete}} {
-			for from, to := range map[int]int{1: steps[0], steps[0]: steps[1]} {
-				rows, err := post.Each(ctx, testDB, `SELECT id FROM `+table+` WHERE status = ?`, []any{from}, func(rows *sql.Rows, id *uint64) error { return rows.Scan(id) })
-				for _, id := range rows {
-					if err == nil {
-						_, err = testDB.Exec(`UPDATE `+table+` SET status = ? WHERE id = ? AND status = ?`, to, *id, from)
-					}
+		for _, step := range []struct {
+			table string
+			from  int
+			set   string
+		}{
+			{"videos", post.VideoUploading, `status = 2`},
+			{"videos", post.VideoProcessing, `status = 5`},
+			{"versions", post.Uploading, `status = 2`},
+			{"versions", post.Processing, `status = 4, media = '[{"key": "k", "width": 1, "height": 1}]'`},
+		} {
+			rows, err := post.Each(ctx, testDB, `SELECT id FROM `+step.table+` WHERE status = ?`, []any{step.from},
+				func(rows *sql.Rows, id *uint64) error { return rows.Scan(id) })
+			for _, id := range rows {
+				if err == nil {
+					_, err = testDB.Exec(`UPDATE `+step.table+` SET `+step.set+` WHERE id = ? AND status = ?`, *id, step.from)
 				}
-				if err != nil {
-					t.Errorf("the transcoder: %v", err)
-				}
+			}
+			if err != nil {
+				t.Errorf("the transcoder: %v", err)
 			}
 		}
 	}
@@ -312,7 +320,8 @@ func TestRule_NoDeadlock(t *testing.T) {
 	if n := e.rows(`SELECT v.id FROM versions v WHERE v.id > ? AND NOT EXISTS (SELECT 1 FROM posts WHERE v.id IN (live_id, draft_id) AND id = v.post_id)`, before); n > 0 {
 		t.Errorf("%d versions that no post has", n)
 	}
-	if n := e.rows(`SELECT id FROM posts p WHERE kol_id = ? AND (SELECT COUNT(*) FROM versions WHERE id IN (p.live_id, p.draft_id)) <> (live_id IS NOT NULL) + (draft_id IS NOT NULL)`, kol); n > 0 {
+	if n := e.rows(`SELECT id FROM posts p WHERE kol_id = ?
+		AND (SELECT COUNT(*) FROM versions WHERE id IN (p.live_id, p.draft_id)) <> (live_id IS NOT NULL) + (draft_id IS NOT NULL)`, kol); n > 0 {
 		t.Errorf("%d posts without their version", n)
 	}
 	if n := e.rows(`SELECT id FROM videos WHERE kol_id = ? AND post_id NOT IN (SELECT id FROM posts)`, kol); n > 0 {
@@ -828,7 +837,8 @@ func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 }
 
 // The two writes that are about all videos of a post lock the post, its versions and its videos, each by primary key and
-// without the gaps.
+// without the gaps. MySQL also locks the end of a page before a row that begins the next one; ids only grow, so nobody waits
+// for that.
 func TestRule_VideoOrderLocksOnlyItsRows(t *testing.T) {
 	e := newEnv(t)
 	db, k := newFaultDB(t), e.newKol()
@@ -861,7 +871,8 @@ func TestRule_VideoOrderLocksOnlyItsRows(t *testing.T) {
 		db.setFault(func(query string, args []driver.NamedValue) (bool, error) {
 			if commit(query, args) {
 				locks, err := post.Each(context.Background(), testDB, `SELECT CONCAT(object_name, ' ', lock_data, IF(index_name = 'PRIMARY' AND lock_mode LIKE '%REC_NOT_GAP', '',
-						CONCAT(' ', index_name, ' ', lock_mode))) FROM performance_schema.data_locks WHERE lock_type = 'RECORD'`, nil,
+						CONCAT(' ', index_name, ' ', lock_mode))) FROM performance_schema.data_locks
+					WHERE object_schema = DATABASE() AND lock_type = 'RECORD' AND NOT (index_name = 'PRIMARY' AND lock_data = 'supremum pseudo-record')`, nil,
 					func(rows *sql.Rows, lock *string) error { return rows.Scan(lock) })
 				if err != nil {
 					t.Fatal(err)
