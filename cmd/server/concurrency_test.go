@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"maps"
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -500,5 +502,365 @@ func TestRule_NothingToSee(t *testing.T) {
 	s.expect(id, "", "", "card=text folder=first update dot")
 	if !s.dot(s.guest) {
 		t.Fatal("no red dot for who followed before the first video")
+	}
+}
+
+// A submission that nobody will ever be able to judge is as good as cancelled, and the minute's check cancels it. Only those.
+func TestRule_DeadSubmission(t *testing.T) {
+	s := newScene(t)
+	db := newFaultDB(t)
+	s.serve(db.DB)
+	film := func(id string, status int) {
+		s.exec(`UPDATE versions SET status = ? WHERE id = (SELECT draft_id FROM posts WHERE id = ?)`, status, id)
+	}
+	// Each is sent in with something that is still in work: all he sent in is a video, or a film along with a video that is ready.
+	video := func(id string) (string, func(status int)) {
+		v := s.addVideo(s.k, id, "v", post.VideoProcessing)
+		s.send(s.k, id)
+		return id, func(status int) { s.becomes(v, status) }
+	}
+	withFilm := func() (string, func(status int)) {
+		saved, _ := s.kolPost(s.k, "f", "text", 2, 1)
+		id := saved["id"].(string)
+		s.addVideo(s.k, id, "v", post.VideoFresh)
+		film(id, post.Processing)
+		s.send(s.k, id)
+		return id, func(status int) { film(id, status) }
+	}
+	for name, c := range map[string]struct {
+		make         func() (id string, becomes func(status int))
+		failed, done int
+		kol          string
+	}{
+		"nothing to judge, never online": {func() (string, func(int)) { return video(s.kolFolder(s.k, "f")) }, post.VideoFailed, post.VideoFresh,
+			"waiting red waiting nothing draft=text v:failed"},
+		"nothing to judge, online": {func() (string, func(int)) { id, _ := s.published(s.k, "old"); return video(id) }, post.VideoFailed, post.VideoFresh,
+			"published red waiting nothing live=text old:passed v:failed"},
+		"its own film is broken": {withFilm, post.Failed, post.Complete, "waiting red waiting own_failed draft=text v:fresh"},
+	} {
+		t.Log(name)
+		id, becomes := c.make()
+		processing := s.stored(testDB, id)
+		s.cancelDead()
+		s.is("still processing", s.stored(testDB, id), processing)
+		becomes(c.failed)
+		s.expect(id, c.kol, "-", "")
+		s.cancel(s.k, id)
+		cancelled := s.stored(testDB, id)
+		s.exec(`UPDATE posts SET sent_at = ? WHERE id = ?`, s.now, id)
+		s.cancelDead()
+		s.is("cancelled by the server", s.stored(testDB, id), cancelled)
+
+		// While the check waits for the post, a reviewer takes it down: now there is something to judge.
+		if s.post(s.k, id)["live"] != nil {
+			s.exec(`UPDATE posts SET sent_at = ? WHERE id = ?`, s.now, id)
+			beforeLock(db, func() { s.takeDown(id) })
+			s.cancelDead()
+			s.expect(id, "", "change text down=侵权 old:passed", "")
+		}
+
+		for range 10 { // the last step of the transcoder, the check and the KOL, all at once
+			for status, waits := range map[int]bool{c.failed: false, c.done: true} {
+				id, becomes := c.make()
+				race := []func(){func() { becomes(status) }, s.cancelDead, s.cancelDead}
+				if !waits {
+					race = append(race, func() { s.cancel(s.k, id) })
+				}
+				var wg sync.WaitGroup
+				for _, do := range race {
+					wg.Go(do)
+				}
+				wg.Wait()
+				s.cancelDead()
+				if s.post(s.k, id)["sent_at"] != nil != waits {
+					t.Fatalf("became %d: %v", status, s.post(s.k, id))
+				}
+			}
+		}
+	}
+
+	waiting, _ := video(s.kolFolder(s.k, "f"))
+	s.exec(`UPDATE videos SET status = ? WHERE post_id = ?`, post.VideoFresh, waiting)
+	before := s.stored(testDB, waiting)
+	s.exec(`UPDATE kols SET stopped = TRUE WHERE id = ?`, s.k.id)
+	s.cancelDead()
+	s.is("there is something to judge once the KOL is back", s.stored(testDB, waiting), before)
+}
+
+// Stopping a KOL writes his own row and nothing else.
+func TestAC88_StopTouchesNoPost(t *testing.T) {
+	s := newScene(t)
+	boss := s.newStaff("admin")
+	stop := func(k kolAccount, stopped bool) call {
+		return call{method: "PUT", path: "/api/v1/admin/kols/" + k.id + "/stopped", token: boss.token, body: map[string]any{"stopped": stopped, "hide_posts": stopped}}
+	}
+	online, _ := s.published(s.k, "v")
+	s.save(s.saver, online)
+	hidden, _ := s.published(s.k, "v")
+	s.hide(s.k, hidden, true)
+	down, _ := s.published(s.k, "v")
+	s.takeDown(down)
+	waiting := s.kolFolder(s.k, "f")
+	s.addVideo(s.k, waiting, "v", post.VideoFresh)
+	s.send(s.k, waiting)
+	posts := func() (all string) {
+		for _, id := range []string{online, hidden, down, waiting} {
+			all += s.stored(testDB, id)
+		}
+		return all
+	}
+	before := posts()
+	s.must(stop(s.k, true), http.StatusNoContent)
+	s.is("stopped", posts(), before)
+	s.is("the queue", s.queue(), "")
+	s.expect(online, "", "", "no card folder=v")
+	s.must(stop(s.k, false), http.StatusNoContent)
+	s.is("back", posts(), before)
+	s.is("the queue", s.queue(), waiting)
+	s.is("his page", ids(s.kolFeed(s.k), "id"), online)
+
+	for range 10 {
+		k := s.newKol()
+		id := s.kolFolder(k, "f")
+		s.addVideo(k, id, "v", post.VideoFresh)
+		s.send(k, id)
+		statuses, _ := s.atOnce(stop(k, true), s.judgeCall(id, 3))
+		live := map[int]int{http.StatusNoContent: 1, http.StatusConflict: 0}[statuses[1]]
+		if statuses[0] != http.StatusNoContent || s.rows(`SELECT id FROM posts WHERE id = ? AND live_id IS NOT NULL`, id) != live {
+			t.Fatalf("stopped %d, judged %d: %s", statuses[0], statuses[1], s.stored(testDB, id))
+		}
+		if feed := s.kolFeed(k); len(feed) > 0 {
+			t.Fatalf("judged %d: users see %v", statuses[1], feed)
+		}
+	}
+}
+
+// A pass that fails at any of its statements has done nothing. One that is done but whose answer is lost has put the new
+// version online, and deletes no file of it.
+func TestRule_LostVerdictAnswer(t *testing.T) {
+	e := newEnv(t)
+	db, k := newFaultDB(t), e.newKol()
+	e.serve(db.DB)
+	saved, _ := e.kolPost(k, "f", "old", 1, 2)
+	id := saved["id"].(string)
+	e.fill(id)
+	e.addVideo(k, id, "v", post.VideoFresh)
+	e.pass(k, id)
+	e.edit(k, id, "new", 1, []any{0, nil}) // one picture stays, another goes, a third comes
+	e.fill(id)
+	e.addVideo(k, id, "w", post.VideoFresh)
+	e.send(k, id)
+	verdict := e.judgeCall(id, 1)
+	state := func() string {
+		return e.stored(testDB, id) + e.text(`SELECT COUNT(*) FROM logs`) + strings.Join(e.static.Keys(""), " ")
+	}
+	before := state()
+	for n, last := 1, ""; last != "COMMIT"; n++ {
+		count := 0
+		db.setFault(func(query string, _ []driver.NamedValue) (bool, error) {
+			if count++; count != n {
+				return true, nil
+			}
+			last = query
+			return false, errConnLost
+		})
+		e.must(verdict, http.StatusInternalServerError)
+		if after := state(); after != before {
+			t.Fatalf("failed at %s:\n%s\nbefore it\n%s", last, after, before)
+		}
+	}
+
+	db.setFault(failOnce(commit, true))
+	e.must(verdict, http.StatusInternalServerError)
+	time.Sleep(50 * time.Millisecond) // for the files, which are deleted off the request
+	p := e.post(k, id)
+	if p["list"] != "published" || p["draft"] != nil || p["live"].(map[string]any)["text"] != "new" {
+		t.Fatalf("done, but the answer was lost: %v", p)
+	}
+	card := e.kolFeed(k)[0]
+	for _, address := range slices.Concat(card["image_urls"].([]any), card["image_small_urls"].([]any)) {
+		if e.picture(address) == nil {
+			t.Fatalf("%v is gone", address)
+		}
+	}
+	e.must(verdict, http.StatusConflict)
+}
+
+// Whatever comes in while a folder or the page of a KOL is being opened was either shown or is still marked as new; and
+// of two openings the later one counts, whichever is done first.
+func TestRule_UpdateMarkWhileOpening(t *testing.T) {
+	s := newScene(t)
+	db := newFaultDB(t)
+	s.serve(db.DB)
+	id, _ := s.published(s.k, "v")
+	s.save(s.saver, id)
+	comes := func() { // a new video
+		s.wait()
+		s.addVideo(s.k, id, "new", post.VideoFresh)
+		s.pass(s.k, id)
+	}
+	// before does something in the middle of a request, once: before its n-th statement, or the first that begins like this.
+	before := func(n int, begins string, do func()) (done *bool) {
+		count, done := 0, new(bool)
+		db.setFault(func(query string, _ []driver.NamedValue) (bool, error) {
+			if count++; !*done && (count == n || begins != "" && strings.HasPrefix(query, begins)) {
+				*done = true
+				do()
+			}
+			return true, nil
+		})
+		return done
+	}
+	marked := func() bool { return strings.Contains(s.usersSee(id), "update") }
+
+	for n := 1; ; n++ {
+		done := before(n, "", comes)
+		shown := len(s.open(s.saver, id))
+		if !*done {
+			break
+		}
+		if all := s.rows(`SELECT id FROM videos WHERE post_id = ?`, id); shown < all && !marked() {
+			t.Fatalf("a video came before statement %d: %d of %d shown, and no mark", n, shown, all)
+		}
+		s.open(s.saver, id)
+	}
+	before(0, "UPDATE follows", comes)
+	s.kolPage(s.fan, s.k)
+	if !s.dot(s.fan) {
+		t.Fatal("a video came while the page of the KOL was opened: no red dot")
+	}
+
+	before(0, "UPDATE user_saves", func() { comes(); s.open(s.saver, id) })
+	s.open(s.saver, id)
+	if marked() {
+		t.Fatal("he has opened the folder since the last video")
+	}
+	before(0, "UPDATE follows", func() { comes(); s.kolPage(s.fan, s.k) })
+	s.kolPage(s.fan, s.k)
+	if s.dot(s.fan) {
+		t.Fatal("he has opened the page of the KOL since the last video")
+	}
+}
+
+func TestRule_VideoOrderMustMatchFolder(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	id := e.kolFolder(k, "f")
+	v1, v2 := e.addVideo(k, id, "v1", post.VideoFresh), e.addVideo(k, id, "v2", post.VideoFailed)
+	elsewhere := e.addVideo(k, e.kolFolder(k, "g"), "v", post.VideoFresh)
+	before := e.stored(testDB, id)
+	refused := func(c call, status int, code, field string) {
+		t.Helper()
+		st, out := e.do(c)
+		expectErr(t, st, out, status, code)
+		if got, _ := out["error"].(map[string]any)["field"].(string); got != field {
+			t.Fatalf("%v: field %q, want %q", c.body, got, field)
+		}
+		if after := e.stored(testDB, id); after != before {
+			t.Fatalf("%v changed\n%s to\n%s", c.body, before, after)
+		}
+	}
+	for _, list := range [][]string{{}, {v2}, {v2, v2}, {v2, v1, v1}, {v2, elsewhere}, {v2, v1, elsewhere}, {v2, v1, "999999999"}} {
+		refused(orderCall(k, id, list...), http.StatusConflict, "INVALID_STATE", "")
+	}
+	for _, body := range []string{`{}`, `{"video_ids":null}`, `{"video_ids":"1,2"}`, `{"video_ids":[1,2]}`, `{"video_ids":["1",null]}`,
+		`{"video_ids":["1","x"]}`, `{"video_ids":["-1"]}`, `{"video_ids":{"a":"1"}}`} {
+		refused(kolCall(k, "PUT", "/posts/"+id+"/video-order", json.RawMessage(body)), http.StatusBadRequest, "INVALID_ARGUMENT", "video_ids")
+	}
+	refused(orderCall(e.newKol(), id, v2, v1), http.StatusNotFound, "NOT_FOUND", "")
+
+	e.must(orderCall(k, id, v2, v1), http.StatusNoContent)
+	if got := ids(e.list(k.token, "/api/v1/kol/posts/"+id+"/videos"), "id"); got != v2+","+v1 {
+		t.Fatalf("the order is %s", got)
+	}
+	e.must(orderCall(k, e.kolFolder(k, "empty"), []string{}...), http.StatusNoContent)
+}
+
+// The order fits 32KB, like a new post: about 2500 videos with ids of 10 digits.
+func TestRule_VideoOrderBodyLimit(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	id := e.kolFolder(k, "f")
+	big := make([]string, 2600)
+	for i := range big {
+		big[i] = strconv.Itoa(9_000_000_000 + i)
+	}
+	if out := e.must(orderCall(k, id, big...), http.StatusBadRequest); out["error"].(map[string]any)["field"] != "body" {
+		t.Fatalf("over 32KB: %v, want field body", out)
+	}
+	e.must(orderCall(k, id, big[:2500]...), http.StatusConflict) // it fits, and is out of date
+}
+
+// Two KOLs order the videos of neighbouring folders, and one adds to his, while the transcoder goes on with all of them.
+// Locked through the index on (post_id, position), which has a gap between the two folders, some of these would deadlock.
+func TestRule_VideoOrderNoDeadlock(t *testing.T) {
+	e := newEnv(t)
+	var loops []func()
+	for range 2 {
+		k := e.newKol()
+		id := e.kolFolder(k, "f")
+		var videos []string
+		for range 15 {
+			videos = append(videos, e.addVideo(k, id, "v", post.VideoUploading))
+		}
+		order := slices.Clone(videos)
+		loops = append(loops, func() {
+			slices.Reverse(order)
+			e.must(orderCall(k, id, order...), http.StatusNoContent)
+		}, func() {
+			for _, status := range []int{post.VideoProcessing, post.VideoUploading} {
+				e.exec(`UPDATE videos SET status = ? WHERE id = ? AND status <> ?`, status, videos[rand.IntN(len(videos))], status)
+			}
+		})
+	}
+	k := e.newKol()
+	id := e.kolFolder(k, "the next one")
+	loops = append(loops, func() { e.addVideo(k, id, "v", post.VideoProcessing) })
+	stop := meanwhile(loops...)
+	time.Sleep(3 * time.Second)
+	stop()
+}
+
+// A write locks its post, the post's versions and the videos that it changes, each by primary key and without the gaps, also
+// where a table is so small that MySQL would rather scan, and lock, all of it.
+func TestRule_VideoOrderLocksOnlyItsRows(t *testing.T) {
+	e := newEnv(t)
+	db, k := newFaultDB(t), e.newKol()
+	id, _ := e.published(k, "v")
+	other, _ := e.published(k, "v")
+	for range 10 { // the ids of the two folders take turns
+		e.addVideo(k, id, "v", post.VideoFresh)
+		e.addVideo(k, other, "v", post.VideoFresh)
+	}
+	e.edit(k, id, "x", 0, []any{})
+	e.exec(`ANALYZE TABLE posts, versions, videos`)
+	videos := strings.Split(e.text(`SELECT GROUP_CONCAT(id ORDER BY id DESC) FROM videos WHERE post_id = ?`, id), ",")
+	want := []string{"posts " + id}
+	for _, version := range strings.Split(e.text(`SELECT CONCAT(live_id, ',', draft_id) FROM posts WHERE id = ?`, id), ",") {
+		want = append(want, "versions "+version)
+	}
+	for _, video := range videos {
+		want = append(want, "videos "+video)
+	}
+	slices.Sort(want)
+
+	e.serve(db.DB)
+	var got []string
+	db.setFault(func(query string, args []driver.NamedValue) (bool, error) {
+		if commit(query, args) {
+			locks, err := post.Each(context.Background(), testDB, `SELECT CONCAT(object_name, ' ', lock_data, IF(index_name = 'PRIMARY' AND lock_mode LIKE '%REC_NOT_GAP', '', CONCAT(' ', index_name, ' ', lock_mode)))
+				FROM performance_schema.data_locks WHERE lock_type = 'RECORD'`, nil, func(rows *sql.Rows, lock *string) error { return rows.Scan(lock) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, lock := range locks {
+				got = append(got, *lock)
+			}
+		}
+		return true, nil
+	})
+	e.must(orderCall(k, id, videos...), http.StatusNoContent)
+	if slices.Sort(got); !slices.Equal(got, want) {
+		t.Fatalf("locked\n%q\nwant\n%q", got, want)
 	}
 }
