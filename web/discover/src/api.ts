@@ -38,7 +38,7 @@ export async function request<T>(method: string, path: string): Promise<T> {
 
 // Whom this user follows, in one place: for the row at the top of the feed and for the button of a KOL on every post
 // and on the KOL page. null until known, and then no button shows: a wrong 关注 would be tapped.
-// has_new: a post that the user has not seen, since the last visit to the KOL's page. Missing after a tap on 关注.
+// has_new: a video that became playable since the last visit to the KOL's page. Missing after a tap on 关注.
 export const followed = ref<readonly (Kol & { has_new?: boolean })[] | null>(null)
 export const follows = (id: string) => !!followed.value?.some(k => k.id === id)
 // Every list that loads anew asks too: a failure is made good by the same 重试 or pull, and a KOL's new name

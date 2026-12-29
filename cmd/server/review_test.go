@@ -1458,15 +1458,21 @@ func TestAC108_FollowDot(t *testing.T) {
 	later := func() { e.now = e.now.Add(time.Minute) }
 	expect("just followed", none)
 	later()
-	e.addVideo(old, "v", 5)
-	e.pass(k, old)
-	expect("a video added", none)
 	e.edit(k, old, "x", 0, 0)
 	e.pass(k, old)
 	expect("edited", none)
 	e.change(old, 0)
 	e.change(old, 3)
 	expect("taken down and put back", none)
+	e.change(old, 0)
+	e.pass(k, old)
+	expect("taken down and passed again", none)
+	added := e.addVideo(old, "v", 5)
+	expect("a video added", none)
+	e.pass(k, old)
+	expect("and passed", "k:true quiet:false")
+	e.kolDo(k, "DELETE", "/videos/"+added, nil, http.StatusNoContent)
+	expect("and deleted", none)
 
 	later()
 	f, _ := e.sent(quiet, "f")
@@ -1502,6 +1508,12 @@ func TestAC108_FollowDot(t *testing.T) {
 	later()
 	e.judge(h, 3)
 	expect("passed after the visit", "k:false quiet:true")
+	e.kolPage(quiet.id, token)
+	later()
+	i, _ := e.sent(quiet, "i")
+	e.judge(i, 0)
+	e.change(i, 3)
+	expect("turned down by mistake and put online", "k:false quiet:true")
 }
 
 // AC88: stopping a KOL with his posts leaves none before the users, however it meets a verdict.

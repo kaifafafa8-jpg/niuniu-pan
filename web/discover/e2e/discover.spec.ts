@@ -105,7 +105,7 @@ test('AC49_顶部横排已关注的人_后关注的在前_点击进主页', asyn
   await expect(app.locator('.profile h1')).toHaveText('山野厨房')
 })
 
-test('AC108_有新帖的人排在最前带红点_点开红点消失_重新加载名单才重排', async ({ page, app, api }) => {
+test('AC108_有新视频的人排在最前带红点_点开红点消失_重新加载名单才重排', async ({ page, app, api }) => {
   const [a, b, c, d] = ['山野厨房', '猫片研究所', '老周纪录片', '胶片日记'].map(name => kol(name))
   api.posts = [a, b, c, d].map(k => words(k, `${k.name}的帖子`))
   api.followed = [a, b, c, d]

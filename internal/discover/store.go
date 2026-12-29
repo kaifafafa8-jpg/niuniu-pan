@@ -119,14 +119,14 @@ type followRow struct {
 }
 
 // Follows lists every KOL the user follows, the last followed first. It is not paged: the page needs all of
-// them to draw each follow button, and there are only as many as KOLs were created by hand. New is a post that passed
-// since the user last opened the KOL's page, and is there now: it goes by the verdict, because the publish time may be
-// from before that visit. It has to be the first verdict on the post, or on one that was turned down before: not on an
-// edit, on videos added, or on the same folder posted once more (contract table verdicts).
+// them to draw each follow button, and there are only as many as KOLs were created by hand. New is a video that became
+// playable since the user last opened the KOL's page, in a post that is there now: what 有更新 is to those who saved the
+// folder. The verdicts only save reading all videos of the KOL (contract, known
+// concessions: a video let through on its own has none).
 func (s *Store) Follows(ctx context.Context, userID uint64) ([]followRow, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT k.id, k.name, k.avatar_key, EXISTS (SELECT 1 FROM verdicts v JOIN posts p ON p.folder_id = v.folder_id
-				WHERE v.kol_id = fo.kol_id AND v.created_at > fo.seen_at AND v.kind IN (1, 5) AND v.grade > 0 AND p.status = ?)
+		`SELECT k.id, k.name, k.avatar_key, EXISTS (SELECT 1 FROM verdicts d JOIN posts p ON p.folder_id = d.folder_id JOIN videos v ON v.folder_id = d.folder_id
+				WHERE d.kol_id = fo.kol_id AND d.created_at > fo.seen_at AND p.status = ? AND v.status = 3 AND v.ready_at > fo.seen_at)
 		 FROM follows fo JOIN kols k ON k.id = fo.kol_id
 		 WHERE fo.user_id = ? ORDER BY fo.created_at DESC, fo.kol_id DESC`, StatusPublished, userID)
 	if err != nil {
