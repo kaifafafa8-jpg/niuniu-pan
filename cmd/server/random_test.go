@@ -402,7 +402,7 @@ var randomWrites = []struct {
 	}},
 	{"R2 grade", 3, func(g *game, k *modelKol, p *modelPost) {
 		grade := 1 + g.IntN(3)
-		if g.deskTries(p.wasOnline(), "PUT", "/posts/"+p.id+"/grade", map[string]any{"grade": grade}) {
+		if g.deskTries(p.wasOnline() && p.Grade != grade, "PUT", "/posts/"+p.id+"/grade", map[string]any{"grade": grade}) {
 			p.Grade = grade
 		}
 	}},

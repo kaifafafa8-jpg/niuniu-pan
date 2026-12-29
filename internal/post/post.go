@@ -232,6 +232,7 @@ type Verdict struct {
 	Grade     int // 0: refused
 	Reason    *string
 	Text      string
+	MediaType int
 	Media     []string // the names of the post's files
 	Videos    []Seen
 	SentAt    time.Time

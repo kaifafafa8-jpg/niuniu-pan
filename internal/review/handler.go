@@ -121,6 +121,7 @@ type item struct {
 	Rejected     *rejected         `json:"rejected"`
 	TextBefore   *string           `json:"text_before"`
 	PicturesGone int               `json:"pictures_gone"`
+	FilmsGone    int               `json:"films_gone"`
 	VideosGone   []string          `json:"videos_gone"`
 	Refusal      *refusal          `json:"refusal"`
 }
@@ -182,9 +183,13 @@ func (h *Handler) QueueItem(w http.ResponseWriter, r *http.Request) {
 		if s.last.Text != out.Text {
 			out.TextBefore = &s.last.Text
 		}
+		gone := &out.PicturesGone
+		if s.last.MediaType == media.PostVideo {
+			gone = &out.FilmsGone
+		}
 		for _, key := range s.last.Media {
 			if !slices.Contains(s.W().Media.Keys(), key) {
-				out.PicturesGone++
+				*gone++
 			}
 		}
 		for _, was := range s.last.Videos {

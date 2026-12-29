@@ -30,44 +30,44 @@ func allCases(t *testing.T) map[string]func(s *scene) {
 	return all
 }
 
-// Every number of the list has a test here or, for what only a page does, in web/backend/e2e; and no test has a number that
-// is not in the list.
+// Every number of the list is played here, but for three that are of the desk's page alone: those are in web/backend/e2e. No
+// test has a number that is not in the list.
 func TestRule_EveryCaseTested(t *testing.T) {
-	list, err := os.ReadFile("../../docs/cases.md")
-	if err != nil {
-		t.Fatal(err)
+	numbers := func(path, pattern string) (out []string) {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(pattern).FindAllStringSubmatch(string(text), -1) {
+			out = append(out, m[1])
+		}
+		return out
 	}
-	missing := map[string]bool{}
-	for _, m := range regexp.MustCompile(`(?m)^\| (\d+\.\d+) \|`).FindAllStringSubmatch(string(list), -1) {
-		missing[m[1]] = true
-	}
-	if len(missing) != 132 {
-		t.Fatalf("read %d numbers in the list", len(missing))
-	}
-	tested := map[string]bool{}
-	for name := range allCases(t) {
-		tested[name] = true
+	list := numbers("../../docs/cases.md", `(?m)^\| (\d+\.\d+) \|`)
+	if len(list) != 132 {
+		t.Fatalf("read %d numbers in the list", len(list))
 	}
 	specs, err := filepath.Glob("../../web/backend/e2e/*.spec.ts")
 	if err != nil || len(specs) == 0 {
 		t.Fatalf("no specs: %v", err)
 	}
+	var onPages []string
 	for _, path := range specs {
-		spec, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+		onPages = append(onPages, numbers(path, "(?m)^\\s*test\\(['\"`](\\d+\\.\\d+) ")...)
+	}
+	played := slices.Collect(maps.Keys(allCases(t)))
+	for _, name := range list {
+		where := played
+		if slices.Contains([]string{"3.6", "3.7", "3.10"}, name) {
+			where = onPages
 		}
-		for _, m := range regexp.MustCompile("(?m)^\\s*test\\(['\"`](\\d+\\.\\d+) ").FindAllStringSubmatch(string(spec), -1) {
-			tested[m[1]] = true
+		if !slices.Contains(where, name) {
+			t.Errorf("no test for %s", name)
 		}
 	}
-	for name := range tested {
-		if !missing[name] {
+	for _, name := range slices.Concat(played, onPages) {
+		if !slices.Contains(list, name) {
 			t.Errorf("%s is tested and not in the list", name)
 		}
-		delete(missing, name)
-	}
-	if len(missing) > 0 {
-		t.Errorf("no test for %v", slices.Sorted(maps.Keys(missing)))
 	}
 }

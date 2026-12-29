@@ -100,7 +100,7 @@ type savedRow struct {
 }
 
 // Saves lists newest first by (saved_at, post_id); pinned folders keep their place, the page sorts them. The name is joined
-// live, so a rename shows at once (rule 6). The videos are read live too, once per folder and in the same statement,
+// live, so a rename shows at once. The videos are read live too, once per folder and in the same statement,
 // through the folder's index: no counter column (data rule 1), no query per folder. A folder whose post is not online is
 // left out with its row untouched, so it comes back to its place. after is nil on the first page.
 func (s *Store) Saves(ctx context.Context, userID uint64, after *savedRow, limit int) ([]savedRow, error) {

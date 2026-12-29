@@ -231,7 +231,7 @@ func TestRule_NoDeadlock(t *testing.T) {
 		},
 		"R1 refuse":     func(p *post.Post) error { return judge(p, 0, map[uint64]string{video(p): why}) },
 		"R1 pass":       func(p *post.Post) error { return judge(p, 3, nil) },
-		"R2 grade":      func(p *post.Post) error { return s.Regrade(ctx, reviewer, p.ID, 2) },
+		"R2 grade":      func(p *post.Post) error { return s.Regrade(ctx, reviewer, p.ID, 1+rand.IntN(3)) },
 		"R3 take down":  func(p *post.Post) error { return s.TakeDown(ctx, reviewer, p.ID, why) },
 		"R4 put back":   func(p *post.Post) error { return s.PutBack(ctx, reviewer, p.ID) },
 		"R5 refuse one": func(p *post.Post) error { return s.JudgeVideo(ctx, reviewer, video(p), &why) },
@@ -261,9 +261,10 @@ func TestRule_NoDeadlock(t *testing.T) {
 			set   string
 		}{
 			{"videos", post.VideoUploading, `status = 2`},
-			{"videos", post.VideoProcessing, `status = 5`},
+			{"videos", post.VideoProcessing, `status = IF(RAND() < .2, 4, 5)`},
+			{"videos", post.VideoPassed, `cover_key = 'c'`},
 			{"versions", post.Uploading, `status = 2`},
-			{"versions", post.Processing, `status = 4, media = '[{"key": "k", "width": 1, "height": 1}]'`},
+			{"versions", post.Processing, `status = IF(RAND() < .2, 3, 4), media = '[{"key": "k", "width": 1, "height": 1}]'`},
 		} {
 			rows, err := post.Each(ctx, testDB, `SELECT id FROM `+step.table+` WHERE status = ?`, []any{step.from},
 				func(rows *sql.Rows, id *uint64) error { return rows.Scan(id) })

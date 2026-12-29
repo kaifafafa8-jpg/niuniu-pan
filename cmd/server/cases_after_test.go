@@ -154,6 +154,7 @@ var casesAfter = map[string]func(s *scene){
 		s.takeDown(down)
 		for _, id := range []string{hidden, down} {
 			s.regrade(id, 1, http.StatusNoContent)
+			s.regrade(id, 1, http.StatusConflict) // it has this one
 			s.is("grade", fmt.Sprint(s.desk("GET", "/posts/"+id, nil, http.StatusOK)["grade"]), "1")
 		}
 		s.expect(hidden, "hidden nothing hidden live=hidden hidden:passed", "-", "no card folder=hidden")

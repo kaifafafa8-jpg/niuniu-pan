@@ -140,11 +140,11 @@ func Reviewed(ctx context.Context, q Queryer, postID uint64) ([]*Video, error) {
 
 // Last is the latest verdict from the desk on a post, nil if there is none. standing leaves out those taken back.
 func Last(ctx context.Context, q Queryer, postID uint64, standing bool) (*Verdict, error) {
-	rows, err := Each(ctx, q, `SELECT v.id, s.name, v.grade, v.reason, v.text, v.media, v.videos, v.sent_at, v.stamp, v.undone_at, v.created_at
+	rows, err := Each(ctx, q, `SELECT v.id, s.name, v.grade, v.reason, v.text, v.media_type, v.media, v.videos, v.sent_at, v.stamp, v.undone_at, v.created_at
 		FROM verdicts v JOIN staff s ON s.id = v.staff_id
 		WHERE v.post_id = ? AND v.action = ? AND NOT (? AND v.undone_at IS NOT NULL) ORDER BY v.id DESC LIMIT 1`, []any{postID, ActionJudge, standing},
 		func(rows *sql.Rows, v *Verdict) error {
-			return rows.Scan(&v.ID, &v.By, &v.Grade, &v.Reason, &v.Text, fromJSON{&v.Media}, fromJSON{&v.Videos}, &v.SentAt, &v.Stamp, &v.UndoneAt, &v.CreatedAt)
+			return rows.Scan(&v.ID, &v.By, &v.Grade, &v.Reason, &v.Text, &v.MediaType, fromJSON{&v.Media}, fromJSON{&v.Videos}, &v.SentAt, &v.Stamp, &v.UndoneAt, &v.CreatedAt)
 		})
 	if err != nil || len(rows) == 0 {
 		return nil, err
@@ -540,13 +540,15 @@ func (s *Store) CancelDead(ctx context.Context) error {
 			continue
 		}
 		_, e := s.write(ctx, p.ID, 0, func(w *writer, p *Post) error {
-			if p.dead() {
-				slog.Info("cancel a submission that nobody can judge", "post_id", p.ID)
-				w.exec(`UPDATE posts SET sent_at = NULL WHERE id = ?`, p.ID)
+			if !p.dead() {
+				return httpx.ErrInvalidState
 			}
+			w.exec(`UPDATE posts SET sent_at = NULL WHERE id = ?`, p.ID)
 			return nil
 		})
-		if !errors.Is(e, httpx.ErrNotFound) { // deleted since
+		if e == nil {
+			slog.Info("cancelled a submission that nobody can judge", "post_id", p.ID)
+		} else if !errors.Is(e, httpx.ErrNotFound) && !errors.Is(e, httpx.ErrInvalidState) { // deleted or changed since
 			err = errors.Join(err, e)
 		}
 	}
@@ -619,19 +621,19 @@ func (w *writer) pass(p *Post, grade int, newVideos bool) {
 // record adds a row to verdicts, about the post as it was before this write. seen is nil for what is about no video.
 func (w *writer) record(p *Post, staffID uint64, action int, grade *int, reason *string, seen []Seen) {
 	about := p.W()
-	var videos, files, sentAt, stamp any
+	var videos, mediaType, files, sentAt, stamp any
 	if seen != nil {
 		b, _ := json.Marshal(seen) // numbers and strings always marshal
 		videos = string(b)
 	}
 	if action == ActionJudge {
 		b, _ := json.Marshal(about.Media.Keys())
-		files, sentAt, stamp = string(b), p.SentAt, p.Stamp(*p.SentAt)
+		mediaType, files, sentAt, stamp = about.MediaType, string(b), p.SentAt, p.Stamp(*p.SentAt)
 	} else if p.Live != nil {
 		about = p.Live
 	}
-	w.exec(`INSERT INTO verdicts (post_id, kol_id, staff_id, action, grade, reason, text, videos, media, sent_at, stamp, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.KolID, staffID, action, grade, reason, about.Text, videos, files, sentAt, stamp, w.second())
+	w.exec(`INSERT INTO verdicts (post_id, kol_id, staff_id, action, grade, reason, text, videos, media_type, media, sent_at, stamp, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.KolID, staffID, action, grade, reason, about.Text, videos, mediaType, files, sentAt, stamp, w.second())
 }
 
 // label is the post in the words of the log.
@@ -640,7 +642,7 @@ func (p *Post) label() string { return " " + p.KolName + " 的《" + p.FolderNam
 // Regrade is R2.
 func (s *Store) Regrade(ctx context.Context, staffID, id uint64, grade int) error {
 	_, err := s.write(ctx, id, 0, func(w *writer, p *Post) error {
-		if p.Live == nil {
+		if p.Live == nil || *p.Grade == grade { // what has been online has a grade
 			return httpx.ErrInvalidState
 		}
 		w.exec(`UPDATE posts SET grade = ? WHERE id = ?`, grade, id)

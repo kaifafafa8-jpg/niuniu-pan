@@ -248,11 +248,11 @@ func (w *Worker) ProcessPost(ctx context.Context, id uint64) { w.process(ctx, jo
 
 // process turns one queued job into its output: encrypted HLS for a folder video, a plain mp4 for a
 // film of a post. Every outcome ends in exactly one of: the done status with its objects stored; the failed
-// status (a verdict on the file, or too many starts) with nothing stored; the row gone, with what this run
-// stored removed again (concurrency rule 1); or status 2 kept for a later start: after a shutdown, a crash
-// of the tool (counted against maxStarts) or a failure of the machine, the storage or the database (not
-// counted: it says nothing about the file, and must not cost the KOL the upload). settled reports whether
-// the job left the queue.
+// status (a verdict on the file, or too many starts); the row gone; or status 2 kept for a later start: after
+// a shutdown, a crash of the tool (counted against maxStarts) or a failure of the machine, the storage or the
+// database (not counted: it says nothing about the file, and must not cost the KOL the upload). In the second
+// and the third, what this run stored goes too: a folder video's segments at once, the files of a post with
+// the daily sweep. settled reports whether the job left the queue.
 func (w *Worker) process(ctx context.Context, j job) (settled bool) {
 	log := slog.With("job", j.name())
 	// The queue was listed before this job was marked running, so a start just before may have settled
@@ -466,7 +466,8 @@ feed:
 	}
 }
 
-// fail marks the job failed if it is still queued, then removes whatever it stored and its local files.
+// fail marks the job failed if it is still queued, then removes the segments of a folder video, see process, and the
+// local files.
 // It reports whether the job left the queue.
 func (w *Worker) fail(ctx context.Context, j job) bool {
 	if _, err := w.st.transition(ctx, j.table(), j.id, rowQueued, j.failed(), ""); err != nil {

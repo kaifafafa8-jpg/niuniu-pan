@@ -48,7 +48,7 @@ func (s *store) videoStatus(ctx context.Context, id uint64) (int, error) {
 }
 
 // transition is the conditional update every transcoder state write goes through (concurrency rule 1):
-// false means the row was deleted or its status changed, and the caller must undo its side effects.
+// false means the row was deleted or its status changed since.
 // table is "videos" or "versions", never input.
 func (s *store) transition(ctx context.Context, table string, id uint64, from, to int, set string, args ...any) (bool, error) {
 	q := `UPDATE ` + table + ` SET status = ?` + set + ` WHERE id = ? AND status = ?`

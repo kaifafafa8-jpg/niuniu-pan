@@ -254,7 +254,7 @@ func hlsName(r *http.Request) (videoID string, isKey, ok bool) {
 	return id, true, ok
 }
 
-// HLS serves the playlist and the key of a video. Any origin may call it (third-party players, rule 13): the URL signature
+// HLS serves the playlist and the key of a video. Any origin may call it (third-party players): the URL signature
 // is the only auth.
 func (h *Handler) HLS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")

@@ -273,6 +273,10 @@ var casesTold = map[string]func(s *scene){
 			s.is("dot", fmt.Sprint(s.dot(u)), "true")
 			s.must(call{host: findHost, method: "DELETE", path: "/api/v1/kols/" + s.k.id + "/follow", token: s.discoverToken(u)}, http.StatusNoContent)
 		}
+		s.hide(s.k, id, true)
+		s.follow(u, s.k)
+		s.hide(s.k, id, false) // nothing in it is online for the first time
+		s.is("dot", fmt.Sprint(s.dot(u)), "false")
 	},
 
 	"12.1": func(s *scene) {

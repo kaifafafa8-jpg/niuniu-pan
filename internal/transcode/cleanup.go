@@ -105,11 +105,8 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 			unlock()
 		}
 	}
-	// Image job directories are removed when the upload finishes; these are left by a crash. "avatar-*"
-	// is the name M4 used; kept so directories left before the rename are removed too.
+	// Image job directories are removed when the upload finishes; these are left by a crash.
 	dirs, _ := filepath.Glob(filepath.Join(w.Dir, "work", "image-*"))
-	old, _ := filepath.Glob(filepath.Join(w.Dir, "work", "avatar-*"))
-	dirs = append(dirs, old...)
 	for _, d := range dirs {
 		if fi, err := os.Stat(d); err == nil && w.Now().Sub(fi.ModTime()) > time.Hour {
 			w.box.removeTree(d)

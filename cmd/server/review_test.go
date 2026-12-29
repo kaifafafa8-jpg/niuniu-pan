@@ -79,6 +79,7 @@ func TestAC98_QueueRules(t *testing.T) {
 	quiet, _ := e.published(k, "v")
 	called, _ := made(k)
 	e.send(k, called)
+	was := e.item(called)["stamp"].(string)
 	e.cancel(k, called)
 	outside := []string{draft, unsent, quiet, called}
 	expect := func(when string, want []string, absent map[string]string) {
@@ -88,11 +89,12 @@ func TestAC98_QueueRules(t *testing.T) {
 		}
 		for id, stamp := range absent {
 			e.desk("GET", "/queue/"+id, nil, http.StatusNotFound)
-			e.tryJudge(id, stamp, 3, nil, http.StatusConflict)
+			if stamp != "" { // its own, from when it was there
+				e.tryJudge(id, stamp, 3, nil, http.StatusConflict)
+			}
 		}
 	}
-	stamp := e.item(fresh)["stamp"].(string)
-	expect("all sent in", want, map[string]string{draft: stamp, unsent: stamp, quiet: stamp, called: stamp})
+	expect("all sent in", want, map[string]string{draft: "", unsent: "", quiet: "", called: was})
 	if since := e.item(fresh)["waiting_since"]; since == nil || since != e.post(k, fresh)["sent_at"] {
 		t.Fatalf("it waits since %v, sent in at %v", since, e.post(k, fresh)["sent_at"])
 	}
@@ -120,7 +122,7 @@ func TestAC98_QueueRules(t *testing.T) {
 	}
 	e.desk("GET", "/queue/999999999", nil, http.StatusNotFound)
 	e.desk("GET", "/queue/x", nil, http.StatusNotFound)
-	e.tryJudge("999999999", stamp, 3, nil, http.StatusNotFound)
+	e.tryJudge("999999999", was, 3, nil, http.StatusNotFound)
 }
 
 func TestRule_QueueSaysWhoLooks(t *testing.T) {
@@ -187,7 +189,7 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	want := map[string]any{"id": id, "kol": map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}, "folder": "f", "online": false, "grade": nil,
 		"published_at": nil, "down_reason": nil, "hidden": nil, "saves": 0, "waiting_since": at(e.now), "text": "text", "pictures": []any{}, "film": nil,
 		"videos": []any{video(a, "a", 5, nil), video(b, "b", 5, nil)}, "stamp": e.item(id)["stamp"], "label": "new", "rejected": nil, "text_before": nil,
-		"pictures_gone": 0, "videos_gone": []any{}, "refusal": nil}
+		"pictures_gone": 0, "films_gone": 0, "videos_gone": []any{}, "refusal": nil}
 	expect := func(when string, got map[string]any) {
 		t.Helper()
 		if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -268,7 +270,7 @@ func TestRule_ChangedPictures(t *testing.T) {
 			}
 			out = append(out, "film", f["change"].(string))
 		}
-		return fmt.Sprint(out, " gone ", it["pictures_gone"])
+		return fmt.Sprint(out, " gone ", it["pictures_gone"], " and ", it["films_gone"])
 	}
 	expect := func(when, id, want string) {
 		t.Helper()
@@ -280,29 +282,34 @@ func TestRule_ChangedPictures(t *testing.T) {
 	e.edit(k, id, "", 1, []any{2, nil, 0})
 	e.fill(id)
 	e.send(k, id)
-	expect("one taken out, one put in", id, "[same new same] gone 1")
+	expect("one taken out, one put in", id, "[same new same] gone 1 and 0")
 	e.judge(id, 0, nil)
 	e.edit(k, id, "", 1, []any{0, 1, nil})
 	e.fill(id)
 	e.send(k, id)
-	expect("against what the last reviewer saw, though it did not pass", id, "[same same new] gone 1")
+	expect("against what the last reviewer saw, though it did not pass", id, "[same same new] gone 1 and 0")
 	e.judge(id, 0, nil)
 	e.undo(id, http.StatusNoContent)
-	expect("a refusal that was taken back is none", id, "[same same new] gone 1")
+	expect("a refusal that was taken back is none", id, "[same same new] gone 1 and 0")
 	e.judge(id, 0, nil)
 	e.edit(k, id, "now a film", 2, keep(1))
 	e.fill(id)
 	e.send(k, id)
-	expect("a film for the pictures", id, "[film new] gone 3")
+	expect("a film for the pictures", id, "[film new] gone 3 and 0")
 
 	film := online(2, 1)
 	e.edit(k, film, "words", 2, []any{0})
 	e.send(k, film)
-	expect("new words under a film", film, "[film same] gone 0")
+	expect("new words under a film", film, "[film same] gone 0 and 0")
 	e.cancel(k, film)
 	e.edit(k, film, "words", 0, []any{})
 	e.send(k, film)
-	expect("the film taken out", film, "[] gone 1")
+	expect("the film taken out", film, "[] gone 0 and 1")
+	e.cancel(k, film)
+	e.edit(k, film, "words", 2, keep(1))
+	e.fill(film)
+	e.send(k, film)
+	expect("another film", film, "[film new] gone 0 and 1")
 }
 
 func TestAC102_History(t *testing.T) {

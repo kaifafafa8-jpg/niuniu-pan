@@ -235,7 +235,7 @@ func (h *Handler) Unfollow(w http.ResponseWriter, r *http.Request) {
 	h.follow(w, r, h.Store.Unfollow)
 }
 
-// auth requires a discover_token of a user who is not banned (rule 5); if there is none, it has answered.
+// auth requires a discover_token of a user who is not banned; if there is none, it has answered.
 func (h *Handler) auth(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
 	u, err := h.tokenUser(r.Context(), r)
 	if errors.Is(err, errBadToken) {

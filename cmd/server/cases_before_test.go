@@ -474,6 +474,14 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.is("covers", covers(p.item(p.id)["videos"]), "renamed")
 		p.is("queue", p.queue(), p.id+","+other)
 		p.tryJudge(p.id, stamp, 3, nil, http.StatusNoContent)
+		if p.live == "" {
+			return
+		}
+		p.editText(p.id, "c")
+		p.send(p.k, p.id)
+		p.is("users have", ids(p.open(p.saver, p.id), "title"), "w,renamed")
+		p.kolDo(p.k, "PUT", "/posts/"+p.id+"/video-order", map[string]any{"video_ids": []string{p.v, w}}, http.StatusNoContent)
+		p.is("users have", ids(p.open(p.saver, p.id), "title"), "renamed,w")
 	}),
 	"2.9": func(s *scene) {
 		id, videos := s.published(s.k, "a", "b", "c")

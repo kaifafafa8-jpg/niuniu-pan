@@ -5,7 +5,8 @@ ALTER TABLE kols
   ADD COLUMN totp_secret   VARBINARY(64)   NULL,
   ADD COLUMN totp_step     BIGINT UNSIGNED NOT NULL DEFAULT 0,
   ADD COLUMN stopped       BOOLEAN         NOT NULL DEFAULT FALSE,
-  ADD COLUMN last_login_at DATETIME        NULL;
+  ADD COLUMN last_login_at DATETIME        NULL,
+  ADD COLUMN hide_posts    BOOLEAN         NOT NULL DEFAULT FALSE;
 
 CREATE TABLE staff (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -31,7 +32,6 @@ ALTER TABLE follows
 
 -- v1.15: a post and its folder are one row, and what a KOL writes is a row of its own. Nothing was ever deployed, so the
 -- old tables are thrown away.
-ALTER TABLE kols ADD COLUMN hide_posts BOOLEAN NOT NULL DEFAULT FALSE;
 DROP TABLE folders, posts, videos, user_saves;
 
 -- online, listed and rank_at are generated: whoever changes what they come from need not think of them.
@@ -119,6 +119,7 @@ CREATE TABLE verdicts (
   reason     VARCHAR(50)     NULL,
   text       VARCHAR(2000)   NOT NULL,
   videos     JSON            NULL,
+  media_type TINYINT         NULL,
   media      JSON            NULL,
   sent_at    DATETIME(6)     NULL,
   stamp      BINARY(8)       NULL,

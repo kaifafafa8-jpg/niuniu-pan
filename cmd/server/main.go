@@ -232,7 +232,7 @@ func driveRoutes(mux *http.ServeMux, driveHost string, users *user.Handler, driv
 	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.UnpinFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/folders/{folder_id}", authed(drives.GetFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
-	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth (rule 13).
+	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth.
 	mux.Handle("GET "+driveHost+"/api/v1/hls/{name}", httpx.NoStore(http.HandlerFunc(drives.HLS)))
 	// Nor on /domains: phones ask a new drive domain from the page of an old one.
 	mux.HandleFunc("GET "+driveHost+"/api/v1/domains", d.Domains)
