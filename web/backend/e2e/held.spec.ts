@@ -1,7 +1,7 @@
 import { expect, test as base, type Page } from '@playwright/test'
 
-// What exists in the pages of the review office only: a verdict that is given and not sent yet, which item comes next, and
-// which buttons there are. Every other rule is the server's.
+// What exists in the pages of the review office only: a verdict that is given and not sent yet, which item comes next, which
+// buttons there are, and how often the phone loads. Every other rule is the server's.
 
 type Write = { what: string; token: string; body: { stamp?: string; grade?: number; reason?: string | null; videos?: Record<string, string> } }
 
@@ -463,4 +463,18 @@ test('AC102_按钮', async ({ page, api }) => {
   await expect.poll(() => api.writes.map(w => [w.what, w.body])).toEqual([
     ['POST /verdicts/5/undo', null], ['PUT /posts/1/down', { reason: null }], ['PUT /posts/1/grade', { grade: 1 }], ['PUT /posts/1/down', { reason: '侵权' }],
   ])
+})
+
+test('用户看到的页面_手机里的发现页只加载一次', async ({ page, api }) => {
+  let loads = 0
+  await page.route('https://find.test/', route => { loads++; return route.fulfill({ contentType: 'text/html', body: '<h1>推荐</h1>' }) })
+  await page.route('**/api/v1/review/live?*', async route => {
+    await page.waitForTimeout(300)
+    await route.fulfill({ json: { items: [{ id: '1', kol: 'KOL', text: '第 1 条', folder: 'f', published_at: '2026-01-01T00:00:00.123456Z', grade: 2, saves: 0 }], next_cursor: null } })
+  })
+  await expect.poll(() => api.at).not.toBe('') // the page knows by now where the 发现 page is
+  await page.getByRole('link', { name: '用户看到的页面' }).click()
+  await expect(page.getByRole('link', { name: '第 1 条' })).toBeVisible()
+  await expect(page.frameLocator('.phone iframe').locator('h1')).toBeVisible()
+  expect(loads).toBe(1)
 })
