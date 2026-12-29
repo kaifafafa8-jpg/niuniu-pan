@@ -483,7 +483,7 @@ var randomWrites = []struct {
 			return
 		}
 		to := map[int]int{1: 2, 2: 5}[v.Status]
-		if g.IntN(6) == 0 {
+		if g.IntN(4) == 0 {
 			to = 4
 		}
 		g.exec(`UPDATE videos SET status = ? WHERE id = ? AND status = ?`, to, v.ID, v.Status)
@@ -509,7 +509,7 @@ var randomWrites = []struct {
 		g.exec(`UPDATE versions SET status = ?, media = ? WHERE id = ? AND status = ?`, to, files, v.ID, v.Status)
 		v.Status = to
 	}},
-	{"U1 save the folder", 20, func(g *game, k *modelKol, p *modelPost) {
+	{"U1 save the folder", 40, func(g *game, k *modelKol, p *modelPost) {
 		_, ok := g.attempt(p.shown(k) || p.saved && p.online(), http.StatusNotFound,
 			call{method: "POST", path: "/api/v1/saves", token: g.fan.token, body: map[string]any{"folder_id": p.id}})
 		if ok && !p.saved {
@@ -517,7 +517,7 @@ var randomWrites = []struct {
 			_, p.seen = p.watchable()
 		}
 	}},
-	{"U2 open the folder", 40, func(g *game, k *modelKol, p *modelPost) {
+	{"U2 open the folder", 20, func(g *game, k *modelKol, p *modelPost) {
 		if !p.saved {
 			g.idle = true
 			return

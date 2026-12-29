@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"net/http"
@@ -54,6 +55,10 @@ func (e *env) saveCall(k kolAccount, id, text string) call {
 	return kolCall(k, "PUT", "/posts/"+id, map[string]any{"from": e.post(k, id)["version"], "text": text, "media_type": 0, "keep": []any{}})
 }
 
+func addCall(k kolAccount, id, key string) call {
+	return kolCall(k, "POST", "/posts/"+id+"/videos", map[string]any{"key": key, "title": "v", "size_bytes": 1})
+}
+
 func orderCall(k kolAccount, id string, videos ...string) call {
 	return kolCall(k, "PUT", "/posts/"+id+"/video-order", map[string]any{"video_ids": videos})
 }
@@ -76,7 +81,7 @@ func (e *env) stored(q post.Queryer, id string) string {
 			}
 			for i, name := range columns {
 				if row[i].Valid {
-					out += " " + name + "=" + row[i].String
+					out += fmt.Sprintf(" %s=%q", name, row[i].String)
 				}
 			}
 			out += "\n"
@@ -144,7 +149,7 @@ func TestRule_ClientKeys(t *testing.T) {
 	}
 
 	id = e.kolFolder(k, "f")
-	added := kolCall(k, "POST", "/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "v", "size_bytes": 1})
+	added := addCall(k, id, newKey())
 	video := idOf(e.must(added, http.StatusCreated), "video")
 	if out := e.must(added, http.StatusCreated); idOf(out, "video") != video || out["upload"] == nil {
 		t.Fatalf("video %s added again: %v", video, out)
@@ -154,27 +159,24 @@ func TestRule_ClientKeys(t *testing.T) {
 	if out := e.must(added, http.StatusCreated); idOf(out, "video") != video || out["upload"] != nil {
 		t.Fatalf("video %s added again while it waits: %v", video, out)
 	}
-	e.kolDo(k, "POST", "/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "v", "size_bytes": 1}, http.StatusConflict)
+	e.must(addCall(k, id, newKey()), http.StatusConflict)
 	if n := e.rows(`SELECT id FROM videos WHERE post_id = ?`, id); n != 1 {
 		t.Fatalf("%d videos", n)
 	}
 
 	e.cancel(k, id)
 	for range 10 {
-		for _, c := range []struct {
-			what, path string
-			body       map[string]any
-		}{
-			{"post", "/posts", map[string]any{"key": newKey(), "folder_name": "f", "text": "x", "media_type": 0, "media_count": 0}},
-			{"video", "/posts/" + id + "/videos", map[string]any{"key": newKey(), "title": "v", "size_bytes": 1}},
+		key := newKey()
+		for what, c := range map[string]call{
+			"post":  kolCall(k, "POST", "/posts", map[string]any{"key": key, "folder_name": "f", "text": "x", "media_type": 0, "media_count": 0}),
+			"video": addCall(k, id, key),
 		} {
-			call := kolCall(k, "POST", c.path, c.body)
-			statuses, out := e.atOnce(call, call, call)
-			if !slices.Equal(statuses, []int{201, 201, 201}) || idOf(out[0], c.what) != idOf(out[1], c.what) || idOf(out[0], c.what) != idOf(out[2], c.what) {
+			statuses, out := e.atOnce(c, c, c)
+			if !slices.Equal(statuses, []int{201, 201, 201}) || idOf(out[0], what) != idOf(out[1], what) || idOf(out[0], what) != idOf(out[2], what) {
 				t.Fatalf("three times at once: %v %v", statuses, out)
 			}
-			if n := e.rows(`SELECT id FROM `+c.what+`s WHERE client_key = ?`, c.body["key"]); n != 1 {
-				t.Fatalf("%d %ss", n, c.what)
+			if n := e.rows(`SELECT id FROM `+what+`s WHERE client_key = ?`, key); n != 1 {
+				t.Fatalf("%d %ss", n, what)
 			}
 		}
 	}
@@ -362,10 +364,8 @@ func TestRule_WritesLockPostFirst(t *testing.T) {
 		"K7 hide":           {online, func(id string) call { return kolCall(k, "PUT", "/posts/"+id+"/hidden", map[string]any{"hidden": true}) }, deleted, http.StatusNotFound},
 		"K8 pin": {online, func(id string) call { return kolCall(k, "PUT", "/posts/"+id+"/pinned", map[string]any{"pinned": true}) },
 			`UPDATE posts SET pinned_at = 5 WHERE id = ?`, http.StatusOK},
-		"K9 rename": {online, func(id string) call { return kolCall(k, "PATCH", "/posts/"+id, map[string]any{"folder_name": "g"}) }, deleted, http.StatusNotFound},
-		"K10 add a video": {draft, func(id string) call {
-			return kolCall(k, "POST", "/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "w", "size_bytes": 1})
-		}, isSent, http.StatusConflict},
+		"K9 rename":           {online, func(id string) call { return kolCall(k, "PATCH", "/posts/"+id, map[string]any{"folder_name": "g"}) }, deleted, http.StatusNotFound},
+		"K10 add a video":     {draft, func(id string) call { return addCall(k, id, newKey()) }, isSent, http.StatusConflict},
 		"K11 delete a video":  {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, isSent, http.StatusConflict},
 		"K11 delete it twice": {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, noVideo, http.StatusNotFound},
 		"K12 rename a video": {online, func(id string) call { return kolCall(k, "PATCH", "/videos/"+video(id), map[string]any{"title": "w"}) },
@@ -792,8 +792,9 @@ func TestRule_VideoOrderBodyLimit(t *testing.T) {
 	e.must(orderCall(k, id, big[:2500]...), http.StatusConflict) // it fits, and is out of date
 }
 
-// Two KOLs order the videos of neighbouring folders, and one adds to his, while the transcoder goes on with all of them.
-// Locked through the index on (post_id, position), which has a gap between the two folders, some of these would deadlock.
+// Two KOLs order the videos of neighbouring folders, and a third puts the first videos into two new ones, while the
+// transcoder goes on with all of them. Locked through the index on (post_id, position), neighbours share the gap between them
+// and would deadlock.
 func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	var loops []func()
@@ -815,53 +816,66 @@ func TestRule_VideoOrderNoDeadlock(t *testing.T) {
 		})
 	}
 	k := e.newKol()
-	id := e.kolFolder(k, "the next one")
-	loops = append(loops, func() { e.addVideo(k, id, "v", post.VideoProcessing) })
+	loops = append(loops, func() {
+		statuses, _ := e.atOnce(addCall(k, e.kolFolder(k, "f"), newKey()), addCall(k, e.kolFolder(k, "f"), newKey()))
+		if !slices.Equal(statuses, []int{201, 201}) {
+			t.Errorf("the first videos of two folders: %v", statuses)
+		}
+	})
 	stop := meanwhile(loops...)
 	time.Sleep(3 * time.Second)
 	stop()
 }
 
-// A write locks its post, the post's versions and the videos that it changes, each by primary key and without the gaps, also
-// where a table is so small that MySQL would rather scan, and lock, all of it.
+// The two writes that are about all videos of a post lock the post, its versions and its videos, each by primary key and
+// without the gaps.
 func TestRule_VideoOrderLocksOnlyItsRows(t *testing.T) {
 	e := newEnv(t)
 	db, k := newFaultDB(t), e.newKol()
-	id, _ := e.published(k, "v")
-	other, _ := e.published(k, "v")
+	online, _ := e.published(k, "v")
+	e.edit(k, online, "x", 0, []any{})
+	draft := e.kolFolder(k, "f")
+	for range 4 { // MySQL scans, and locks, a table of up to four rows, whatever index it is told to use
+		e.kolFolder(k, "f")
+	}
 	for range 10 { // the ids of the two folders take turns
-		e.addVideo(k, id, "v", post.VideoFresh)
-		e.addVideo(k, other, "v", post.VideoFresh)
+		e.addVideo(k, online, "v", post.VideoFresh)
+		e.addVideo(k, draft, "v", post.VideoFresh)
 	}
-	e.edit(k, id, "x", 0, []any{})
 	e.exec(`ANALYZE TABLE posts, versions, videos`)
-	videos := strings.Split(e.text(`SELECT GROUP_CONCAT(id ORDER BY id DESC) FROM videos WHERE post_id = ?`, id), ",")
-	want := []string{"posts " + id}
-	for _, version := range strings.Split(e.text(`SELECT CONCAT(live_id, ',', draft_id) FROM posts WHERE id = ?`, id), ",") {
-		want = append(want, "versions "+version)
-	}
-	for _, video := range videos {
-		want = append(want, "videos "+video)
-	}
-	slices.Sort(want)
-
 	e.serve(db.DB)
-	var got []string
-	db.setFault(func(query string, args []driver.NamedValue) (bool, error) {
-		if commit(query, args) {
-			locks, err := post.Each(context.Background(), testDB, `SELECT CONCAT(object_name, ' ', lock_data, IF(index_name = 'PRIMARY' AND lock_mode LIKE '%REC_NOT_GAP', '', CONCAT(' ', index_name, ' ', lock_mode)))
-				FROM performance_schema.data_locks WHERE lock_type = 'RECORD'`, nil, func(rows *sql.Rows, lock *string) error { return rows.Scan(lock) })
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, lock := range locks {
-				got = append(got, *lock)
-			}
+	for _, id := range []string{online, draft} {
+		videos := strings.Split(e.text(`SELECT GROUP_CONCAT(id ORDER BY id DESC) FROM videos WHERE post_id = ?`, id), ",")
+		write := orderCall(k, id, videos...)
+		if id == draft {
+			write = kolCall(k, "DELETE", "/posts/"+id, nil)
 		}
-		return true, nil
-	})
-	e.must(orderCall(k, id, videos...), http.StatusNoContent)
-	if slices.Sort(got); !slices.Equal(got, want) {
-		t.Fatalf("locked\n%q\nwant\n%q", got, want)
+		want := []string{"posts " + id}
+		for _, version := range strings.Split(e.text(`SELECT GROUP_CONCAT(id) FROM versions WHERE post_id = ?`, id), ",") {
+			want = append(want, "versions "+version)
+		}
+		for _, video := range videos {
+			want = append(want, "videos "+video)
+		}
+		var got []string
+		db.setFault(func(query string, args []driver.NamedValue) (bool, error) {
+			if commit(query, args) {
+				locks, err := post.Each(context.Background(), testDB, `SELECT CONCAT(object_name, ' ', lock_data, IF(index_name = 'PRIMARY' AND lock_mode LIKE '%REC_NOT_GAP', '',
+						CONCAT(' ', index_name, ' ', lock_mode))) FROM performance_schema.data_locks WHERE lock_type = 'RECORD'`, nil,
+					func(rows *sql.Rows, lock *string) error { return rows.Scan(lock) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, lock := range locks {
+					got = append(got, *lock)
+				}
+			}
+			return true, nil
+		})
+		e.must(write, http.StatusNoContent)
+		slices.Sort(got)
+		if slices.Sort(want); !slices.Equal(got, want) {
+			t.Fatalf("%s %s locked\n%q\nwant\n%q", write.method, write.path, got, want)
+		}
 	}
 }
