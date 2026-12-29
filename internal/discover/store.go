@@ -165,7 +165,7 @@ func (s *Store) Follow(ctx context.Context, userID, kolID uint64, now time.Time)
 		return err
 	}
 	// U3: all of the KOL's videos are old to him, also those that he cannot see now.
-	seen, err := s.newest(ctx, `SELECT ready_at FROM videos WHERE kol_id = ?`, kolID)
+	seen, err := s.newest(ctx, `SELECT MAX(ready_at) FROM videos WHERE kol_id = ?`, kolID)
 	if err == nil {
 		_, err = s.DB.ExecContext(ctx,
 			`INSERT INTO follows (user_id, kol_id, created_at, seen_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE user_id = user_id`,
@@ -174,13 +174,10 @@ func (s *Store) Follow(ctx context.Context, userID, kolID uint64, now time.Time)
 	return err
 }
 
-// newest is the latest ready_at of these videos, 1970 when none has one. By the index, from its end: MAX would read them all.
-func (s *Store) newest(ctx context.Context, videos string, kolID uint64) (time.Time, error) {
+// newest is the time that the query finds, 1970 when there is none.
+func (s *Store) newest(ctx context.Context, query string, kolID uint64) (time.Time, error) {
 	var t sql.NullTime
-	err := s.DB.QueryRowContext(ctx, videos+` ORDER BY ready_at DESC LIMIT 1`, kolID).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
+	err := s.DB.QueryRowContext(ctx, query, kolID).Scan(&t)
 	if !t.Valid {
 		t.Time = time.Unix(0, 0).UTC()
 	}
@@ -189,7 +186,7 @@ func (s *Store) newest(ctx context.Context, videos string, kolID uint64) (time.T
 
 // MarkSeen is U2: the user opened the KOL's page. Somebody who does not follow the KOL leaves no trace.
 func (s *Store) MarkSeen(ctx context.Context, userID, kolID uint64) error {
-	seen, err := s.newest(ctx, `SELECT v.ready_at FROM videos v JOIN posts p ON p.id = v.post_id WHERE v.kol_id = ? AND v.status = 3 AND `+shown, kolID)
+	seen, err := s.newest(ctx, `SELECT MAX(v.ready_at) FROM videos v JOIN posts p ON p.id = v.post_id WHERE v.kol_id = ? AND v.status = 3 AND `+shown, kolID)
 	if err == nil {
 		_, err = s.DB.ExecContext(ctx, `UPDATE follows SET seen_at = GREATEST(seen_at, ?) WHERE user_id = ? AND kol_id = ?`, seen, userID, kolID)
 	}

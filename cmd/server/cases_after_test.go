@@ -634,6 +634,7 @@ var casesAfter = map[string]func(s *scene){
 
 		s.staffDo("review", first, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 1}, http.StatusNoContent)
 		s.is("orders", s.orders(), "folder,c | c,folder | c,folder")
+		s.staffDo("review", second, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 1}, http.StatusConflict)
 		s.staffDo("review", second, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 3}, http.StatusNoContent)
 		s.is("orders", s.orders(), "c,folder | c,folder | c,folder")
 		s.is("records", s.records(), "judge=3, judge=3, down(侵权), back, refuse a(模糊), allow a, down(侵权), refuse a(模糊), back, grade=1, grade=3")
