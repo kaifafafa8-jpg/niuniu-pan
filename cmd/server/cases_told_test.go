@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -8,17 +9,13 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/transcode"
 )
 
-// ownBecomes is the transcoder again: what it writes of the pictures or the film of the post itself.
-func (s *scene) ownBecomes(id string, status int) {
+// filesBecome is becomes for the pictures or the film of the post itself.
+func (s *scene) filesBecome(id string, status int) {
 	s.t.Helper()
-	s.exec(`UPDATE versions SET status = ? WHERE id = (SELECT COALESCE(draft_id, live_id) FROM posts WHERE id = ?)`, status, id)
-}
-
-func (s *scene) dropDraft(id string, want int) {
-	s.t.Helper()
-	s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, want)
+	s.exec(`UPDATE versions SET status = ? WHERE id = ?`, status, s.post(s.k, id)["version"])
 }
 
 // free is what the KOL may do at any time, for nobody judges it: name the folder, give a video the title A and a cover, put the
@@ -369,6 +366,10 @@ var casesTold = map[string]func(s *scene){
 		}
 	},
 	"12.5": func(s *scene) {
+		w := &transcode.Worker{DB: testDB, Dir: s.t.TempDir(), Now: func() time.Time { return s.now }}
+		if err := w.Init(); err != nil {
+			s.t.Fatal(err)
+		}
 		ready, video := s.draft("ready")
 		s.becomes(video, post.VideoProcessing)
 		s.send(s.k, ready)
@@ -379,15 +380,17 @@ var casesTold = map[string]func(s *scene){
 		s.becomes(video, post.VideoFresh)
 		s.expect(ready, "", "-", "no card no folder")
 		s.now = s.now.Add(23 * time.Hour)
+		w.ExpireUploads(context.Background())
 		s.restore()
 		s.expect(ready, "waiting waiting draft=ready ready:fresh", "new ready ready:fresh", "no card no folder")
 		s.expect(half, "draft uploading nothing draft=text v:uploading", "-", "no card no folder")
-		if on := s.kolDo(s.k, "POST", "/posts/"+half+"/videos", upload, http.StatusCreated); on["video"].(map[string]any)["id"] != first || on["upload"] == nil {
+		on := s.kolDo(s.k, "POST", "/posts/"+half+"/videos", upload, http.StatusCreated)
+		if on["video"].(map[string]any)["id"] != first || on["upload"] == nil {
 			s.t.Fatalf("the upload cannot go on: %v", on)
 		}
 		s.deleteVideo(first, http.StatusNoContent)
 
-		lost := s.addVideo(s.k, half, "lost", post.VideoUploading)
+		s.addVideo(s.k, half, "lost", post.VideoUploading)
 		dead, bad := s.draft("dead")
 		s.becomes(bad, post.VideoProcessing)
 		s.send(s.k, dead)
@@ -398,8 +401,7 @@ var casesTold = map[string]func(s *scene){
 		s.becomes(bad, post.VideoFailed)
 		s.cancelDead()
 		s.now = s.now.Add(25 * time.Hour)
-		s.becomes(lost, post.VideoFailed)
-		s.ownBecomes(pictures, post.Failed)
+		w.ExpireUploads(context.Background())
 		s.restore()
 		s.expect(dead, "draft red nothing draft=dead dead:failed", "-", "no card no folder")
 		s.expect(half, "draft red nothing draft=text lost:failed", "-", "no card no folder")
@@ -435,7 +437,8 @@ var casesTold = map[string]func(s *scene){
 		s.is("orders", s.orders(), " |  | ")
 		s.restore()
 		s.k.token = m.again()
-		s.expect(id, "published red waiting live=text draft=new a:passed b:refused(模糊)", "change new was=text a:passed b:refused(模糊)", "card=text folder=a")
+		s.expect(id, "published red waiting live=text draft=new a:passed b:refused(模糊)",
+			"change new was=text a:passed b:refused(模糊)", "card=text folder=a")
 		s.expect(own, "hidden nothing hidden live=own own:passed", "-", "no card folder=own")
 		s.expect(down, "rejected red live=down down=侵权 down:passed", "-", "no card no folder")
 		s.expect(draft, "draft draft=draft draft:fresh", "-", "no card no folder")
@@ -499,7 +502,8 @@ var casesTold = map[string]func(s *scene){
 			s.is("queue", s.queue(), refused+","+waiting)
 			s.expect(id, "published red nothing live=text a:passed b:refused(模糊)", "-", "card=text top folder=a")
 			s.expect(down, "rejected red live=down down=侵权 down:passed", "-", "no card no folder")
-			s.expect(waiting, "waiting red waiting live=waiting draft=new down=侵权 waiting:passed", "change new was=waiting down=侵权 waiting:passed", "no card no folder")
+			s.expect(waiting, "waiting red waiting live=waiting draft=new down=侵权 waiting:passed",
+				"change new was=waiting down=侵权 waiting:passed", "no card no folder")
 			s.expect(refused, "waiting red waiting draft=refused reason=画质差 refused:fresh", "new refused refused:fresh", "no card no folder")
 		}
 	},
@@ -600,15 +604,15 @@ var casesTold = map[string]func(s *scene){
 		s.judge(id, 3, nil)
 		for mediaType := 1; mediaType <= 2; mediaType++ {
 			s.edit(s.k, id, "files", mediaType, keep(1))
-			s.ownBecomes(id, post.Failed)
+			s.filesBecome(id, post.Failed)
 			kol("published red own_failed live=new draft=files b:passed") // 图片处理失败, 短片处理失败
 			s.is("media_type", fmt.Sprint(s.post(s.k, id)["draft"].(map[string]any)["media_type"]), fmt.Sprint(mediaType))
 		}
 		s.edit(s.k, id, "film", 2, keep(1))
-		s.ownBecomes(id, post.Processing)
+		s.filesBecome(id, post.Processing)
 		s.send(s.k, id)
 		kol("published waiting processing live=new draft=film b:passed") // 处理中
-		s.ownBecomes(id, post.Failed)
+		s.filesBecome(id, post.Failed)
 		kol("published red waiting own_failed live=new draft=film b:passed") // 处理中
 	},
 	"13.3": func(s *scene) {
@@ -627,7 +631,8 @@ var casesTold = map[string]func(s *scene){
 		s.is("videos", fmt.Sprint(s.post(s.k, id)["videos"]), "map[failed:1 fresh:1 live:4 processing:0 refused:0 uploading:0]")
 		plays := func(office, token, video string, want int) {
 			s.t.Helper()
-			s.is(office+" plays", fmt.Sprint(s.raw(call{method: "GET", path: "/api/v1/" + office + "/hls/" + video + ".m3u8", token: token}).Code), fmt.Sprint(want))
+			w := s.raw(call{method: "GET", path: "/api/v1/" + office + "/hls/" + video + ".m3u8", token: token})
+			s.is(office+" plays", fmt.Sprint(w.Code), fmt.Sprint(want))
 		}
 		plays("review", s.reviewer.token, x, http.StatusOK)
 		plays("review", s.reviewer.token, y, http.StatusNotFound)
@@ -679,7 +684,7 @@ var casesTold = map[string]func(s *scene){
 		for mediaType := 1; mediaType <= 2; mediaType++ {
 			s.edit(s.k, id, "files", mediaType, keep(1))
 			red("")
-			s.ownBecomes(id, post.Failed)
+			s.filesBecome(id, post.Failed)
 			red("published")
 			s.edit(s.k, id, "files", mediaType, keep(1)) // chosen again
 			red("")
@@ -697,7 +702,7 @@ var casesTold = map[string]func(s *scene){
 		red("")
 		s.cancel(s.k, id)
 		red("published")
-		s.dropDraft(id, http.StatusOK)
+		s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusOK)
 		red("")
 		s.write(id, "new")
 		s.send(s.k, id)
@@ -746,7 +751,7 @@ var casesTold = map[string]func(s *scene){
 			s.deleteVideo(x, http.StatusNoContent)
 			s.free(id, a, b, a)
 			s.kolDo(s.k, "PUT", "/posts/"+id+"/hidden", map[string]any{"hidden": true}, http.StatusConflict)
-			s.dropDraft(id, http.StatusConflict)
+			s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusConflict)
 			s.expect(id, c.kol, "-", "no card no folder")
 			s.send(s.k, id)
 			s.cancel(s.k, id)
@@ -796,7 +801,7 @@ var casesTold = map[string]func(s *scene){
 				s.becomes(n, status)
 				st, out := s.tryEdit(s.k, id, s.post(s.k, id)["version"].(string), "newer", 0, keep(0))
 				expectErr(s.t, st, out, http.StatusConflict, "INVALID_STATE")
-				s.dropDraft(id, http.StatusConflict)
+				s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusConflict)
 				s.kolDo(s.k, "POST", "/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "x", "size_bytes": 1}, http.StatusConflict)
 				s.deleteVideo(n, http.StatusConflict)
 				s.kolDo(s.k, "DELETE", "/posts/"+id, nil, http.StatusConflict)
@@ -838,7 +843,7 @@ var casesTold = map[string]func(s *scene){
 			s.write(id, "new")
 			s.send(s.k, id)
 			s.cancel(s.k, id)
-			s.dropDraft(id, http.StatusOK)
+			s.kolDo(s.k, "DELETE", "/posts/"+id+"/draft", nil, http.StatusOK)
 			s.trySend(s.k, id, http.StatusConflict)
 			for _, status := range []int{post.VideoUploading, post.VideoProcessing, post.VideoFailed, post.VideoFresh} {
 				s.deleteVideo(s.addVideo(s.k, id, "x", status), http.StatusNoContent)

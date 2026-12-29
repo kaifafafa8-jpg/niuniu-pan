@@ -133,14 +133,19 @@ func (s *scene) clock(day, hour int) { s.now = time.Date(2026, 12, day, hour, 0,
 // stop and restore are the admin's. The KOL who is back has logged in again.
 func (s *scene) stop(hidePosts bool) {
 	s.t.Helper()
-	s.staffDo("admin", s.newStaff("admin"), "PUT", "/kols/"+s.k.id+"/stopped", map[string]bool{"stopped": true, "hide_posts": hidePosts}, http.StatusNoContent)
+	s.setStopped(map[string]bool{"stopped": true, "hide_posts": hidePosts})
 }
 
 func (s *scene) restore() {
 	s.t.Helper()
-	s.staffDo("admin", s.newStaff("admin"), "PUT", "/kols/"+s.k.id+"/stopped", map[string]bool{"stopped": false}, http.StatusNoContent)
+	s.setStopped(map[string]bool{"stopped": false})
 	hash := sha256.Sum256([]byte("kol:" + s.k.token))
 	s.exec(`UPDATE kols SET token_hash = ? WHERE id = ?`, hash[:], s.k.id)
+}
+
+func (s *scene) setStopped(body map[string]bool) {
+	s.t.Helper()
+	s.staffDo("admin", s.newStaff("admin"), "PUT", "/kols/"+s.k.id+"/stopped", body, http.StatusNoContent)
 }
 
 // Chapters 9 and 10: reviewers who change their mind, and times and order.
@@ -247,7 +252,9 @@ var casesAfter = map[string]func(s *scene){
 		page := s.stamp(id)
 		s.judgeVideo(v[0], "模糊", http.StatusNoContent)
 		refused := func() {
-			s.expect(id, "published red waiting live=text draft=new a:refused(模糊) b:passed", "change new was=text a:refused(模糊) b:passed", "card=text folder=b")
+			s.t.Helper()
+			s.expect(id, "published red waiting live=text draft=new a:refused(模糊) b:passed",
+				"change new was=text a:refused(模糊) b:passed", "card=text folder=b")
 		}
 		refused()
 		s.tryJudge(id, page, 3, map[string]string{v[0]: "侵权"}, http.StatusConflict)
@@ -287,6 +294,7 @@ var casesAfter = map[string]func(s *scene){
 		s.expectPlay(v[0], http.StatusOK)
 		s.takeDown(id)
 		down := func() {
+			s.t.Helper()
 			s.expect(id, "rejected red live=text down=侵权 a:passed b:passed", "-", "no card no folder")
 		}
 		down()
@@ -367,7 +375,8 @@ var casesAfter = map[string]func(s *scene){
 		s.send(s.k, later)
 		page := s.stamp(id)
 		s.takeDown(id)
-		s.expect(id, "waiting red waiting live=text draft=new down=侵权 a:passed b:fresh", "change new was=text down=侵权 a:passed b:fresh*", "no card no folder")
+		s.expect(id, "waiting red waiting live=text draft=new down=侵权 a:passed b:fresh",
+			"change new was=text down=侵权 a:passed b:fresh*", "no card no folder")
 		s.is("queue", s.queue(), id+","+later)
 		s.tryJudge(id, page, 3, nil, http.StatusConflict)
 		page = s.stamp(id)
@@ -453,7 +462,8 @@ var casesAfter = map[string]func(s *scene){
 			waits, desk, after, users string
 		}{
 			{func(*scene, string, []string) {}, "a:passed b:passed", "a:passed b:passed", "nothing live=text a:passed b:passed", "folder=a,b"},
-			{func(s *scene, _ string, v []string) { s.deleteVideo(v[1], http.StatusNoContent) }, "a:passed", "gone=b a:passed", "nothing live=text a:passed", "folder=a"},
+			{func(s *scene, _ string, v []string) { s.deleteVideo(v[1], http.StatusNoContent) },
+				"a:passed", "gone=b a:passed", "nothing live=text a:passed", "folder=a"},
 			{func(s *scene, id string, _ []string) { s.addVideo(s.k, id, "c", post.VideoFailed) },
 				"a:passed b:passed c:failed", "a:passed b:passed", "red nothing live=text a:passed b:passed c:failed", "folder=a,b"},
 		} {
@@ -496,7 +506,8 @@ var casesAfter = map[string]func(s *scene){
 			s.expect(id, "rejected red live=text reason=画质差 down=侵权 "+c.videos, "-", "no card no folder")
 			s.is("undo", s.canUndo(id), "yes")
 			s.undo(id, http.StatusNoContent)
-			s.expect(id, "waiting red waiting live=text reason=画质差 down=侵权 a:passed b:passed", "change text down=侵权 a:passed b:passed", "no card no folder")
+			s.expect(id, "waiting red waiting live=text reason=画质差 down=侵权 a:passed b:passed",
+				"change text down=侵权 a:passed b:passed", "no card no folder")
 			s.is("queue", s.queue(), id+","+later)
 		}
 		s.judge(id, 0, nil)
@@ -735,11 +746,11 @@ var casesAfter = map[string]func(s *scene){
 		s.judge(d, 3, nil)
 		s.expect(d, "published nothing live=d d:passed", "-", "card=d no folder dot")
 		s.is("publish time", s.publishedAt(d), "2026-12-23T14:00:00Z")
-		var verdicts []string
-		for _, v := range s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=3&q="+s.k.account) {
-			verdicts = append(verdicts, fmt.Sprintf("%s %s %v %v", v["at"], v["by"], v["grade"], v["reason"]))
+		verdicts := s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=3&q="+s.k.account)
+		for n, want := range []string{"2026-12-23T18:00:00Z 3 <nil>", "2026-12-23T13:00:00Z 0 画质差", "2026-12-23T11:00:00Z 0 画质差"} {
+			v := verdicts[n]
+			s.is("verdict", fmt.Sprintf("%s %v %v by %s", v["at"], v["grade"], v["reason"], v["by"]), want+" by "+s.reviewer.name)
 		}
-		s.is("verdicts", strings.Join(verdicts, ", "), fmt.Sprintf("2026-12-23T18:00:00Z %s 3 <nil>, 2026-12-23T13:00:00Z %[1]s 0 画质差, 2026-12-23T11:00:00Z %[1]s 0 画质差", s.reviewer.name))
 
 		s = newScene(s.t)
 		for _, p := range []struct {
