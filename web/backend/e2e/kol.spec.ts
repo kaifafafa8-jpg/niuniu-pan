@@ -1,19 +1,90 @@
-import { expect, test as base } from '@playwright/test'
+import { expect, test as base, type Page } from '@playwright/test'
 
-// The pages read everything again behind whatever the KOL is doing, and an answer may come late or not at all. Neither his
-// work nor what he sees may suffer from it.
+// The KOL office against the API of docs/contract.md in memory. Rule_LateAnswers: the pages read everything again behind
+// whatever the KOL is doing, and an answer may come late or not at all; neither his work nor what he sees may suffer from it.
+// The numbers are those of docs/cases.md, as far as they are about what only the page does.
 
-// The API of docs/contract.md for one draft, as far as the pages ask for it, in memory.
-class Api {
-  post = {
-    id: '1', folder_name: 'f', list: 'draft', version: '100', status: 4, reason: null, text: '旧的正文', media_type: 0, image_urls: [], image_small_urls: [],
-    video_url: null, video_poster_url: null, media_sizes: [], draft: null, sent_at: null as string | null, saved_at: '2026-01-01T00:00:00Z', published_at: null as string | null, pinned: false,
-    was_live: false, videos: { uploading: 0, processing: 0, failed: 0, fresh: 1, live: 0, refused: 0 }, todo: null,
+const version = (text: string, more = {}) =>
+  ({ status: 4, text, media_type: 0, image_urls: [] as (string | null)[], image_small_urls: [] as (string | null)[], video_url: null as string | null, ...more })
+const pictures = (status: number, ...urls: (string | null)[]) => version('有图', { status, media_type: 1, image_urls: urls, image_small_urls: urls })
+const film = (status: number) => version('有短片', { status, media_type: 2 })
+const sentAt = '2026-01-01T01:00:00.123456Z'
+
+// What the server keeps of a post: what was written, sent in and judged. videos: their statuses, by id.
+const kept = {
+  id: '1', folder_name: '夏天', version: '100', live: null as ReturnType<typeof version> | null, draft: version('旧的正文') as ReturnType<typeof version> | null,
+  videos: { 11: 5 } as Record<string, number>, sent_at: null as string | null, reason: null as string | null, down_reason: null as string | null,
+  hidden: false, pinned: false,
+}
+type Kept = typeof kept
+const passed = { live: version('线上的正文'), draft: null, videos: { 11: 3 } } // online, and nothing has changed since
+
+// What it answers of it: the lists and submission() of the contract.
+function kolPost(p: Kept) {
+  const n = (...statuses: number[]) => Object.values(p.videos).filter(v => statuses.includes(v)).length, w = (p.draft ?? p.live)!
+  return {
+    ...p, saved_at: '2026-01-01T00:00:00Z', published_at: p.live && '2026-01-01T00:00:00.5Z',
+    list: p.live && !p.down_reason ? (p.hidden ? 'hidden' : 'published') : p.sent_at ? 'waiting' : p.reason || p.down_reason ? 'rejected' : 'draft',
+    uploading: w.status === 1 || n(1) > 0, own_failed: w.status === 3, processing: w.status === 2 || n(2) > 0,
+    nothing: p.live ? !p.draft && !p.down_reason && !n(2, 5) : !n(2, 3, 5),
+    videos: { uploading: n(1), processing: n(2), failed: n(4), fresh: n(5), live: n(3), refused: n(6) },
   }
-  videos: object[] = []
-  saved: { from: string; text: string }[] = []
+}
+
+class Api {
+  posts = [structuredClone(kept)]
+  red: string[] = [] // the lists that have a red dot
+  asked: { what: string; body: any }[] = [] // every write
+  keys = new Map<string, string>() // what was made by which key
   slow?: () => void // set: the next answer to a read of the post, or to a write, waits until this is called
   offline = false
+  lose = false // the next write is done, and nobody hears of it
+  set(...posts: Partial<Kept>[]) {
+    this.posts = posts.map((p, i) => structuredClone({ ...kept, id: `${i + 1}`, ...p }))
+  }
+
+  write(what: string, body: any): [number, object?] {
+    const [, id, last] = /^\w+ \/posts\/(\d+)(\/[\w-]+)?$/.exec(what) ?? []
+    const post = this.posts.find(p => p.id === id), method = what.split(' ')[0]
+    const no: [number, object] = [409, { error: { code: 'INVALID_STATE', message: '' } }]
+    const upload = (token: string) => ({ url: 'https://upload.test/files/', token, max_bytes: 1, expires_at: '2036-01-01T00:00:00Z' })
+    const uploads = (p: Kept) => p.draft!.image_urls.map((url, slot) => (url ? null : upload(`${p.version}:${slot}`)))
+    if (what === 'POST /posts') {
+      const made = this.posts.find(p => p.id === this.keys.get(body.key)) ?? { ...kept, id: '7', version: '700', folder_name: body.folder_name, videos: {},
+        draft: { ...version(body.text), media_type: body.media_type } }
+      if (!this.keys.has(body.key)) this.posts.push(made)
+      this.keys.set(body.key, made.id)
+      return [201, { post: kolPost(made), uploads: uploads(made) }]
+    }
+    if (!post) {
+      const [, video] = /^\w+ \/videos\/(\d+)$/.exec(what) ?? [], of = this.posts.find(p => video in p.videos)
+      if (method === 'DELETE' && of) delete of.videos[video]
+      return of ? [204] : [404, { error: { code: 'NOT_FOUND', message: '' } }]
+    }
+    if (last === '/videos') {
+      if (post.sent_at) return no
+      const video = this.keys.get(body.key) ?? `${20 + Object.keys(post.videos).length}`
+      post.videos[video] ??= 1
+      this.keys.set(body.key, video)
+      return [201, { video: { id: video }, upload: post.videos[video] === 1 ? upload(video) : null }]
+    }
+    if (method === 'DELETE' && !last) return (this.posts = this.posts.filter(p => p !== post)), [204]
+    if (method === 'PUT' && !last) {
+      if (post.sent_at || body.from !== post.version) return no
+      const urls = body.keep.map((n: number | null) => (n === null ? null : (post.draft ?? post.live)!.image_urls[n]))
+      post.draft = { ...version(body.text, { status: urls.includes(null) ? 1 : 4, media_type: body.media_type, image_urls: urls, image_small_urls: urls }) }
+      post.version = `${+post.version + 1}`
+      return [200, { post: kolPost(post), uploads: uploads(post) }]
+    }
+    if (last === '/draft') post.draft = null
+    if (last === '/hidden') post.hidden = body.hidden
+    if (last === '/pinned') post.pinned = body.pinned
+    if (last === '/sent') {
+      if (body.sent && !post.sent_at && body.from !== post.version) return no
+      post.sent_at = body.sent ? sentAt : null
+    }
+    return [200, kolPost(post)]
+  }
 }
 
 const test = base.extend<{ api: Api }>({
@@ -21,36 +92,49 @@ const test = base.extend<{ api: Api }>({
     const api = new Api(), problems: string[] = []
     page.on('pageerror', e => problems.push(e.message))
     page.on('console', m => m.text().includes('Content Security Policy') && problems.push(m.text()))
+    page.on('dialog', d => problems.push(`${d.type()} ${d.message()}`)) // one of the browser's own
     await page.route('**/api/v1/kol/**', async route => {
-      const path = new URL(route.request().url()).pathname.replace('/api/v1/kol', ''), body = route.request().postDataJSON()
-      const answer = (status: number, json: object) => route.fulfill({ status, json })
-      const get = route.request().method() === 'GET'
+      const { pathname, searchParams } = new URL(route.request().url()), path = pathname.replace('/api/v1/kol', ''), method = route.request().method()
       if (api.offline) return route.abort('internetdisconnected')
-      if (path === '/posts/counts' && api.slow) await new Promise<void>(go => (api.slow = go))
-      if (path === '/posts/counts') return answer(200, { draft: 0, waiting: 0, rejected: 0, published: 0, hidden: 0, [api.post.list]: 1 })
-      if (path === '/posts') return answer(200, { items: route.request().url().includes(`list=${api.post.list}`) ? [api.post] : [], next_cursor: null })
-      if (get && path.endsWith('/videos')) return answer(200, { items: api.videos, next_cursor: null })
-      if (path.endsWith('/sent')) return answer(200, (api.post = { ...api.post, list: api.post.was_live ? api.post.list : 'waiting', sent_at: '2026-01-01T01:00:00Z' }))
-      const now = api.post
-      if (api.slow) await new Promise<void>(go => (api.slow = go))
-      if (get) return answer(200, now)
-      if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
-      if (path.endsWith('/videos')) {
-        api.videos = [{ id: '9', title: 'a.mp4', status: 1, size_bytes: 1, duration_sec: null, cover_url: null, reason: null, created_at: '2026-01-01T00:00:00Z' }]
-        return answer(201, { video: api.videos[0], upload: { url: 'https://upload.test/files/', token: 't', max_bytes: 1, expires_at: '2036-01-01T00:00:00Z' } })
+      const id = /^\/posts\/(\d+)/.exec(path)?.[1], post = api.posts.find(p => p.id === id)
+      let answer: [number, object?]
+      if (method !== 'GET') {
+        const body = route.request().postDataJSON()
+        api.asked.push({ what: `${method} ${path}`, body })
+        answer = api.write(`${method} ${path}`, body)
+        if (api.lose) return (api.lose = false), route.abort('connectionreset')
+      } else if (path === '/me') {
+        answer = [200, { id: '3', account: 'a', name: 'n', bio: '', avatar_url: null, fans_base: 0, fans: 0, find: 'https://find.test' }]
+      } else if (path === '/posts/counts') {
+        const count = (list: string) => ({ count: api.posts.filter(p => kolPost(p).list === list).length, red: api.red.includes(list) })
+        answer = [200, { draft: count('draft'), waiting: count('waiting'), rejected: count('rejected'), published: count('published'), hidden: count('hidden') }]
+      } else if (path === '/posts') {
+        answer = [200, { items: api.posts.map(kolPost).filter(p => p.list === searchParams.get('list')), next_cursor: null }]
+      } else if (post && path.endsWith('/videos')) {
+        const items = Object.entries(post.videos).map(([id, status]) => ({ id, title: `视频${id}`, status, size_bytes: 1, duration_sec: null, cover_url: null,
+          created_at: '2026-01-01T00:00:00Z', reason: status === 6 ? '画面有水印' : null }))
+        answer = [200, { items, next_cursor: null }]
+      } else {
+        answer = post ? [200, kolPost(post)] : [404, { error: { code: 'NOT_FOUND', message: '' } }]
       }
-      api.saved.push(body)
-      return body.from === api.post.version ? answer(200, { post: api.post, uploads: [] }) : answer(409, { error: { code: 'INVALID_STATE', message: '' } })
+      const waits = method !== 'GET' ? !path.endsWith('/sent') : path === '/posts/counts' || (post && !path.endsWith('/videos'))
+      if (api.slow && waits) await new Promise<void>(go => (api.slow = go))
+      return route.fulfill({ status: answer[0], json: answer[1] })
     })
-    await page.route('https://upload.test/**', route => route.abort())
+    for (const cdn of ['upload', 'static']) await page.route(`https://${cdn}.test/**`, route => route.abort())
     await page.addInitScript(() => localStorage.setItem('kol_token', 'mine'))
-    await page.goto('/#/posts/1')
-    await expect(page.getByRole('button', { name: '提交审核' })).toBeEnabled() // read, so that a test holds back its own answer
     await use(api)
     expect(problems).toEqual([])
   },
 })
+
+// A post is on the screen once its buttons are: a test holds back an answer of its own then.
+async function open(page: Page, hash = '#/posts/1') {
+  await page.goto(`/${hash}`)
+  await expect(page.getByRole('button', { name: /^(取消)?置顶$/ }).first()).toBeEnabled()
+}
 const comeBack = 'document.dispatchEvent(new Event("visibilitychange"))' // to the tab: the page reads everything again
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
 // The next answer waits, once asked for by ask, until what this returns is called.
 async function hold(api: Api, ask: () => Promise<unknown>) {
@@ -62,54 +146,70 @@ async function hold(api: Api, ask: () => Promise<unknown>) {
   return release
 }
 
-test('Rule_LateAnswers_编辑框开着时别处存了新的一版_保存被拒_不会盖掉它', async ({ page, api }) => {
-  await page.getByRole('button', { name: '编辑' }).click()
-  api.post = { ...api.post, version: '200', text: '手机上刚改的' }
+test('Rule_LateAnswers_编辑框开着时别处存了新的一版_保存带的仍是打开时的版本_不会盖掉它', async ({ page, api }) => {
+  await open(page)
+  await button(page, '编辑').click()
+  Object.assign(api.posts[0], { version: '200', draft: version('手机上刚改的') })
   await page.evaluate(comeBack)
   await expect(page.locator('section').getByText('手机上刚改的')).toBeAttached()
   await expect(page.locator('#form-text')).toHaveValue('旧的正文')
+  await expect(page.locator('dialog').getByText('已刷新')).toBeHidden()
   await page.locator('#form-text').fill('电脑上改的')
-  await page.getByRole('button', { name: '保存草稿' }).click()
-  await expect(page.getByText('没有保存：这条帖子在别处改过')).toBeVisible()
-  expect(api.saved).toMatchObject([{ from: '100', text: '电脑上改的' }])
+  await button(page, '保存草稿').click()
+  await expect(button(page, '刷新后再改')).toBeVisible()
+  expect(api.asked).toMatchObject([{ what: 'PUT /posts/1', body: { from: '100', text: '电脑上改的' } }])
+  expect(api.posts[0].draft!.text).toBe('手机上刚改的')
 })
 
 test('Rule_LateAnswers_提交之后才回来的旧应答_不会盖掉新的样子', async ({ page, api }) => {
+  await open(page)
   const release = await hold(api, () => page.evaluate(comeBack))
-  await page.getByRole('button', { name: '提交审核' }).click()
-  await expect(page.getByRole('button', { name: '取消送审' })).toBeVisible()
+  await button(page, '提交审核').click()
+  await expect(button(page, '取消送审')).toBeVisible()
   const old = page.waitForResponse('**/api/v1/kol/posts/1')
   release()
   await old
   await page.waitForTimeout(100)
-  await expect(page.getByRole('button', { name: '取消送审' })).toBeVisible()
+  await expect(button(page, '取消送审')).toBeVisible()
 })
 
-test('Rule_LateAnswers_提交之后又退回草稿的_不再说已提交审核', async ({ page, api }) => {
-  await page.getByRole('button', { name: '提交审核' }).click()
-  await expect(page.getByText('已提交审核。')).toBeVisible()
-  await page.evaluate(comeBack)
-  await page.waitForTimeout(100)
-  await expect(page.getByText('已提交审核。')).toBeVisible()
-  api.post = { ...api.post, list: 'draft', sent_at: null } // its only new video could not be processed
-  await page.evaluate(comeBack)
-  await expect(page.getByRole('button', { name: '提交审核' })).toBeVisible()
-  await expect(page.getByText('已提交审核。')).toBeHidden()
-})
+for (const [name, post, list, waits, back] of [
+  ['新帖唯一的视频处理失败', {}, 'draft', '排队中', { videos: { 11: 4 }, sent_at: null }],
+  ['新帖没通过', {}, 'draft', '排队中', { reason: '太糊', sent_at: null }],
+  ['已发布的帖子新加的视频处理失败', { ...passed, videos: { 11: 3, 12: 2 } }, 'published', '处理中', { videos: { 11: 3, 12: 4 }, sent_at: null }],
+  ['已发布的帖子修改没通过', { ...passed, draft: version('改过的') }, 'published', '修改待审核', { reason: '太糊', sent_at: null }],
+] as const) {
+  for (const where of ['列表', '帖子页']) {
+    test(`Rule_LateAnswers_提交之后又退回来_${name}_${where}不再说在等审核`, async ({ page, api }) => {
+      api.set(post)
+      await open(page, where === '列表' ? `#/posts?list=${list}` : '#/posts/1')
+      await button(page, '提交审核').click()
+      await expect(page.getByText('已提交审核。')).toBeVisible()
+      if (list === 'draft' && where === '列表') await page.getByRole('link', { name: '待审核' }).click()
+      await expect(page.getByText(waits, { exact: true })).toBeVisible()
+      await page.evaluate(comeBack)
+      Object.assign(api.posts[0], back)
+      await page.evaluate(comeBack)
+      for (const gone of ['已提交审核。', '排队中', '修改待审核', '处理中']) await expect(page.locator('section').getByText(gone, { exact: true })).toBeHidden()
+      if (where === '帖子页') await expect(button(page, '编辑')).toBeEnabled()
+    })
+  }
+}
 
 test('Rule_LateAnswers_保存还没有回音时_编辑框关不掉', async ({ page, api }) => {
-  await page.getByRole('button', { name: '编辑' }).click()
+  await open(page)
+  await button(page, '编辑').click()
   await page.locator('#form-text').fill('改过的')
-  const release = await hold(api, () => page.getByRole('button', { name: '保存草稿' }).click())
-  await expect(page.getByRole('button', { name: '取消' })).toBeDisabled()
-  await page.keyboard.press('Escape')
+  const release = await hold(api, () => button(page, '保存草稿').click())
+  await expect(button(page, '取消')).toBeDisabled()
+  await page.locator('#form-text').press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(1) // and it does not ask either
   release()
   await expect(page.getByText('草稿已保存。')).toBeVisible()
 })
 
 test('Rule_LateAnswers_换列表时断网_不把上一个列表的帖子当成这一个的', async ({ page, api }) => {
-  await page.goto('/#/posts?list=draft')
+  await open(page, '#/posts?list=draft')
   await expect(page.getByRole('link', { name: '旧的正文' })).toBeVisible()
   api.offline = true
   await page.getByRole('link', { name: '已发布' }).click()
@@ -120,19 +220,11 @@ test('Rule_LateAnswers_换列表时断网_不把上一个列表的帖子当成�
   await expect(page.getByText('还没有已发布的帖子。')).toBeVisible()
 })
 
-test('Rule_LateAnswers_在已发布列表里提交的修改又退回_不再说已提交审核', async ({ page, api }) => {
-  api.post = { ...api.post, list: 'published', status: 5, published_at: '2026-01-01T00:00:00Z', was_live: true } // sent in or not, it stays in this list
-  await page.goto('/#/posts?list=published')
-  await page.getByRole('button', { name: '提交审核' }).click()
-  await expect(page.getByText('已提交审核。')).toBeVisible()
-  api.post = { ...api.post, sent_at: null }
-  await page.evaluate(comeBack)
-  await expect(page.getByRole('button', { name: '提交审核' })).toBeVisible()
-  await expect(page.getByText('已提交审核。')).toBeHidden()
-})
+const oneFilm = { name: 'a.mp4', mimeType: 'video/mp4', buffer: Buffer.from('a') }
 
 test('Rule_LateAnswers_选完视频马上离开这一页_不会被带走', async ({ page, api }) => {
-  const release = await hold(api, () => page.locator('input[type=file][multiple]').setInputFiles({ name: 'a.mp4', mimeType: 'video/mp4', buffer: Buffer.from('a') }))
+  await open(page)
+  const release = await hold(api, () => page.locator('input[type=file][multiple]').setInputFiles(oneFilm))
   await page.goto('/#/posts?list=published')
   await expect(page.getByText('还没有已发布的帖子。')).toBeVisible()
   const read = page.waitForResponse('**/api/v1/kol/posts/1')
@@ -143,7 +235,8 @@ test('Rule_LateAnswers_选完视频马上离开这一页_不会被带走', async
 })
 
 test('Rule_LateAnswers_删除还没有回音就离开_不会被带走', async ({ page, api }) => {
-  await page.getByRole('button', { name: '删除' }).click()
+  await open(page)
+  await button(page, '删除').first().click()
   const release = await hold(api, () => page.getByRole('dialog').getByRole('button', { name: '删除' }).click())
   await page.goto('/#/')
   await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible()
@@ -156,11 +249,325 @@ test('Rule_LateAnswers_删除还没有回音就离开_不会被带走', async ({
 
 test('Rule_LateAnswers_列表还没打开就去了一条帖子_页签不会被换掉', async ({ page, api }) => {
   const release = await hold(api, () => page.goto('/#/posts'))
-  await page.goto('/#/posts/1?tab=live')
-  await expect(page.getByRole('button', { name: '提交审核' })).toBeEnabled()
+  await open(page, '#/posts/1?tab=live')
   const counts = page.waitForResponse('**/api/v1/kol/posts/counts')
   release()
   await counts
   await page.waitForTimeout(100)
   expect(page.url()).toContain('/posts/1?tab=live')
+})
+
+const png = { name: 'b.png', mimeType: 'image/png', buffer: Buffer.from('b') }
+
+test('1.2 帖子自己的图片上传断了：去掉它再保存就能提交；正在这一页上传：不能编辑也不能提交', async ({ page, api }) => {
+  api.set({ draft: pictures(1, null) })
+  await open(page)
+  await expect(page.getByText('1 张图片没传完，点“编辑”重新选。')).toBeVisible()
+  await expect(button(page, '提交审核')).toBeDisabled()
+  await button(page, '编辑').click()
+  await button(page, '移除第 1 个').click()
+  await page.getByLabel('纯文字').check()
+  await button(page, '保存草稿').click()
+  await expect(button(page, '提交审核')).toBeEnabled()
+
+  await button(page, '编辑').click()
+  await page.getByLabel('图片（1–9 张').check()
+  await page.locator('dialog input[type=file]').setInputFiles(png)
+  await button(page, '保存草稿').click()
+  await expect(page.getByText('图片上传中 0%，传完才能编辑和提交。')).toBeVisible()
+  await expect(button(page, '编辑')).toBeDisabled()
+  await expect(button(page, '提交审核')).toBeDisabled()
+})
+
+test('1.3 9 张图坏了 1 张：只重选坏的那张，另外几张留用', async ({ page, api }) => {
+  api.set({ draft: pictures(3, 'https://static.test/a#00', null, 'https://static.test/c#00') })
+  await open(page)
+  await expect(page.getByText('图片处理失败', { exact: true })).toHaveCSS('color', red)
+  await expect(button(page, '提交审核')).toBeDisabled()
+  await expect(page.getByText('1 张图片没传好，点“编辑”重新选。')).toBeVisible()
+  await button(page, '编辑').click()
+  await expect(page.getByText('没传好重新选')).toHaveCount(1)
+  await page.locator('dialog figure input[type=file]').setInputFiles(png)
+  const up = page.waitForRequest('https://upload.test/files/')
+  await button(page, '保存草稿').click()
+  expect(api.asked).toMatchObject([{ what: 'PUT /posts/1', body: { from: '100', keep: [0, null, 2] } }])
+  expect(Buffer.from((await up).headers()['upload-metadata'].split(' ')[1], 'base64').toString()).toBe('101:1') // the token of the second place
+})
+
+test('1.4 视频正在上传：蓝色「待提交」，等它传完或删掉才能提交', async ({ page, api }) => {
+  await open(page)
+  await page.locator('input[type=file][multiple]').setInputFiles(oneFilm)
+  await expect(page.locator('tr:has(progress)').getByText('待提交', { exact: true })).toHaveCSS('color', blue)
+  await expect(page.getByText('有视频还没传完：传完它，或者删掉它，才能提交。')).toBeVisible()
+  await expect(button(page, '提交审核')).toBeDisabled()
+  expect(api.asked).toMatchObject([{ what: 'POST /posts/1/videos', body: { title: 'a.mp4', size_bytes: 1 } }])
+})
+
+test('1.8 删掉正在上传的视频、整条草稿：不再往上传', async ({ page, api }) => {
+  await open(page)
+  for (const deleted of [page.locator('tr:has(progress)'), page.locator('.head')]) {
+    await page.locator('input[type=file][multiple]').setInputFiles(oneFilm)
+    await expect(button(page, '提交审核')).toBeDisabled()
+    await deleted.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '删除' }).click()
+    await expect(page.locator('progress')).toBeHidden()
+    if (api.posts.length) await expect(button(page, '提交审核')).toBeEnabled()
+    await page.reload() // no question whether to leave, which there is as long as something is being uploaded
+  }
+  expect(api.posts).toEqual([])
+})
+
+test('1.9 两个页面都改了：后点的保存不成功，打的字留着，刷新后再改', async ({ page, api }) => {
+  for (const post of [{}, { ...passed, draft: version('旧的正文') }]) {
+    api.set(post)
+    api.asked = []
+    await open(page)
+    await page.reload()
+    await button(page, '编辑').click()
+    await page.locator('#form-text').fill('这一页改的')
+    Object.assign(api.posts[0], { version: '200', draft: { ...pictures(4, 'https://static.test/a#00', 'https://static.test/b#00'), text: '另一页先存的' } })
+    await button(page, '保存草稿').click()
+    await expect(page.getByText('没有成功：这条帖子在别处改过')).toBeVisible()
+    await expect(page.locator('#form-text')).toHaveValue('这一页改的')
+    await button(page, '刷新后再改').click()
+    await expect(page.locator('dialog').getByText('另一页先存的')).toBeVisible()
+    await expect(page.locator('#form-text')).toHaveValue('这一页改的')
+    await button(page, '保存草稿').click()
+    await expect(page.getByText('草稿已保存。')).toBeVisible()
+    expect(api.asked.map(a => a.body)).toEqual([
+      { from: '100', text: '这一页改的', media_type: 0, keep: [] }, { from: '200', text: '这一页改的', media_type: 1, keep: [0, 1] },
+    ])
+  }
+})
+
+test('1.10 保存在先：另一页的提交不成功，刷新成刚保存的内容，再点一次才提交', async ({ page, api }) => {
+  await open(page)
+  Object.assign(api.posts[0], { version: '200', draft: version('另一页先存的') })
+  await button(page, '提交审核').click()
+  await expect(page.getByText('没有提交：这条帖子刚有变化')).toBeVisible()
+  await expect(page.getByText('另一页先存的')).toBeVisible()
+  expect(api.posts[0].sent_at).toBeNull()
+  await button(page, '提交审核').click()
+  await expect(button(page, '取消送审')).toBeVisible()
+  expect(api.asked.map(a => a.body.from)).toEqual(['100', '200'])
+})
+
+test('1.10 提交在先：另一页的保存不成功，打的字留着，取消送审之后才能存', async ({ page, api }) => {
+  await open(page)
+  await button(page, '编辑').click()
+  await page.locator('#form-text').fill('这一页改的')
+  api.posts[0].sent_at = sentAt
+  await button(page, '保存草稿').click()
+  await button(page, '刷新后再改').click()
+  await expect(page.getByText('这条帖子正在等审核，要改先取消送审。')).toBeVisible()
+  await expect(button(page, '保存草稿')).toBeDisabled()
+  await page.getByRole('dialog').getByRole('button', { name: '取消送审' }).click()
+  await expect(page.locator('#form-text')).toHaveValue('这一页改的')
+  await button(page, '保存草稿').click()
+  await expect(page.getByText('草稿已保存。')).toBeVisible()
+  expect(api.posts[0].draft!.text).toBe('这一页改的')
+})
+
+test('2.10 保存新帖、传视频时没等到回音，再来一次：只有一条帖子、一个视频', async ({ page, api }) => {
+  await page.goto('/#/posts')
+  await button(page, '发帖').click()
+  await page.locator('#form-text').fill('新的')
+  await page.locator('#form-folder').fill('秋天')
+  api.lose = true
+  await button(page, '保存草稿').click()
+  await expect(page.getByText('不会存成两条')).toBeVisible()
+  await expect(page.locator('#form-text')).toBeDisabled() // the same again, or what he changed now would be lost
+  await button(page, '保存草稿').click()
+  await expect(page.getByText('草稿已保存。')).toBeVisible()
+  expect(api.posts).toHaveLength(2)
+
+  await open(page, '#/posts/7')
+  api.lose = true
+  await page.locator('input[type=file][multiple]').setInputFiles([oneFilm, { ...oneFilm, name: 'b.mp4' }])
+  await expect(page.getByText('「a.mp4」没有传上去')).toBeVisible()
+  await button(page, '重试').click()
+  await expect(page.getByText('没有传上去')).toBeHidden()
+  expect(Object.values(api.posts[1].videos)).toEqual([1, 1])
+  const keys = api.asked.map(a => a.body.key)
+  for (const key of keys) expect(key).toMatch(/^[0-9a-f]{32}$/)
+  expect([keys[1], keys[4]]).toEqual([keys[0], keys[2]])
+  expect(new Set(keys).size).toBe(3)
+})
+
+test('6.1 有修改版也有线上版：两个按钮切换，再保存一次修改版换成新的', async ({ page, api }) => {
+  api.set({ ...passed, draft: version('改过的') })
+  await open(page)
+  await expect(page.locator('.words')).toHaveText('改过的')
+  await button(page, '线上版（用户看到的）').click()
+  await expect(page.locator('.words')).toHaveText('线上的正文')
+  Object.assign(api.posts[0], { version: '200', draft: version('又改过的') })
+  await page.evaluate(comeBack)
+  await expect(page.locator('.words')).toHaveText('又改过的')
+  api.posts[0].draft = null
+  await page.evaluate(comeBack)
+  await expect(page.locator('.words')).toHaveText('线上的正文')
+  await expect(button(page, '修改版（未上线）')).toBeHidden()
+})
+
+const red = 'rgb(181, 51, 51)', blue = 'rgb(49, 102, 173)', green = 'rgb(26, 122, 76)', black = 'rgb(31, 30, 29)'
+type Lines = [text: string, colour: string][]
+
+// Every line of a cell, and nothing else.
+async function reads(page: Page, row: number, cell: string, lines: Lines) {
+  const found = page.locator('tr:has(td)').nth(row).locator(`td.${cell} > div`)
+  await expect(found).toHaveText(lines.map(([text]) => text))
+  for (const [i, [, colour]] of lines.entries()) await expect(found.nth(i).locator('a').or(found.nth(i)).last()).toHaveCSS('color', colour)
+}
+
+test('13.2 状态一栏', async ({ page, api }) => {
+  const all: [list: string, post: Partial<Kept>, lines: Lines][] = [
+    ['draft', {}, [['草稿', black]]],
+    ['draft', { draft: pictures(1, null) }, [['草稿', black]]],
+    ['draft', { draft: pictures(3, null) }, [['草稿', black], ['图片处理失败', red]]],
+    ['draft', { draft: film(3) }, [['草稿', black], ['短片处理失败', red]]],
+    ['draft', { videos: { 11: 4 } }, [['草稿', black]]],
+    ['waiting', { sent_at: sentAt }, [['待审核', green], ['排队中', green]]],
+    ['waiting', { sent_at: sentAt, reason: '太糊' }, [['待审核', green], ['排队中', green]]],
+    ['waiting', { sent_at: sentAt, videos: { 11: 2 } }, [['待审核', green], ['处理中', green]]],
+    ['waiting', { sent_at: sentAt, videos: { 11: 4 } }, [['待审核', green], ['处理中', green]]],
+    ['waiting', { sent_at: sentAt, draft: pictures(3, null) }, [['待审核', green], ['处理中', green]]],
+    ['waiting', { ...passed, sent_at: sentAt, down_reason: '有广告' }, [['待审核', green], ['已下架：有广告', red], ['排队中', green]]],
+    ['rejected', { reason: '太糊' }, [['未通过：太糊', red]]],
+    ['rejected', { ...passed, down_reason: '有广告' }, [['已下架：有广告', red]]],
+    ['rejected', { ...passed, down_reason: '有广告', reason: '太糊' }, [['已下架：有广告', red], ['未通过：太糊', red]]],
+    ['rejected', { reason: '太糊', draft: pictures(3, null) }, [['未通过：太糊', red], ['图片处理失败', red]]],
+    ['published', passed, [['已发布', black]]],
+    ['published', { ...passed, videos: { 11: 5 } }, [['已发布', black]]],
+    ['published', { ...passed, draft: version('改过的') }, [['已发布', black], ['有未提交的修改', blue]]],
+    ['published', { ...passed, draft: version('改过的'), sent_at: sentAt, reason: '太糊' }, [['已发布', black], ['修改待审核', green]]],
+    ['published', { ...passed, draft: film(2), sent_at: sentAt }, [['已发布', black], ['处理中', green]]],
+    ['published', { ...passed, draft: version('改过的'), reason: '太糊' }, [['已发布', black], ['修改未通过：太糊', red]]],
+    ['published', { ...passed, draft: film(3) }, [['已发布', black], ['短片处理失败', red]]],
+    ['hidden', { ...passed, hidden: true }, [['已隐藏', black]]],
+    ['hidden', { ...passed, hidden: true, draft: version('改过的'), sent_at: sentAt }, [['已隐藏', black], ['修改待审核', green]]],
+  ]
+  for (const list of new Set(all.map(([list]) => list))) {
+    const here = all.filter(row => row[0] === list)
+    api.set(...here.map(row => row[1]))
+    await open(page, `#/posts?list=${list}`)
+    for (const [i, [, , lines]] of here.entries()) await reads(page, i, 'state', lines)
+  }
+})
+
+test('13.3 文件夹一栏，和帖子页的五个页签', async ({ page, api }) => {
+  const videos = { 1: 3, 2: 3, 3: 3, 4: 3, 5: 5, 6: 4 } // the example of the list
+  api.set({ ...passed, videos }, { ...passed, videos: { ...videos, 7: 1, 8: 2, 9: 6 } }, { ...passed, videos: {} })
+  await open(page, '#/posts?list=published')
+  await reads(page, 0, 'folder', [['已通过 4', black], ['待提交 1', blue], ['处理失败 1', red]])
+  await reads(page, 1, 'folder', [['已通过 4', black], ['待提交 3', blue], ['未通过 1', red], ['处理失败 1', red]])
+  await reads(page, 2, 'folder', [])
+
+  api.set({ ...passed, videos, sent_at: sentAt })
+  await page.evaluate(comeBack)
+  await reads(page, 0, 'folder', [['已通过 4', black], ['待审核 1', green], ['处理失败 1', red]])
+  api.set({ ...passed, videos: { 1: 3, 9: 6 }, down_reason: '有广告' }) // still black
+  await open(page, '#/posts?list=rejected')
+  await reads(page, 0, 'folder', [['已通过 1', black], ['未通过 1', red]])
+  await page.getByRole('link', { name: '未通过 1' }).last().click()
+  await expect(page.locator('td').getByText('画面有水印')).toHaveCSS('color', red)
+
+  api.set({ ...passed, videos: { ...videos, 7: 1, 8: 2, 9: 6 } })
+  const row = page.locator('td.narrow > div:first-child')
+  await page.goto('/#/posts/1?tab=todo')
+  await page.reload()
+  await expect(row).toHaveText(['待提交', '待提交', '待提交（处理中）'])
+  for (const div of await row.all()) await expect(div).toHaveCSS('color', blue)
+  await expect(page.locator('.tabs a')).toHaveText(['已通过4', '待提交3', '待审核', '未通过1', '处理失败1'])
+  api.set({ ...passed, videos: { 5: 5, 8: 2 }, sent_at: sentAt })
+  await page.goto('/#/posts/1?tab=waiting')
+  await page.reload()
+  await expect(row).toHaveText(['待审核', '待审核（处理中）'])
+  for (const div of await row.all()) await expect(div).toHaveCSS('color', green)
+})
+
+test('13.4 页签红点：五个都照服务器说的亮，点开看过不灭', async ({ page, api }) => {
+  await open(page, '#/posts?list=draft')
+  const dots = page.locator('.tabs a:has(i)')
+  await expect(dots).toHaveCount(0)
+  api.red = ['draft', 'waiting', 'rejected', 'published', 'hidden']
+  await page.evaluate(comeBack)
+  await expect(dots).toHaveText(['草稿1', '待审核', '未通过', '已发布', '已隐藏'])
+  for (const name of ['未通过', '草稿']) await page.locator('.tabs').getByRole('link', { name }).click()
+  await expect(dots).toHaveCount(5)
+  api.set({ videos: { 11: 4 } }) // it does not work it out by itself
+  api.red = ['hidden']
+  await page.evaluate(comeBack)
+  await expect(dots).toHaveText(['已隐藏'])
+})
+
+// The buttons of the post, the same in the list and on its page; [name]: grey. And those of its videos, tab by tab.
+async function offers(page: Page, api: Api, post: Partial<Kept>, list: string, buttons: string[], videos: Record<string, string[]> = {}) {
+  api.set(post)
+  const names = (under: string) => page.locator(under).evaluateAll(all => all.map(b => ((b as HTMLButtonElement).disabled ? `[${b.textContent}]` : b.textContent!.trim())))
+  for (const [hash, under] of [[`#/posts?list=${list}`, 'td.actions button'], ['#/posts/1', '.head .end button']]) {
+    await page.goto(`/${hash}`)
+    await page.reload()
+    await expect.poll(() => names(under), `${list} ${hash}`).toEqual(buttons)
+  }
+  for (const [tab, wanted] of Object.entries(videos)) {
+    await page.locator('section > .tabs').getByRole('link', { name: tab }).click()
+    await expect.poll(() => names('td.actions > *'), tab).toEqual(wanted)
+  }
+}
+const all = ['播放', '封面', '改名', '删除'], five = { 11: 3, 12: 5, 13: 6, 14: 4 }
+
+test('13.5 没上过线的帖子在【草稿】【未通过】里能做什么', async ({ page, api }) => {
+  const mine = { '待提交': all, '未通过': ['播放', '删除'], '处理失败': ['删除'] }
+  await offers(page, api, { videos: { 12: 5, 13: 6, 14: 4 } }, 'draft', ['提交审核', '编辑', '置顶', '删除'], mine)
+  await expect(page.locator('label.btn', { hasText: '上传视频' })).not.toHaveClass(/off/)
+  await expect(button(page, '改文件夹名字')).toBeEnabled()
+  await offers(page, api, { videos: { 12: 5 }, reason: '太糊' }, 'rejected', ['提交审核', '编辑', '置顶', '删除'])
+  await button(page, '编辑').click()
+  await expect(button(page, '放弃修改')).toBeHidden() // there is nothing to go back to
+
+  for (const [post, why] of [
+    [{ videos: {} }, '至少要有 1 个视频'], [{ videos: { 13: 6, 14: 4 } }, '至少要有 1 个视频'],
+    [{ videos: { 11: 1 } }, '有视频还没传完'], [{ draft: pictures(1, null) }, '1 张图片没传完'],
+  ] as const) {
+    await offers(page, api, post, 'draft', ['[提交审核]', '编辑', '置顶', '删除'])
+    await expect(page.locator('.post').getByText(why)).toBeVisible()
+    await page.goto('/#/posts?list=draft')
+    await expect(page.locator('td.actions').getByText(why)).toBeVisible()
+  }
+  await offers(page, api, { videos: { 12: 2 } }, 'draft', ['提交审核', '编辑', '置顶', '删除']) // that is up to us
+  await offers(page, api, { draft: film(2) }, 'draft', ['提交审核', '[编辑]', '置顶', '删除'])
+})
+
+test('13.6 帖子等审核时能做什么', async ({ page, api }) => {
+  const waiting = { sent_at: sentAt, videos: five }, mine = { '已通过': all, '待审核': ['播放', '封面', '改名'], '未通过': ['播放', '删除'], '处理失败': ['删除'] }
+  await offers(page, api, waiting, 'waiting', ['取消送审', '置顶'], mine)
+  await expect(page.locator('label.btn', { hasText: '上传视频' })).toHaveClass(/off/)
+  await expect(button(page, '改文件夹名字')).toBeEnabled()
+  await offers(page, api, { ...passed, ...waiting }, 'published', ['取消送审', '置顶', '隐藏'], mine)
+  await offers(page, api, { ...passed, ...waiting, hidden: true, pinned: true }, 'hidden', ['取消送审', '取消置顶', '取消隐藏'], mine)
+  await offers(page, api, { ...passed, ...waiting, down_reason: '有广告' }, 'waiting', ['取消送审', '置顶', '隐藏'], mine)
+  await button(page, '隐藏').click()
+  await expect(button(page, '取消隐藏')).toBeEnabled()
+  await button(page, '取消送审').click()
+  await expect(button(page, '提交审核')).toBeEnabled()
+  expect(api.asked.map(a => a.what)).toEqual(['PUT /posts/1/hidden', 'PUT /posts/1/sent'])
+})
+
+test('13.7 上过线的、不在等审核的帖子能做什么', async ({ page, api }) => {
+  const mine = { '已通过': all, '待提交': all, '未通过': ['播放', '删除'], '处理失败': ['删除'] }
+  await offers(page, api, { ...passed, videos: five }, 'published', ['提交审核', '编辑', '置顶', '隐藏'], mine)
+  for (const videos of [{ 11: 3 }, { 11: 3, 13: 6, 14: 4 }, {}] as Kept['videos'][]) { // nothing to send in
+    await offers(page, api, { ...passed, videos }, 'published', ['编辑', '置顶', '隐藏'])
+    await offers(page, api, { ...passed, videos, hidden: true }, 'hidden', ['编辑', '置顶', '取消隐藏'])
+  }
+  await offers(page, api, { ...passed, videos: { 11: 3, 12: 1 } }, 'published', ['[提交审核]', '编辑', '置顶', '隐藏'])
+  await offers(page, api, { ...passed, videos: {}, draft: version('改过的') }, 'published', ['提交审核', '编辑', '置顶', '隐藏']) // no video at all
+  await offers(page, api, { ...passed, down_reason: '有广告' }, 'rejected', ['提交审核', '编辑', '置顶', '隐藏']) // just as it is
+  await offers(page, api, { ...passed, draft: version('改过的') }, 'published', ['提交审核', '编辑', '置顶', '隐藏'])
+  await button(page, '编辑').click()
+  await button(page, '放弃修改').click()
+  await page.getByRole('dialog', { name: '放弃修改？' }).getByRole('button', { name: '放弃修改' }).click()
+  await expect(page.getByText('已放弃修改。')).toBeVisible()
+  expect(api.asked.map(a => a.what)).toEqual(['DELETE /posts/1/draft'])
+  await expect(page.locator('.words')).toHaveText('线上的正文')
 })
