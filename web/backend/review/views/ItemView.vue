@@ -307,5 +307,9 @@ kbd.lead { margin: 0 6px 0 0; }
 @media (max-width: 1360px) {
   .item { grid-template-columns: 350px minmax(0, 1fr) 330px; }
   .item .grade { min-width: 96px; }
+  /* The question above its answers: beside them no room is left for it. */
+  .item .asking .verdict { flex-wrap: wrap; }
+  .item .verdict p { flex-basis: 100%; max-width: none; white-space: nowrap; text-overflow: ellipsis; }
+  .item .verdict br { display: none; }
 }
 </style>
