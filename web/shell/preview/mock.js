@@ -33,7 +33,7 @@
       videos: [
         video('（演示）正常播放.mp4', 720, true),
         video('（演示）播到 30 秒断网：卡几秒后提示播放失败，点重试从断处继续.mp4', 720, true),
-        video('（演示）作者已删除这个视频.mp4', 720, false),
+        video('（演示）这个视频已下架.mp4', 720, false),
       ],
     },
     { name: '健身入门 30 天', kol: kol('阿杰健身'), days: 3, pinned: true, videos: range(30, i => video(`Day ${i} ${['热身与拉伸', '核心训练', '有氧燃脂', '上肢力量', '下肢力量'][i % 5]}.mp4`, 600 + i * 17, false)) },

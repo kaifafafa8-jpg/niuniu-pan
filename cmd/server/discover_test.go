@@ -530,6 +530,9 @@ func TestAC108_FollowDot(t *testing.T) {
 	other, _ := e.published(quiet, "v")
 	expect("a post of the other one", false, true)
 
+	e.kolPage(u, quiet)
+	expect("he looked there too", false, false)
+
 	// One time is kept, that of the newest video he has seen here.
 	whileHidden := func() {
 		e.hide(quiet, other, true)
