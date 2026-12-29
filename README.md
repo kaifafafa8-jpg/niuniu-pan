@@ -40,7 +40,7 @@ TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/' go test -count=1 ./...
 ```sql
 CREATE DATABASE niuniu CHARACTER SET utf8mb4;
 CREATE USER IF NOT EXISTS app IDENTIFIED BY '…';     -- 主服务器和管理员命令用。表由 API 启动时自己建
-GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON niuniu.* TO app;
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP ON niuniu.* TO app;
 CREATE USER IF NOT EXISTS backup IDENTIFIED BY '…';  -- 每日备份用
 GRANT SELECT ON niuniu.* TO backup;
 

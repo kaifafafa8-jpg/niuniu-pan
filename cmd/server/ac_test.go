@@ -89,6 +89,38 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// The API server's own account builds the tables of an empty database, with the rights the README gives it.
+func TestAppGrantsRunTheMigrations(t *testing.T) {
+	const name = "niuniu_test_app" // the database and the account
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := regexp.MustCompile(`(?m)^GRANT (.*) ON niuniu\.\* TO app;`).FindStringSubmatch(string(readme))
+	if grant == nil {
+		t.Fatal("the README grants the account app nothing")
+	}
+	exec := func(queries ...string) {
+		t.Helper()
+		for _, q := range queries {
+			if _, err := testDB.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clear := []string{"DROP DATABASE IF EXISTS " + name, "DROP USER IF EXISTS " + name}
+	exec(clear...)
+	defer exec(clear...)
+	exec("CREATE DATABASE "+name+" CHARACTER SET utf8mb4", "CREATE USER "+name+" IDENTIFIED BY 'x'", "GRANT "+grant[1]+" ON "+name+".* TO "+name)
+	cfg := testCfg.Clone()
+	cfg.User, cfg.Passwd, cfg.DBName = name, "x", name
+	db, err := openDB(cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+}
+
 // env is one server instance with its own fake clock and fresh rate limiters.
 type env struct {
 	t      *testing.T
