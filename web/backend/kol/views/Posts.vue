@@ -28,12 +28,10 @@ const shown = ref<List>() // the list that posts are from
 
 const on = actions(() => load(), () => [counts.value?.waiting.count, ...posts.value.map(p => p.sent_at)].join())
 const { said, error, act } = on
-const unread = ref('')
-const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, unread)
-const { more, next } = rows
-const readCounts = newest(() => api<Counts>('GET', '/posts/counts'), n => (counts.value = n), ref('')) // without an answer, the last ones stay
+const { load: readRows, error: rowsError, more, next, again } = pager<KolPost>(() => `/posts?list=${list.value}`, posts)
+const { load: readCounts, error: countsError } = newest(() => api<Counts>('GET', '/posts/counts'), n => (counts.value = n))
 async function load() {
-  await (list.value ? Promise.all([rows.load(), readCounts()]) : first())
+  await (list.value ? Promise.all([readRows(), readCounts()]) : first())
 }
 // Without a list in the address, the first one that has something in it: they stand in the order a post goes through them.
 async function first() {
@@ -44,7 +42,7 @@ watch(posts, () => (shown.value = list.value))
 watch(list, (now, before) => {
   if (!now) return first()
   if (before) said.value = error.value = ''
-  rows.again()
+  again()
   readCounts()
 }, { immediate: true })
 poll(load, () => posts.value.some(moving))
@@ -73,7 +71,7 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
       <button class="primary" @click="form = {}">发帖</button>
     </div>
     <p class="muted">帖子和文件夹里的视频一起审核，通过后用户才看得到。</p>
-    <p v-if="error || unread" class="err" role="status">{{ error || unread }}</p>
+    <p v-if="error || rowsError || countsError" class="err" role="status">{{ error || rowsError || countsError }}</p>
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
 
     <div class="tabs">

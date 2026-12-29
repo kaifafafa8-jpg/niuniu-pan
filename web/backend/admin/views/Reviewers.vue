@@ -8,7 +8,7 @@ import LoginCard from './LoginCard.vue'
 
 const reviewers = ref<Account[]>([])
 const error = ref('')
-const { load, more, next } = pager(() => '/reviewers', reviewers, error)
+const { load, error: listError, more, next } = pager(() => '/reviewers', reviewers)
 onMounted(load)
 
 const fresh = ref({ account: '', name: '' })
@@ -34,7 +34,7 @@ const stop = async (r: Account, stopped: boolean) =>
       <button class="primary">创建审核员</button>
     </form>
     <p class="muted">审核员只能进审核后台。管理员的账号能进管理后台和审核后台，用服务器命令创建和恢复，不在这里。</p>
-    <p v-if="error" class="err">{{ error }}</p>
+    <p v-if="error || listError" class="err">{{ error || listError }}</p>
     <div class="scroll"><table>
       <tr><th>名字</th><th>账号</th><th>状态</th><th>上次登录</th><th></th></tr>
       <tr v-for="r in reviewers" :key="r.id">

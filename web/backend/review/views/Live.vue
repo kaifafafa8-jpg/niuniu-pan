@@ -8,8 +8,7 @@ import { queue } from '../queue'
 
 type Row = { id: string; kol: string; text: string; folder: string; published_at: string; grade: number; saves: number }
 const rows = ref<Row[]>([])
-const error = ref('')
-const { load, more, next } = pager(() => '/live', rows, error)
+const { load, error, more, next } = pager(() => '/live', rows)
 onMounted(load)
 poll(load, () => true)
 

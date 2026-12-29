@@ -6,9 +6,8 @@ import { accountState, type Kol, type Login } from '../types'
 import LoginCard from './LoginCard.vue'
 
 const kols = ref<Kol[]>([])
-const error = ref('')
 const q = ref('')
-const { load, more, next, again } = pager(() => `/kols?q=${encodeURIComponent(q.value)}`, kols, error)
+const { load, error, more, next, again } = pager(() => `/kols?q=${encodeURIComponent(q.value)}`, kols)
 onMounted(load)
 watch(q, again)
 

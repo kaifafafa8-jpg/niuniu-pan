@@ -15,14 +15,13 @@ type Row = {
   undone: { at: string; by: string } | null
 }
 const rows = ref<Row[]>([])
-const error = ref('')
 // Also in the address, so that the way back from a post leads to the same rows.
 const { query } = useRoute()
 const router = useRouter()
 const q = ref(String(query.q ?? ''))
 const results = [['', '全部结果'], ...grades.map(g => [String(g.grade), g.name]), ['0', '不通过、下架']]
 const grade = ref(String(query.grade ?? ''))
-const { load, more, next, again } = pager(() => `/verdicts?${new URLSearchParams({ q: q.value, ...(grade.value && { grade: grade.value }) })}`, rows, error)
+const { load, error, more, next, again } = pager(() => `/verdicts?${new URLSearchParams({ q: q.value, ...(grade.value && { grade: grade.value }) })}`, rows)
 const result = (r: Row) => ({
   1: r.grade ? gradeName(r.grade) : `不通过：${r.reason}`,
   2: `下架：${r.reason}`,

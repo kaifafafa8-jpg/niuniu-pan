@@ -47,10 +47,11 @@ type Page<T> = { items: T[]; next_cursor: string | null }
 const pagePath = (path: string, cursor: string | null) =>
   `${path}${path.includes('?') ? '&' : '?'}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 
-// newest makes a function that reads and shows the answer. Reads may overlap (a poll tick and an action) and answer out of
+// newest makes a load that reads and shows the answer. Loads may overlap (a poll tick and an action) and answer out of
 // order: only the one begun last is shown, and whoever waits for an earlier one waits for that. error is of the
-// last read, '' once one has been answered: no other read, and nothing else, may use the same.
-export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: (answer: T) => void, error: Ref<string>) {
+// last load, '' once one has been answered. An action on the page needs an error of its own.
+export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: (answer: T) => void) {
+  const error = ref('')
   let seq = 0
   let latest = Promise.resolve()
   async function go(n: number): Promise<void> {
@@ -65,15 +66,15 @@ export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: 
       error.value = errorText(e)
     }
   }
-  return () => (latest = go(++seq))
+  return { load: () => (latest = go(++seq)), error }
 }
 
 // pager backs a list shown 100 per page with "加载更多". load re-reads every page already on screen, so polling
 // and actions refresh what is seen; again starts over, after a change of what path asks for.
-export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>) {
+export function pager<T>(path: () => string, items: Ref<T[]>) {
   const more = ref<boolean>() // undefined before the first answer
   let pages = 1
-  const load = newest(async overtaken => {
+  const { load, error } = newest(async overtaken => {
     const out: T[] = []
     let cursor: string | null = null
     for (let i = 0; i < pages; i++) {
@@ -86,12 +87,12 @@ export function pager<T>(path: () => string, items: Ref<T[]>, error: Ref<string>
   }, ({ out, cursor }) => {
     items.value = out
     more.value = cursor !== null
-  }, error)
+  })
   // next shows one more page; all shows every page (new videos are appended at the end of a folder).
   const next = () => (pages++, load())
   const all = () => ((pages = Infinity), load())
   const again = () => ((pages = 1), (error.value = ''), load())
-  return { load, more, next, all, again }
+  return { load, error, more, next, all, again }
 }
 
 const fieldNames: Record<string, string> = {

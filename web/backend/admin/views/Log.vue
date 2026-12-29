@@ -5,9 +5,8 @@ import { when } from '../../shared/format'
 
 type Row = { id: string; at: string; who: string; what: string }
 const rows = ref<Row[]>([])
-const error = ref('')
 const q = ref('')
-const { load, more, next, again } = pager(() => `/log?q=${encodeURIComponent(q.value)}`, rows, error)
+const { load, error, more, next, again } = pager(() => `/log?q=${encodeURIComponent(q.value)}`, rows)
 onMounted(load)
 watch(q, again)
 </script>

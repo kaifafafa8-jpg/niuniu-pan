@@ -27,10 +27,9 @@ const coverKey = (videoID: string) => `cover:${videoID}`
 
 const on = actions(() => load(), () => post.value?.sent_at)
 const { said, error, act } = on
-const videosError = ref(''), postError = ref('')
 // Every page of them: the numbers on the tabs and the sorting need them all.
-const { all, more } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos, videosError)
-const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => (post.value = p), postError)
+const { all, error: videosError, more } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos)
+const { load: readPost, error: postError } = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => (post.value = p))
 const read = computed(() => post.value && more.value !== undefined) // both, at least once
 const load = async () => void (await Promise.all([all(), readPost()]))
 
@@ -131,6 +130,7 @@ async function resume(v: KolVideo, ev: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  said.value = error.value = ''
   // A different file would otherwise start over under this video's token.
   if (file.size !== v.size_bytes) error.value = `「${file.name}」不是这个视频原来的文件`
   else if (await send(key(v.id), file, null, true)) uploaded(v.id)
@@ -156,7 +156,7 @@ async function pickCover(v: KolVideo, ev: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  error.value = ''
+  said.value = error.value = ''
   if (file.size > MAX_COVER) {
     error.value = `「${file.name}」超过 20MB，未上传`
     return
@@ -188,7 +188,7 @@ const listEl = ref<HTMLElement | null>(null)
 const { dragging, grab } = dragSort(order, listEl, saveOrder)
 
 async function startSorting() {
-  error.value = ''
+  said.value = error.value = ''
   await all()
   if (videosError.value) return
   copy()
