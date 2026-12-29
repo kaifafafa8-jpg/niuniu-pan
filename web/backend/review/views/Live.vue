@@ -10,8 +10,7 @@ type Row = { id: string; kol: string; text: string; folder: string; published_at
 const rows = ref<Row[]>([])
 const error = ref('')
 const { load, more, next } = pager(() => '/live', rows, error)
-const asked = ref(false)
-onMounted(async () => { await load(); asked.value = true })
+onMounted(load)
 poll(load, () => true)
 
 // The phone starts anew when the first posts are no longer the same. It waits for them, to load only once.
@@ -22,7 +21,7 @@ const place = (r: Row) => when(new Date(Date.parse(r.published_at) + hours[r.gra
 
 <template>
   <div class="page live">
-    <Phone v-if="queue && asked" :key="first" :find="queue.find" at="" />
+    <Phone v-if="queue && more !== undefined" :key="first" :find="queue.find" at="" />
     <section>
       <h2>用户现在看到的【推荐】</h2>
       <p class="muted">所有用户看到的都一样。按“发布时间 + 等级加的时间”从晚到早排。点一条，改等级或下架。</p>

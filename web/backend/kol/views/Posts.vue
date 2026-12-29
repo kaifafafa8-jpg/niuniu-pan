@@ -28,9 +28,10 @@ const shown = ref<List>() // the list that posts are from
 
 const on = actions(() => load(), () => [counts.value?.waiting.count, ...posts.value.map(p => p.sent_at)].join())
 const { said, error, act } = on
-const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, error)
+const unread = ref('')
+const rows = pager<KolPost>(() => `/posts?list=${list.value}`, posts, unread)
 const { more, next } = rows
-const readCounts = newest(() => api<Counts>('GET', '/posts/counts').catch(() => counts.value), n => (counts.value = n), error)
+const readCounts = newest(() => api<Counts>('GET', '/posts/counts'), n => (counts.value = n), ref('')) // without an answer, the last ones stay
 async function load() {
   await (list.value ? Promise.all([rows.load(), readCounts()]) : first())
 }
@@ -42,7 +43,7 @@ async function first() {
 watch(posts, () => (shown.value = list.value))
 watch(list, (now, before) => {
   if (!now) return first()
-  if (before) said.value = ''
+  if (before) said.value = error.value = ''
   rows.again()
   readCounts()
 }, { immediate: true })
@@ -72,7 +73,7 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
       <button class="primary" @click="form = {}">发帖</button>
     </div>
     <p class="muted">帖子和文件夹里的视频一起审核，通过后用户才看得到。</p>
-    <p v-if="error" class="err" role="status">{{ error }}</p>
+    <p v-if="error || unread" class="err" role="status">{{ error || unread }}</p>
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
 
     <div class="tabs">

@@ -254,20 +254,21 @@ test('Rule_NextItem_最后一条被别人审完_不说换了下一条', async ({
   await expect(page.getByRole('status')).not.toContainText('已换下一条')
 })
 
-test('Rule_OwnReason_自己写原因时_数字键不选也不清空', async ({ page, api }) => {
-  await judge(page, '1', '4')
+test('Rule_OwnReason_自己写原因时_数字键_跳过_撤销都不动它', async ({ page, api }) => {
+  await judge(page, '1', '2')
+  await judge(page, '2', '4')
   await page.clock.runFor(500)
   await page.keyboard.press('6')
   await page.keyboard.type('画面')
   await page.getByText('不通过，为什么？').click() // out of the field
   await page.clock.runFor(500)
-  for (const key of ['1', '6']) await page.keyboard.press(key)
+  for (const key of ['1', '6', 's', 'z']) await page.keyboard.press(key)
   await expect(page.getByPlaceholder('写给 KOL 看的原因，回车提交')).toHaveValue('画面')
-  await expect(words(page)).toHaveText('第 1 条')
-  await page.getByPlaceholder('写给 KOL 看的原因，回车提交').press('Enter')
   await expect(words(page)).toHaveText('第 2 条')
+  await page.getByPlaceholder('写给 KOL 看的原因，回车提交').press('Enter')
+  await expect(words(page)).toHaveText('第 3 条')
   await page.clock.runFor(10000)
-  await expect.poll(() => api.writes.map(w => w.body.reason)).toEqual(['画面'])
+  await expect.poll(() => api.writes.map(w => [w.what, w.body.grade, w.body.reason])).toEqual([['PUT /queue/1', 2, undefined], ['PUT /queue/2', 0, '画面']])
 })
 
 test('AC101_改动一栏', async ({ page, api }) => {

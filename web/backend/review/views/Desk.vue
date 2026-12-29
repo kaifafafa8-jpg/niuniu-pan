@@ -31,6 +31,7 @@ const trouble = ref('') // the next one could not be read
 // the reviewer has not seen. Until the reviewer says so, by the button that has the focus, nothing here takes a verdict.
 const locked = ref(false)
 const go = useTemplateRef('go')
+const view = useTemplateRef('view')
 watch(go, button => button?.focus())
 function carryOn() {
   locked.value = false
@@ -133,15 +134,17 @@ function judge(verdict: Verdict) {
   open()
 }
 
+// While a reason is asked for, neither button is on the screen: nor do their keys count, or what he writes would be lost.
+const deaf = () => locked.value || !!view.value?.asking
 function undo() {
-  const given = !locked.value && takeBack()
+  const given = !deaf() && takeBack()
   if (!given) return
   notice.value = ''
   bring(given)
 }
 
 function skip() {
-  if (locked.value || !item.value || !rest.value.length) return
+  if (deaf() || !item.value || !rest.value.length) return
   const { id } = item.value
   skipped.value = [...skipped.value.filter(s => s !== id), id]
   notice.value = ''
@@ -153,7 +156,7 @@ keys({ KeyS: skip, KeyZ: undo })
 <template>
   <p v-if="notice || trouble" class="strip" role="status">{{ notice }}{{ trouble }}<button v-if="locked" ref="go" @click="carryOn">知道了<kbd>回车</kbd></button></p>
   <p v-if="item && other" class="strip other">还有别人在看：{{ other }}</p>
-  <ItemView v-if="item" :key="`${item.id} ${item.stamp}`" :item="item" :before="marks" desk :locked="locked" @verdict="judge">
+  <ItemView v-if="item" ref="view" :key="`${item.id} ${item.stamp}`" :item="item" :before="marks" desk :locked="locked" @verdict="judge">
     <template #left>
       <p v-if="held" class="last" :class="{ err: !held.verdict.grade }">
         <span>上一条{{ held.verdict.grade ? `定为 ${gradeName(held.verdict.grade)}` : `不通过：${held.verdict.reason}` }}，10 秒后生效</span><small>{{ name(held.item) }}</small>

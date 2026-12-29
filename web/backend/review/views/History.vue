@@ -64,7 +64,7 @@ watch([q, grade], () => {
         <td>{{ r.by }}</td>
       </tr>
     </table></div>
-    <p v-else class="empty">没有符合的记录。</p>
+    <p v-else-if="more !== undefined" class="empty">没有符合的记录。</p>
     <p v-if="more"><button @click="next">加载更多</button></p>
   </div>
 </template>

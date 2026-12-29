@@ -197,24 +197,40 @@ for (const [name, post, list, waits, back] of [
   }
 }
 
-test('Rule_LateAnswers_读不到又读到了_视频都在_读的错误收回_操作的错误留着', async ({ page, api }) => {
-  const offline = page.getByText('网络错误，请重试'), refused = page.getByText('没有提交：这条帖子刚有变化，请看一眼再提交。')
+test('Rule_LateAnswers_读不到又读到了_视频都在_读的错误收回', async ({ page, api }) => {
   api.offline = true
   await page.goto('/#/posts/1')
-  await expect(offline).toBeVisible()
+  await expect(page.getByText('网络错误，请重试')).toBeVisible()
   api.offline = false
   await page.evaluate(comeBack)
   await expect(page.getByText('视频11')).toBeVisible()
-  await expect(offline).toBeHidden()
-  const release = await hold(api, () => page.evaluate(comeBack)) // read before the change
-  api.posts[0].version = '200'
-  await button(page, '提交审核').click()
-  await expect(refused).toBeVisible()
-  release()
-  await page.evaluate(comeBack)
-  await page.waitForResponse('**/posts/1/videos*')
-  await expect(refused).toBeVisible()
+  await expect(page.getByText('网络错误，请重试')).toBeHidden()
 })
+
+for (const [where, hash] of [['列表', '#/posts?list=draft'], ['帖子页', '#/posts/1']])
+  test(`Rule_LateAnswers_操作没有成功_${where}读得到读不到都说着`, async ({ page, api }) => {
+    const refused = page.getByText('没有提交：这条帖子刚有变化，请看一眼再提交。'), offline = page.getByText('网络错误，请重试')
+    await open(page, hash)
+    await page.evaluate(comeBack)
+    const readAgain = async () => {
+      const read = page.waitForResponse('**/posts/counts').catch(() => {}), readPost = page.waitForResponse('**/posts/1').catch(() => {})
+      await page.evaluate(comeBack)
+      await Promise.race([read, readPost])
+      await page.evaluate(() => new Promise(done => setTimeout(done, 100))) // on the screen
+    }
+    api.offline = true // the reads after it fail too
+    await button(page, '提交审核').click()
+    await expect(offline).toBeVisible()
+    api.offline = false
+    await readAgain()
+    await expect(offline).toBeVisible()
+    api.posts[0].version = '200'
+    await button(page, '提交审核').click()
+    await expect(refused).toBeVisible()
+    await readAgain()
+    await expect(refused).toBeVisible()
+  })
+
 
 test('Rule_LateAnswers_保存还没有回音时_编辑框关不掉', async ({ page, api }) => {
   await open(page)

@@ -27,9 +27,10 @@ const coverKey = (videoID: string) => `cover:${videoID}`
 
 const on = actions(() => load(), () => post.value?.sent_at)
 const { said, error, act } = on
+const videosError = ref(''), postError = ref('')
 // Every page of them: the numbers on the tabs and the sorting need them all.
-const { all, more } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos, error)
-const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => (post.value = p), error)
+const { all, more } = pager<KolVideo>(() => `/posts/${props.id}/videos`, videos, videosError)
+const readPost = newest(() => api<KolPost>('GET', `/posts/${props.id}`), p => (post.value = p), postError)
 const read = computed(() => post.value && more.value !== undefined) // both, at least once
 const load = async () => void (await Promise.all([all(), readPost()]))
 
@@ -160,9 +161,13 @@ async function pickCover(v: KolVideo, ev: Event) {
     error.value = `「${file.name}」超过 20MB，未上传`
     return
   }
-  let upload: Upload | undefined
-  await act(async () => ({ upload } = await api<{ upload: Upload }>('POST', `/videos/${v.id}/cover-upload`)), '', '没有换封面：这个视频刚有变化。')
-  if (upload && (await send(coverKey(v.id), file, upload))) await load()
+  try {
+    const { upload } = await api<{ upload: Upload }>('POST', `/videos/${v.id}/cover-upload`)
+    await send(coverKey(v.id), file, upload)
+  } catch (e) {
+    error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有换封面：这个视频刚有变化。' : errorText(e)
+  }
+  await load()
 }
 
 // Reordering works on a copy of the whole folder (the server takes the full order at once), so list
@@ -185,7 +190,7 @@ const { dragging, grab } = dragSort(order, listEl, saveOrder)
 async function startSorting() {
   error.value = ''
   await all()
-  if (error.value) return
+  if (videosError.value) return
   copy()
   sorting.value = true
 }
@@ -222,7 +227,7 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
       <h2>帖子详情</h2>
       <span v-if="post" class="row end"><PostActions :post="post" :on="on" :gone="gone" @edit="editing = post" @sent="go($event ? 'waiting' : 'todo')" /></span>
     </div>
-    <p v-if="error" class="err" role="status">{{ error }}</p>
+    <p v-if="error || postError || videosError" class="err" role="status">{{ error || postError || videosError }}</p>
     <p v-else-if="said" class="said" role="status">{{ said }}</p>
     <p v-if="unsure.length" class="err" role="status">
       {{ unsure.map(p => `「${p.file.name}」`).join('') }}没有传上去：网络或服务器出错了。 <button @click="add(unsure.splice(0))">重试</button>

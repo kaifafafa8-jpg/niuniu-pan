@@ -48,23 +48,21 @@ const pagePath = (path: string, cursor: string | null) =>
   `${path}${path.includes('?') ? '&' : '?'}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 
 // newest makes a function that reads and shows the answer. Reads may overlap (a poll tick and an action) and answer out of
-// order: only the one begun last is shown, and whoever waits for an earlier one waits for that. An answer takes back
-// the error of the read before it.
+// order: only the one begun last is shown, and whoever waits for an earlier one waits for that. error is of the
+// last read, '' once one has been answered: no other read, and nothing else, may use the same.
 export function newest<T>(read: (overtaken: () => boolean) => Promise<T>, show: (answer: T) => void, error: Ref<string>) {
   let seq = 0
   let latest = Promise.resolve()
-  let failed = ''
   async function go(n: number): Promise<void> {
     const overtaken = () => n !== seq
     try {
       const answer = await read(overtaken)
       if (overtaken()) return latest
       show(answer)
-      if (error.value === failed) error.value = ''
-      failed = ''
+      error.value = ''
     } catch (e) {
       if (overtaken()) return latest
-      error.value = failed = errorText(e)
+      error.value = errorText(e)
     }
   }
   return () => (latest = go(++seq))

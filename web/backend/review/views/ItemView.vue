@@ -72,6 +72,7 @@ const early = () => locked || performance.now() - shownAt < 400
 watch(() => locked, () => (shownAt = performance.now())) // the 回车 that ends the lock may have been meant for the last one too
 // The reasons take the place of the grades while one is asked for, for the whole item or for one video.
 const asking = ref<{ video?: Video }>()
+defineExpose({ asking })
 const own = ref<string | null>(null)
 const ownInput = useTemplateRef('ownInput')
 function ask(video?: Video) {

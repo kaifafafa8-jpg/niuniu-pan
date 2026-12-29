@@ -24,7 +24,7 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
     }
     await (failed ? load : after)()
     if (!failed) said.value = done // now that the page shows it, see sent
-    error.value ||= failed
+    error.value = failed
     busy.value = false
   }
   const submit = (p: KolPost) => act(() => api('PUT', `/posts/${p.id}/sent`, { sent: true, from: p.version }), '已提交审核。', '没有提交：这条帖子刚有变化，请看一眼再提交。')
