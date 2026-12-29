@@ -48,4 +48,5 @@ const place = (r: Row) => when(new Date(Date.parse(r.published_at) + hours[r.gra
 .live { display: flex; gap: 40px; align-items: flex-start; }
 .live .phone { position: sticky; top: 0; height: min(812px, calc(100vh - 100px)); }
 .live section { flex: 1; min-width: 0; }
+.live td.line { min-width: 10em; }
 </style>
