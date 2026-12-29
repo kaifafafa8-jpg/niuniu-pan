@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { away, stay } from '../../e2e-away'
 import { picture } from '../../e2e-picture'
-import { expect, folder, gate, newVideo, openDrive, openFolder, openPlayer, openSheet, playing, sortBy, tab, test, time, video, type Api } from './shell'
+import { expect, folder, gate, newVideo, openDrive, openFolder, openPlayer, openSheet, playing, sortBy, tab, test, time, video } from './shell'
 
 test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: _ }) => {
   await openDrive(page)
@@ -155,7 +155,6 @@ test('Rule_回到列表时重新取', async ({ page, api }) => {
   await expect(page.locator('.rows .name')).toHaveText(['古装剧（全）'])
 })
 
-const saves = (api: Api) => api.calls.filter(c => c !== 'GET /me')
 const top = (page: Page, list: string) => page.locator(list).evaluate(e => e.scrollTop)
 const scroll = (page: Page, list: string, to: number) => page.locator(list).evaluate((e, to) => e.scrollTo(0, to), to)
 
@@ -169,12 +168,12 @@ test('AC130_离开满30分钟回来_文件夹列表重新加载回到顶部_不�
   api.calls = []
   await away(page, 29)
   await stay(page, 50)
-  expect(saves(api)).toEqual([])
+  expect(api.calls).toEqual([])
   expect(await top(page, '.pane:not(.off)')).toBe(600)
   await away(page, 30)
   await expect(page.locator('.fresh')).toHaveCount(1)
   expect(await top(page, '.pane:not(.off)')).toBe(0)
-  expect(saves(api)).toEqual(['GET /saves'])
+  expect(api.calls).toEqual(['GET /saves'])
 })
 
 test('AC130_回来时在别的tab_切到网盘时回到顶部_之后照旧停在原处', async ({ page, api }) => {
@@ -187,7 +186,7 @@ test('AC130_回来时在别的tab_切到网盘时回到顶部_之后照旧停在
   api.calls = []
   await away(page, 30)
   await page.waitForTimeout(300)
-  expect(saves(api)).toEqual([])
+  expect(api.calls).toEqual([])
   await tab(page, '网盘')
   expect(await top(page, '.pane:not(.off)')).toBe(0)
   await scroll(page, '.pane:not(.off)', 600)
@@ -223,7 +222,7 @@ test('AC130_回来时停在播放页_视频不断_什么都不问', async ({ pag
   await away(page, 30)
   await playing(page)
   expect(await time(page)).toBeGreaterThan(at)
-  expect(saves(api)).toEqual([])
+  expect(api.calls).toEqual([])
   f.videos.push(newVideo('第3集.mp4'))
   await page.goBack()
   await expect(page.locator('.cards li')).toHaveCount(3)
@@ -240,7 +239,7 @@ test('AC130_回来时开着保存弹窗_停在原来那一步', async ({ page, a
   api.calls = []
   await away(page, 30)
   await page.waitForTimeout(300)
-  expect(saves(api)).toEqual([])
+  expect(api.calls).toEqual([])
   await page.getByRole('button', { name: '立即查看' }).click()
   await expect(page.locator('.marked')).toContainText('家常菜合集')
 })

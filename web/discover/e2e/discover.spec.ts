@@ -186,13 +186,20 @@ test('AC130_离开满30分钟回来_推荐重新加载回到顶部_不满的和�
   // Once for each return.
   await stay(page, 50)
   expect(api.calls).toHaveLength(2)
+  // The answer takes its time, and the user scrolls on.
   api.posts.unshift(words(a, '更新的'))
+  const [late, answer] = gate()
+  api.hold = call => (call === 'GET /feed' ? late : undefined)
   await frozen(page, 30)
+  await expect.poll(() => api.calls.length).toBe(4)
+  await list.evaluate(e => e.scrollTo(0, 900))
+  answer()
   await expect(texts(app).first()).toHaveText('更新的')
+  expect(await top(list)).toBe(0)
 })
 
 test('AC130_没在看的那个tab_切过去时才重新加载_只一次', async ({ page, app, api }) => {
-  const [a] = twoAuthors(api)
+  const [a, b] = twoAuthors(api)
   await page.clock.install()
   await open(page)
   await app.getByRole('tab', { name: '关注' }).click()
@@ -204,16 +211,25 @@ test('AC130_没在看的那个tab_切过去时才重新加载_只一次', async 
   await away(page, 30)
   await expect(texts(app).first()).toHaveText('新的')
   expect(api.calls.sort()).toEqual(['GET /feed', 'GET /follows'])
-  api.calls = []
-  // To this list there is a change of its own too, and still it is asked for once.
-  await posts(app).filter({ hasText: '第 23 条' }).locator('.follow').click()
-  await app.getByRole('tab', { name: '关注' }).click()
-  await expect(texts(app).nth(1)).toHaveText('第 24 条')
-  expect(await top(app.locator('.posts:not(.off)'))).toBe(0)
+  const toFollowed = async (first: string) => {
+    api.calls = []
+    await app.getByRole('tab', { name: '关注' }).click()
+    await expect(texts(app).first()).toHaveText(first)
+    expect(await top(app.locator('.posts:not(.off)'))).toBe(0)
+    await app.getByRole('tab', { name: '推荐' }).click()
+    await app.getByRole('tab', { name: '关注' }).click()
+    await page.waitForTimeout(300)
+    expect(api.calls.filter(c => c.startsWith('GET /feed'))).toEqual(['GET /feed?following=1'])
+  }
+  await toFollowed('新的')
+
+  // A second reason to reload it, and still it is asked for once.
   await app.getByRole('tab', { name: '推荐' }).click()
-  await app.getByRole('tab', { name: '关注' }).click()
-  await page.waitForTimeout(300)
-  expect(api.calls.filter(c => c.startsWith('GET /feed'))).toEqual(['GET /feed?following=1'])
+  api.posts.unshift(words(b, '他的新帖'))
+  await away(page, 30)
+  await expect(texts(app).first()).toHaveText('他的新帖')
+  await posts(app).first().locator('.follow').click()
+  await toFollowed('他的新帖')
 })
 
 test('AC130_回来时停在KOL主页_主页先重新加载_退回去时才轮到推荐', async ({ page, app, api }) => {
@@ -283,11 +299,14 @@ test('AC130_回来时没有网_旧列表还在并提示_下一次回来再试', 
   await page.clock.install()
   await open(page)
   await expect(posts(app)).toHaveCount(20)
+  await app.locator('.posts').evaluate(e => e.scrollTo(0, 900))
   api.posts.unshift(words(a, '新的'))
   api.fail = () => 'offline'
   await away(page, 30)
   await expect(app.locator('.notice')).toHaveText('刷新失败，请重试')
   await expect(texts(app).first()).toHaveText('第 24 条')
+  // Where it can be pulled.
+  expect(await top(app.locator('.posts'))).toBe(0)
   api.fail = () => undefined
   await away(page, 30)
   await expect(texts(app).first()).toHaveText('新的')
