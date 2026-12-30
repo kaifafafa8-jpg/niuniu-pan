@@ -49,7 +49,7 @@ const back = () => history.state.back && router.back()
     <header class="subhead">
       <button class="plain back" aria-label="返回" @click="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
     </header>
-    <PostList :path="`/feed?kol_id=${id}${tab && `&kind=${tab}`}`" :active="!route.query.view" own @fresh="load">
+    <PostList :path="`/feed?kol_id=${id}${tab && `&kind=${tab}`}`" :active="!route.query.view" own :pins="tab !== 'paid'" @fresh="load">
       <div ref="profile" class="profile" :class="{ over: tabs.length }">
         <div class="top">
           <Avatar :kol="face" />

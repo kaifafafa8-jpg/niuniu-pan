@@ -98,16 +98,17 @@ export async function switchTo(code: string, given: () => boolean) {
 // What the user is paying for and the server has not answered yet. It is kept on the device: a phone often
 // kills this app while the user pays in another. all: 重新支付 adds one, and the money for the one before may
 // still come in. left: the user has closed the purchase sheet.
-// One is for a membership of so many months, or for a resource. to: the video that led to the membership.
+// One is for a membership of so many months, or for a resource. to: the video that led to the membership, with what its
+// folder page needs.
 export type Resource = { fid: string; name: string; price: number; kol: { id: string; name: string } }
-type One = { id: string; months?: number; resource?: Resource; to?: { path: string; name: string; seen: string } }
+type One = { id: string; months?: number; resource?: Resource; to?: { fid: string; vid: string; name: string; seen: string } }
 export type Order = { all: One[]; left?: boolean }
 export const order = shallowRef<Order | null>(JSON.parse(localStorage.getItem(ORDER) ?? 'null'))
 watch(order, o => (o ? localStorage.setItem(ORDER, JSON.stringify(o)) : localStorage.removeItem(ORDER)), { flush: 'sync' })
 
 // The answer the user has not seen yet; the purchase sheet shows it. mismatch: money that does not match the order opens
-// nothing. refund: nor does that for a resource that was taken down meanwhile. An order that ran out has no answer here: it
-// is only gone.
+// nothing. refund: nor does that for a resource that was taken down meanwhile, or was there already. An order that ran out
+// has no answer here: it is only gone.
 const answers = ['paid', 'refund', 'mismatch'] as const // one at a time, the good news first
 export const result = shallowRef<{ status: (typeof answers)[number]; order: One } | null>(null)
 

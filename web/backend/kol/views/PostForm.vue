@@ -125,7 +125,7 @@ async function save() {
   if (error.value) return
   const chosen = [...media.value] // what the server is told now is what is sent, whatever is clicked meanwhile
   const body = { text: text.value, media_type: mediaType.value }
-  const folder = { resource: { folder_name: folderName.value }, plain: {}, paid: { folder_name: folderName.value, price: +price.value, media: holds.value } }[kind.value]
+  const folder = { resource: { folder_name: folderName.value, media: 'video' }, plain: {}, paid: { folder_name: folderName.value, price: +price.value, media: holds.value } }[kind.value]
   await go(async () => {
     const r = await (from.value
       ? api<Answer>('PUT', `/posts/${from.value.id}`, { ...body, from: from.value.version, keep: chosen.map(m => m.slot ?? null) })

@@ -152,7 +152,7 @@ const no = computed(() => {
   return item.down_reason ? '帖子仍然下架' : '用户看不到，KOL 看到原因'
 })
 const day = computed(() => {
-  const [, d] = when(item.day.date).match(/^(\S+) /)!
+  const [, d] = when(`${item.day!.date}T00:00+08:00`).match(/^(\S+) /)!
   return `${d}发的帖`
 })
 const state = computed(() => (item.online ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']
@@ -203,7 +203,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
     </section>
 
     <section class="files">
-      <div class="day" :title="`按发布时间算，${day}`"><Tally :title="day" :n="item.day.n" :here="item.kind" /></div>
+      <div v-if="item.day" class="day" :title="`按发布时间算，${day}`"><Tally :title="day" :n="item.day.n" :here="item.kind" /></div>
       <header v-if="item.media"><img v-if="item.cover_url" v-picture="item.cover_url" alt="文件夹封面" title="文件夹在用户网盘里的封面" /><b>{{ item.folder }}</b><span class="muted">{{ some(item.videos.length, item.media) }}</span></header>
       <p v-else class="muted without">普通帖没有文件夹。</p>
       <ol>

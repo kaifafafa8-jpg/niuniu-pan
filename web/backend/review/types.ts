@@ -5,7 +5,7 @@ export type Item = {
   id: string
   kind: Kind; media: Media
   price: number | null // whole yuan, of a paid post
-  day: { date: string; n: Tally } // what the KOL has posted on the day of this post, by the publish time
+  day: { date: string; n: Tally } | null // what the KOL has posted on the day of this post. null: a draft, on no day yet
   kol: { id: string; name: string; avatar_url: string | null }
   folder: string
   cover_url: string | null // of the folder, in 网盘

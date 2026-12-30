@@ -10,9 +10,9 @@ import { openKol } from './router'
 import { when } from './ui'
 import { openImages, openVideo } from './viewer'
 
-// own: on the KOL's own page, which has one 关注 at its top and is where the avatar would lead. Only there
-// does a pinned post stand out of the order of time, so only there it says why.
-const props = defineProps<{ post: Post; active: boolean; own?: boolean }>()
+// own: on the KOL's own page, which has one 关注 at its top and is where the avatar would lead. pins: in a list where a
+// pinned post stands out of the order of time, so it says why.
+const props = defineProps<{ post: Post; active: boolean; own?: boolean; pins?: boolean }>()
 const strip = ref<HTMLElement>()
 
 // What the platform says of this post. Drawn here and not an emoji: that looks different on every phone, and has colours
@@ -36,7 +36,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
           <time class="when muted">{{ when(post.published_at) }}</time>
         </div>
         <FollowButton v-if="!own" :kol="post.kol" />
-        <span v-else-if="post.pinned" class="pinned">置顶</span>
+        <span v-else-if="pins && post.pinned" class="pinned">置顶</span>
       </header>
       <Clamp v-if="post.text" :text="post.text" />
     </div>

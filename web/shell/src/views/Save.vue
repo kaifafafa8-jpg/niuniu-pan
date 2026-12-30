@@ -13,7 +13,7 @@ const router = useRouter()
 // Back to the page below: 发现, or that of a KOL over the folders bought from him.
 const close = () => (history.state?.back ? router.back() : router.replace('/'))
 
-type Folder = { kol: { name: string }; video_count: number; videos: Video[] }
+type Folder = { kol: { name: string }; count: number; videos: Video[] }
 const folder = ref<Folder>()
 const error = ref('')
 const gone = ref(false)
@@ -60,11 +60,11 @@ const tap = () => (step.value === 'idle' ? save() : view())
 <template>
   <Sheet @close="close">
     <template v-if="folder">
-      <h2>{{ folder.kol.name }} 给你分享了 {{ folder.video_count }} 个视频</h2>
+      <h2>{{ folder.kol.name }} 给你分享了 {{ folder.count }} 个视频</h2>
       <p class="muted">保存后，即可观看</p>
       <ul class="shelf">
         <li v-for="v in folder.videos" :key="v.id"><Cover :video="v" still /><p class="title">{{ v.title }}</p></li>
-        <li v-if="folder.video_count > folder.videos.length" class="rest muted">还有 {{ folder.video_count - folder.videos.length }} 个</li>
+        <li v-if="folder.count > folder.videos.length" class="rest muted">还有 {{ folder.count - folder.videos.length }} 个</li>
       </ul>
     </template>
     <div v-else class="hollow">

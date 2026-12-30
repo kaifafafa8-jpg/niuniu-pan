@@ -189,7 +189,7 @@
     if ((x = path.match(/^\/folders\/(\d+)$/))) {
       const f = shared.get(x[1])
       if (f.hidden) return err(404, 'NOT_FOUND')
-      return json(200, { kol: f.kol, video_count: f.videos.length, videos: f.videos.slice(0, 20) })
+      return json(200, { kol: f.kol, name: f.name, count: f.videos.length, videos: f.videos.slice(0, 20), price: null, bought: false })
     }
     if (path === '/saves' && m === 'POST') {
       const f = shared.get(JSON.parse(init.body).folder_id)
@@ -200,6 +200,7 @@
       flags.empty = false
       return json(204)
     }
+    if (path === '/purchases') return json(200, { items: [], next_cursor: null }) // paid posts: web/backend/preview
     if (path === '/saves' && m === 'GET') return json(200, { items: flags.empty ? [] : db.saves.map(saved), next_cursor: null })
     if ((x = path.match(/^\/saves\/(\d+)$/)) && m === 'DELETE') {
       db.saves = db.saves.filter(f => f.folder_id !== x[1])

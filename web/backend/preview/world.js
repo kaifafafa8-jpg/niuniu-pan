@@ -1,8 +1,8 @@
 // Preview only, never in a production build: one server in memory behind the user's phone (the shell with the 发现 page in
 // it) and the three back offices, so that what a KOL sends in appears at the review desk, what passes there in 推荐, and
 // what is bought there in 网盘. Posts and reviews follow the chapter "发帖、审核、用户看到什么" of docs/contract.md, K1, R1, V1
-// and the like are its numbers. New here, and in no contract yet: the kinds of posts, prices, folders of pictures and
-// purchases. Other checks are simplified. Runs in the outer page.
+// and the like are its numbers. Orders, which the server does not take yet, are as in its M6. Other checks are simplified.
+// Runs in the outer page.
 window.__WORLD__ = (function () {
   const HOUR = 3600e3, DAY = 24 * HOUR, now = Date.now()
   const iso = ms => new Date(ms).toISOString()
@@ -298,14 +298,14 @@ window.__WORLD__ = (function () {
   // ---- what a reviewer sees of a post
 
   const KINDS = ['resource', 'plain', 'paid']
-  // What the KOL has posted on the day of this post, by the publish time, or the time it was sent in where there is none:
-  // the two are the same click. For all kinds together and for each: posts, in 推荐, 顶级, 人上人, 不通过.
+  // What the KOL has posted on the day of this post, in Beijing: that of its publish time as it will be once it has passed.
+  // For each kind: posts, 不通过, 顶级, 人上人, NPC. What stands there by the time it was sent in has no verdict yet.
+  const unjudged = p => p.sent && (!p.published || count(p, 2, 5))
   function dayOf(p) {
-    const at = q => q.published ?? q.sent ?? last(q)?.sent
-    const day = midnight(at(p) ?? time())
-    const mine = posts.filter(q => q.kol === p.kol && at(q) && midnight(at(q)) === day)
-    const tally = list => [list.length, list.filter(q => !online(q) && !q.sent).length, ...[1, 2, 3].map(g => list.filter(q => online(q) && q.grade === g).length)]
-    return { date: iso(day), n: Object.fromEntries(KINDS.map(kind => [kind, tally(mine.filter(q => q.kind === kind))])) }
+    const at = q => (unjudged(q) ? q.sent : q.published ?? last(q)?.sent), day = q => at(q) && new Date(at(q) + 8 * HOUR).toISOString().slice(0, 10)
+    const date = day(p), mine = posts.filter(q => q.kol === p.kol && day(q) === date)
+    const tally = (all, list = all.filter(q => !unjudged(q))) => [all.length, list.filter(q => !online(q)).length, ...[1, 2, 3].map(g => list.filter(q => online(q) && q.grade === g).length)]
+    return date ? { date, n: Object.fromEntries(KINDS.map(kind => [kind, tally(mine.filter(q => q.kind === kind))])) } : null
   }
 
   // v: which content. was: the verdict that it is compared to.
@@ -873,7 +873,7 @@ window.__WORLD__ = (function () {
       return {
         id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, count: count(p, 3), price: p.price, owned: !!user && [...user.saves, ...user.bought].some(s => s.p === p),
         text, media_type: type, image_urls: pictures.map(f => f.url), image_small_urls: pictures.map(f => f.small), video_url: film?.url ?? null, video_poster_url: film?.poster ?? null,
-        media_sizes: files.map(({ size: [width, height] }) => ({ width, height })), folder_name: p.folder_name, pinned: kind !== 'paid' && !!p.pinned, published_at: iso(p.published),
+        media_sizes: files.map(({ size: [width, height] }) => ({ width, height })), folder_name: p.folder_name, pinned: !!p.pinned, published_at: iso(p.published),
         badge: p.grade === 1 ? 'top' : null,
       }
     })
@@ -890,9 +890,10 @@ window.__WORLD__ = (function () {
     for (const o of orders) {
       if (o.done || o.mismatch || !o.arrives || o.arrives > Date.now()) continue
       if (o.months) o.u.until = Math.max(Date.now(), o.u.until) + o.months * DAYS
-      // Hidden meanwhile: it is delivered all the same. Taken down: nobody could open it, so the money goes back.
-      else if (online(o.p)) o.u.bought.unshift({ p: o.p, at: Date.now(), seen: newestFile(o.p), pinned: false })
-      o.done = o.months || online(o.p) ? 'paid' : 'refund'
+      // Hidden meanwhile: it is delivered all the same. Taken down, or there already: the money goes back.
+      else if (!online(o.p) || o.u.bought.some(b => b.p === o.p)) o.done = 'refund'
+      else o.u.bought.unshift({ p: o.p, at: Date.now(), seen: newestFile(o.p), pinned: false })
+      o.done ??= 'paid'
     }
   }
   const phone = { offline: false } // what the bar of the demo can switch
@@ -912,15 +913,15 @@ window.__WORLD__ = (function () {
     const items = list => ({ items: list, next_cursor: null })
     const video = v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: cover(v), ready_at: iso(v.ready_at) })
     const passed = p => p.videos.filter(v => v.status === 3)
-    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, cover_url: online(p) ? p.own ?? cover(passed(p)[0]) : null, video_count: count(p, 3), pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
+    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, cover_url: online(p) ? p.own ?? cover(passed(p)[0]) : null, pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
     const held = (list, pid) => need(list.find(s => s.p.id === pid))
     let x
     if (path === '/me') return account(u)
     if ((x = path.match(/^\/folders\/(\d+)$/))) {
       const p = postOf(x[1]), bought = u.bought.some(b => b.p === p)
-      if (!bought && !listed(p)) fail(404, 'NOT_FOUND')
-      if (p.kind === 'paid') return { kol: brief(p.kol), name: p.folder_name, price: openOrder(u, p)?.price ?? p.price, count: count(p, 3), bought }
-      return { kol: brief(p.kol), video_count: count(p, 3), videos: passed(p).slice(0, 20).map(video) }
+      if (!bought && !listed(p) || p.kind === 'plain') fail(404, 'NOT_FOUND')
+      const folder = { kol: brief(p.kol), name: p.folder_name, count: count(p, 3), bought }
+      return p.kind === 'paid' ? { ...folder, videos: [], price: openOrder(u, p)?.price ?? p.price } : { ...folder, videos: passed(p).slice(0, 20).map(video), price: null }
     }
     if (path === '/saves' && m === 'POST') {
       const p = postOf(body.folder_id), old = u.saves.find(s => s.p === p)
@@ -930,9 +931,9 @@ window.__WORLD__ = (function () {
       if (!old) p.saves++
       return
     }
-    if (path === '/saves') return items(u.saves.filter(s => online(s.p)).map(row))
+    if (path === '/saves') return items(u.saves.filter(s => online(s.p)).map(s => ({ ...row(s), video_count: count(s.p, 3) })))
     if (path === '/purchases') return items(u.bought.map(b => ({
-      ...row(b), media: b.p.media, down: !online(b.p),
+      ...row(b), media: b.p.media, count: online(b.p) ? count(b.p, 3) : 0, down: !online(b.p),
       kol: { ...brief(b.p.kol), bio: b.p.kol.bio, fans: b.p.kol.fans_base + b.p.kol.follows, pinned: u.pins.has(b.p.kol) },
     })))
     if ((x = path.match(/^\/purchases\/kols\/(\d+)\/pin$/))) return void u.pins[m === 'PUT' ? 'add' : 'delete'](kols.find(k => k.id === x[1]))
@@ -953,8 +954,8 @@ window.__WORLD__ = (function () {
     }
     if (path === '/orders') {
       const p = body.folder_id && postOf(body.folder_id)
+      if (p && !(p.kind === 'paid' && listed(p))) fail(404, 'NOT_FOUND')
       if (p && u.bought.some(b => b.p === p)) fail(409, 'INVALID_STATE')
-      if (p && !openOrder(u, p) && !listed(p)) fail(404, 'NOT_FOUND')
       if (p && !count(p, 3)) fail(409, 'FOLDER_EMPTY')
       // Nobody pays a price that was not on the screen.
       if (p && body.price !== (openOrder(u, p) ?? p).price) fail(409, 'PRICE_CHANGED')

@@ -93,7 +93,7 @@ async function pin(b: Bought) {
           v-for="b in shown" :key="b.folder_id" :class="{ marked: b.folder_id === marked }" :name="b.name" :cover="b.cover_url" :down="b.down"
           :items="{ pin: b.pinned ? '取消置顶' : '置顶' }" @click="open(b)" @pick="pin(b)"
         >
-          <span v-if="b.pinned" class="pin">置顶</span>{{ b.video_count }} {{ b.media === 'picture' ? '张图片' : '个视频' }}<span v-if="b.has_update" class="fresh">有更新</span>
+          <span v-if="b.pinned" class="pin">置顶</span><template v-if="!b.down">{{ b.count }} {{ b.media === 'picture' ? '张图片' : '个视频' }}</template><span v-if="b.has_update" class="fresh">有更新</span>
         </Album>
       </ul>
     </template>

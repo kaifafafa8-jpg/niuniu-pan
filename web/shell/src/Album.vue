@@ -15,7 +15,7 @@ defineEmits<{ pick: [key: string] }>()
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
       </Menu>
     </div>
-    <p class="name" :class="{ down }">{{ name }}</p>
+    <p class="name" :class="{ down }">{{ name }}{{ down ? '（已下架）' : '' }}</p>
     <p class="muted"><slot /></p>
   </li>
 </template>

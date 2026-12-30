@@ -1,4 +1,4 @@
-import { APP, back, clip, expect, gate, heard, images, kol, open, posts, settled, tell, test, texts, words } from './page'
+import { APP, back, clip, expect, gate, heard, images, kol, mine, open, posts, settled, tell, test, texts, words } from './page'
 
 test('Rule_KOL写的文字不会变成网页代码', async ({ page, app, api }) => {
   const evil = '<img src=x onerror="document.title=\'hacked\'">'
@@ -34,13 +34,22 @@ test('Rule_没有凭证也能看推荐_只认外壳发来的凭证', async ({ pa
   expect(await frame.evaluate(() => localStorage.length)).toBe(0)
 })
 
+test('Rule_收到凭证之前取的列表_收到以后重新取一次_保存过的才写着查看资源', async ({ page, app, api }) => {
+  api.posts = [words(kol('山野厨房'), '饺子', { owned: true })]
+  await page.goto('https://shell.test/#silent')
+  await expect(posts(app).locator('.get')).toHaveText('获取资源')
+  await tell(page, { type: 'auth', discover_token: '1.signature' })
+  await expect(posts(app).locator('.get')).toHaveText('查看资源')
+  expect(api.calls.sort()).toEqual(['GET /feed', 'GET /feed', 'GET /follows'])
+})
+
 // The shell is whoever shows this page, and frame-ancestors has let in only our own domains.
 test('Rule_ShellIsTheEmbedder_换一个外壳的域名不用重新构建', async ({ page, app, api }) => {
   api.posts = [words(kol('山野厨房'), '饺子')]
   for (const shell of ['https://shell.test/', 'https://shell-b.test/']) {
     await page.goto(shell)
     await expect(posts(app).locator('.follow')).toHaveText('关注')
-    await posts(app).getByRole('button', { name: '获得资源' }).click()
+    await posts(app).getByRole('button', { name: '获取资源' }).click()
     await expect.poll(() => heard(page)).toEqual([{ type: 'ready' }, { type: 'save', folder_id: api.posts[0].id }])
   }
 })
@@ -53,7 +62,7 @@ test('Rule_ShellIsTheEmbedder_没有被嵌在别的页面里时_不收也不发'
   })
   await page.goto(APP)
   await expect(page.locator('.post .words')).toHaveText('饺子')
-  await page.getByRole('button', { name: '获得资源' }).click()
+  await page.getByRole('button', { name: '获取资源' }).click()
   await page.waitForTimeout(300)
   expect(await heard(page)).toEqual([])
   await page.evaluate(() => window.postMessage({ type: 'auth', discover_token: '1.signature' }, location.origin))
@@ -278,7 +287,7 @@ test('Rule_加载失败可以重试_刷新失败保留旧列表', async ({ page,
 test('Rule_KOL主页的帖子晚到_正在看的简介不动', async ({ page, app, api }) => {
   const a = kol('山野厨房', { bio: Array.from({ length: 45 }, (_, i) => `第 ${i} 行`).join('\n') })
   api.posts = [words(a, '饺子')]
-  await open(page)
+  await Promise.all([page.waitForResponse(r => mine(r.request())), open(page)])
   const [late, answer] = gate()
   api.hold = call => (call === 'GET /feed' ? late : undefined)
   await posts(app).locator('.name').click()
@@ -355,6 +364,7 @@ test('Rule_顶部下拉刷新_横着滑图片不算', async ({ page, app, api })
   await open(page)
   await expect(texts(app)).toHaveText(['饺子'])
   api.posts = [words(a, '包子'), ...api.posts]
+  const feeds = () => api.calls.filter(c => c === 'GET /feed').length, before = feeds()
   const drag = async (...path: [number, number][]) => {
     const list = app.locator('.posts')
     for (const [i, [clientX, clientY]] of path.entries()) await list.dispatchEvent(i ? 'touchmove' : 'touchstart', { touches: [{ identifier: 0, clientX, clientY }], cancelable: true })
@@ -362,7 +372,7 @@ test('Rule_顶部下拉刷新_横着滑图片不算', async ({ page, app, api })
   }
   await drag([200, 100], [180, 105], [40, 400])
   await drag([200, 100], [200, 120], [200, 180]) // not far enough
-  expect(api.calls.filter(c => c === 'GET /feed')).toHaveLength(1)
+  expect(feeds()).toBe(before)
   await drag([200, 100], [200, 120], [200, 400])
   await expect(texts(app)).toHaveText(['包子', '饺子'])
 
@@ -373,7 +383,7 @@ test('Rule_顶部下拉刷新_横着滑图片不算', async ({ page, app, api })
   await app.locator('.posts').evaluate(e => e.scrollTo(0, 500))
   await drag([200, 100], [200, 120], [200, 400])
   await page.waitForTimeout(200)
-  expect(api.calls.filter(c => c === 'GET /feed')).toHaveLength(3)
+  expect(feeds()).toBe(before + 2)
 })
 
 test('Rule_超过6行的文字先折叠_点展开看全部', async ({ page, app, api }) => {
@@ -391,10 +401,10 @@ test('Rule_超过6行的文字先折叠_点展开看全部', async ({ page, app,
   expect(await height()).toBeCloseTo(line * 30, 0)
 })
 
-test('Rule_列表里点获得资源_告诉外壳是哪个文件夹', async ({ page, app, api }) => {
+test('Rule_列表里点获取资源_告诉外壳是哪个文件夹', async ({ page, app, api }) => {
   const a = kol('山野厨房')
   api.posts = [words(a, '饺子'), clip(a, '包子')]
   await open(page)
-  await posts(app).nth(1).getByRole('button', { name: '获得资源' }).click()
+  await posts(app).nth(1).getByRole('button', { name: '获取资源' }).click()
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[1].id })
 })

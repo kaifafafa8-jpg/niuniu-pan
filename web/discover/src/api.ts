@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { receive, token } from './shell'
 import { notify } from './ui'
 
@@ -26,7 +26,7 @@ export type Post = {
   media_sizes: Size[]
   folder_name: string
   published_at: string
-  pinned: boolean // only the KOL's own page puts these first
+  pinned: boolean // only the KOL's own page puts these first, and not under 付费精品
   badge: 'top' | 'hang' | null // what the platform says of it. The server sends no 'hang' yet.
 }
 // Saved, bought or deleted from 网盘 since the lists were loaded. The shell says so.
@@ -64,7 +64,6 @@ export async function loadFollowed() {
   // Not over a change made meanwhile, each of which makes a new array: the answer may be from before it.
   if (list && before === followed.value) followed.value = list.items.sort((a, b) => Number(b.has_new) - Number(a.has_new))
 }
-watch(token, loadFollowed)
 
 // Counts the changes made here, so the 关注 feed knows it is out of date.
 export const followChanges = ref(0)

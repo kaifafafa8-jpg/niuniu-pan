@@ -43,27 +43,29 @@ const method = ref<keyof typeof methods>('wechat')
 // The video that led here, with what its folder page needs: that page may be gone by the time it is paid.
 const { name = '', seen = '' } = (history.state ?? {}) as { name?: string; seen?: string }
 const to = resumed ? resumed.to
-  : route.query.vid ? { path: `/folders/${route.params.fid}/videos/${route.query.vid}`, name, seen } : undefined
+  : route.query.vid ? { fid: route.params.fid as string, vid: route.query.vid as string, name, seen } : undefined
 
-// What a resource costs is the server's word too, and whether it can be bought.
+// What a resource costs is the server's word too, and whether it can be bought: that is the answer.
 const failed = ref('') // it could not be read, or it is gone
 const missing = ref(false)
 async function loadResource() {
   failed.value = ''
   try {
     const { bought, count, ...r } = await call<Omit<Resource, 'fid'> & { bought: boolean; count: number }>('GET', `/folders/${fid}`)
-    if (gone || result.value) return
-    if (!bought) {
-      resource.value = { ...r, fid: fid! }
-      // The KOL has deleted all of it. Once there is something in it again, it is for sale again.
-      if (!count) failed.value = '里面暂时没有内容，不能购买'
-      return
+    if (gone || result.value) return false
+    if (bought) {
+      notify('这个资源你已经买过了')
+      see({ ...r, fid: fid! })
+      return false
     }
-    notify('这个资源你已经买过了')
-    see({ ...r, fid: fid! })
+    resource.value = { ...r, fid: fid! }
+    // The KOL has deleted all of it. Once there is something in it again, it is for sale again.
+    if (!count) failed.value = '里面暂时没有内容，不能购买'
+    return !!count
   } catch (e) {
     missing.value = e instanceof ApiError && e.code === 'NOT_FOUND'
     failed.value = missing.value ? '内容已下架，无法购买' : errorText(e, '加载失败')
+    return false
   }
 }
 // 查看资源: to the folders of this KOL in 网盘.
@@ -91,7 +93,7 @@ async function pay() {
     // The money for an earlier order may have come in just now. Then a second payment must not start.
     await ask()
     if (gone || view.value !== 'pay') return
-    const what = resource.value ? { folder_id: resource.value.fid, price: resource.value.price } : { months: plan.value.months }
+    const what = resource.value ? { folder_id: resource.value.fid, price: resource.value.price } : { months: plan.value.months, from: to?.fid ?? null }
     const { id, pay_url } = await call<{ id: string; pay_url: string }>('POST', '/orders', { ...what, method: method.value })
     if (gone || view.value !== 'pay') return
     // A resource has one order, however often the user tries: so nobody can pay for it twice.
@@ -101,13 +103,12 @@ async function pay() {
     answer.value = ''
     location.href = pay_url
   } catch (e) {
-    // Bought on another phone meanwhile, taken down, or emptied.
-    if (resource.value && e instanceof ApiError && ['INVALID_STATE', 'NOT_FOUND', 'PRICE_CHANGED', 'FOLDER_EMPTY'].includes(e.code)) {
-      if (e.code === 'PRICE_CHANGED') error.value = '价格刚有变化，请看过再付'
-      return void loadResource()
-    }
-    // The server has no orders until the payment company is connected (contract M6).
-    error.value = e instanceof ApiError && e.code === 'NOT_FOUND' ? '支付还没有开放，请联系管理员开通'
+    const code = e instanceof ApiError ? e.code : ''
+    // Bought on another phone meanwhile, taken down, emptied, or at another price now.
+    if (fid && ['INVALID_STATE', 'NOT_FOUND', 'FOLDER_EMPTY', 'PRICE_CHANGED'].includes(code) && !(await loadResource())) return
+    // It is there, but the server has no orders until the payment company is connected (contract M6).
+    error.value = code === 'NOT_FOUND' ? '支付还没有开放，请联系管理员开通'
+      : code === 'PRICE_CHANGED' ? '价格刚有变化，请看过再付'
       : errorText(e, '下单失败，请重试或换一种支付方式')
   } finally {
     busy.value = false
@@ -143,7 +144,7 @@ function finish() {
   if (gone) return // a second tap
   const { to } = result.value!.order
   if (!to) return close()
-  const go = () => router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
+  const go = () => router.replace({ path: `/folders/${to.fid}/videos/${to.vid}`, state: { name: to.name, seen: to.seen } })
   if (filmBelow()) dropFilm(go)
   else go()
 }
@@ -229,8 +230,8 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else-if="view === 'refund'">
-      <h2>没有买到</h2>
-      <p class="wrong">付款的时候，「{{ bought!.name }}」刚好被下架了，所以没有放进网盘。钱会退给你：请联系管理员，报上用户 ID {{ me!.id }}。</p>
+      <h2>这笔钱会退给你</h2>
+      <p class="wrong">这次付款没有把「{{ bought!.name }}」放进网盘：钱到账时它已经下架，或者你之前就买到了。请联系管理员退款，报上用户 ID {{ me!.id }}。</p>
       <button class="primary go" @click="close">我知道了</button>
     </template>
 

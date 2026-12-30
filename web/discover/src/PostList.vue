@@ -2,11 +2,12 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { followed, followsSent, loadFollowed, request, type Page, type Post } from './api'
 import PostCard from './PostCard.vue'
+import { token } from './shell'
 import { notify, returns } from './ui'
 
 // One scrolling list of posts, newest first, in the order the server gives. It loads itself.
-// fresh: it starts from the first page, at its opening, 重试 or a refresh.
-const props = defineProps<{ path: string; active: boolean; own?: boolean }>()
+// fresh: it starts from the first page, at its opening, 重试 or a refresh. own, pins: see PostCard.vue.
+const props = defineProps<{ path: string; active: boolean; own?: boolean; pins?: boolean }>()
 const emit = defineEmits<{ fresh: [] }>()
 
 const posts = shallowRef<Post[] | null>(null)
@@ -65,6 +66,8 @@ watch(() => props.path, () => {
   posts.value = next.value = null
   load()
 })
+// What came before the shell said who the user is does not know what is in 网盘 already.
+watch(token, () => load())
 // Not while a page, a picture or a film lies over it: then as soon as that closes.
 watch([returns, () => props.active], () => props.active && known !== returns.value && refresh())
 
@@ -135,7 +138,7 @@ function release() {
       <i class="spin dark" :class="{ still: !refreshing }" :style="{ opacity: refreshing ? 1 : pulled / TRIGGER, transform: refreshing ? undefined : `rotate(${pulled * 4}deg)` }" />
     </div>
     <template v-if="posts">
-      <PostCard v-for="p in posts" :key="p.id" :post="p" :active="active" :own="own" />
+      <PostCard v-for="p in posts" :key="p.id" :post="p" :active="active" :own="own" :pins="pins" />
       <slot v-if="!posts.length" name="empty"><p class="tail">还没有帖子</p></slot>
     </template>
     <p v-if="failed" class="load-error">加载失败<button @click="next && posts ? more() : load()">重试</button></p>
