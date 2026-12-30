@@ -33,7 +33,7 @@ func (s *scene) online(name string) (id, video string) {
 // look is the saver in the folder and the fan on the KOL's page: nothing is new to them any more, but what comes later.
 func (s *scene) look(id string) {
 	s.t.Helper()
-	if s.post(s.k, id)["kind"] == "paid" {
+	if s.kindOf(id) == post.Paid {
 		s.openBought(s.saver, id)
 	} else {
 		s.open(s.saver, id)

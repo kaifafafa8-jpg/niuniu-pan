@@ -360,8 +360,11 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	}
 	if !ok {
 		// Deleted while transcoding: take back what this run stored.
-		slog.Info("video gone before commit, removing its segments", "video_id", id)
+		slog.Info("video gone before commit, removing its files", "video_id", id)
 		w.removeUnlessLive(ctx, id)
+		if cover != nil {
+			w.remove(ctx, covers, id, *cover)
+		}
 	}
 	return nil
 }

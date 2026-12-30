@@ -190,21 +190,21 @@ func (s *scene) usersSee(id string) string {
 			}
 		}
 	}
-	shown, grade, kind := words[0] != "no card", s.text(`SELECT grade FROM posts WHERE id = ?`, id), s.post(s.k, id)["kind"]
+	shown, grade, kind := words[0] != "no card", s.text(`SELECT grade FROM posts WHERE id = ?`, id), s.kindOf(id)
 	if in := s.recommended(id) == id; in != (shown && grade != "3") {
 		s.t.Fatalf("post %s of grade %s is on the KOL's page: %v, in 推荐: %v", id, grade, shown, in)
 	} else {
 		want := http.StatusNotFound
-		if shown && kind != "plain" {
+		if shown && kind != post.Plain {
 			want = http.StatusOK
 		}
 		sheet := s.preview(s.guest, id, want)
-		if kind == "paid" && shown && (len(sheet["videos"].([]any)) != 0 || sheet["bought"] != false) {
+		if kind == post.Paid && shown && (len(sheet["videos"].([]any)) != 0 || sheet["bought"] != false) {
 			s.t.Fatalf("before he has paid: %v", sheet)
 		}
 	}
 	folder := "no folder"
-	if kind == "paid" {
+	if kind == post.Paid {
 		folder = s.bought(s.saver, id)
 	}
 	for _, f := range s.list(s.saver.token, "/api/v1/saves?limit=50") {
@@ -229,6 +229,12 @@ func (s *scene) usersSee(id string) string {
 		words = append(words, "dot")
 	}
 	return strings.Join(words, " ")
+}
+
+// kindOf reads the table: a KOL who is stopped cannot be asked.
+func (s *scene) kindOf(id string) post.Kind {
+	s.t.Helper()
+	return post.Kind(s.parseUint(s.text(`SELECT kind FROM posts WHERE id = ?`, id)))
 }
 
 // bought is what 已购买 says of the folder of a paid post: "bought=3 update", "bought, down" or "not bought".
