@@ -48,6 +48,6 @@ function pick(key: string) {
 .menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; padding: 0 12px; border-radius: 7px; font-size: 15px; }
 .menu button:active { background: var(--hover); }
 .menu button.on { font-weight: 600; }
-.menu svg { width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.menu svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .danger { color: var(--danger); }
 </style>

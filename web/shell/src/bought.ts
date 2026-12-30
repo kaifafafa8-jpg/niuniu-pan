@@ -5,7 +5,7 @@ import { loader } from './api'
 // them; pinned there is about the KOL. The rest is as in a saved folder (Drive.vue).
 export type Kol = { id: string; name: string; avatar_url: string | null; bio: string; fans: number; pinned: boolean }
 export type Bought = {
-  folder_id: string; name: string; media: 'video' | 'picture'; video_count: number; pinned: boolean; has_update: boolean
+  folder_id: string; name: string; media: 'video' | 'picture'; cover_url: string | null; video_count: number; pinned: boolean; has_update: boolean
   seen_at: string; down: boolean; kol: Kol
 }
 // One list for three pages: whether 网盘 has two parts, the KOLs there, and the folders of one of them.

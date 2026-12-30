@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Album from '../Album.vue'
 import { call, errorText, loader, result } from '../api'
 import { bought, loadBought, pinnedFirst } from '../bought'
 import { retry } from '../connect'
-import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
 import { folderIcon, justSaved, notify, owned, part, returns, sorted, stored, tab } from '../ui'
 import Bought from './Bought.vue'
 
 // seen_at: the ready_at of the newest video this user has seen in the folder, 1970 if none. has_update: there is a newer one.
-type SavedFolder = { folder_id: string; name: string; video_count: number; pinned: boolean; has_update: boolean; seen_at: string }
+type SavedFolder = { folder_id: string; name: string; cover_url: string | null; video_count: number; pinned: boolean; has_update: boolean; seen_at: string }
 
 const router = useRouter()
 const route = useRoute()
@@ -129,19 +129,13 @@ async function remove() {
           <span>{{ folders.length }} 个文件夹</span>
           <SortMenu v-model="sort" :items="sorts" />
         </div>
-        <ul class="rows">
-          <li v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked, pinned: f.pinned }" @click="open(f)">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
-            <div class="text">
-              <p class="name">{{ f.name }}</p>
-              <p class="muted">
-                <span v-if="f.pinned" class="pin">置顶</span>{{ f.video_count }} 个视频<span v-if="f.has_update" class="fresh">有更新</span>
-              </p>
-            </div>
-            <Menu class="more" label="更多" :items="{ pin: f.pinned ? '取消置顶' : '置顶', remove: '删除' }" danger="remove" @pick="$event === 'pin' ? pin(f) : askDelete(f)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
-            </Menu>
-          </li>
+        <ul class="albums">
+          <Album
+            v-for="f in shown" :key="f.folder_id" :class="{ marked: f.folder_id === marked }" :name="f.name" :cover="f.cover_url"
+            :items="{ pin: f.pinned ? '取消置顶' : '置顶', remove: '删除' }" danger="remove" @click="open(f)" @pick="$event === 'pin' ? pin(f) : askDelete(f)"
+          >
+            <span v-if="f.pinned" class="pin">置顶</span>{{ f.video_count }} 个视频<span v-if="f.has_update" class="fresh">有更新</span>
+          </Album>
         </ul>
       </template>
 
@@ -174,12 +168,9 @@ async function remove() {
 .rows li { display: flex; align-items: center; gap: 14px; padding: 0 8px 0 20px; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rows li:active { background: var(--hover); }
 .rows .pinned { background: #f3f0e6; }
-.pin { margin-right: 8px; color: var(--accent); }
+.pin { margin-right: 8px; color: var(--clay); }
 .fresh { margin-left: 8px; color: var(--danger); }
 .fresh::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
-/* 立即查看 and 查看资源 land here, and it fades by itself. */
-.rows li.marked { animation: marked 4s ease-out; }
-@keyframes marked { 0%, 60% { background: #e4ecf7; box-shadow: inset 3px 0 var(--accent); } }
 .rows .text { flex: 1; min-width: 0; padding: 10px 0; }
 .rows .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .icon { flex: none; width: 26px; height: 26px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linejoin: round; }

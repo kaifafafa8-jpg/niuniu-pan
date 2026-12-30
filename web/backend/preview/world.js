@@ -191,7 +191,8 @@ window.__WORLD__ = (function () {
   function addVideo(p, title, covered, more) { // K10
     demand(!p.sent && p.media)
     const { kol } = p, film = films[kol.key] ?? films.show
-    const cover = photos[kol.covers[p.videos.length % kol.covers.length]]
+    // Every folder starts with another one.
+    const cover = photos[kol.covers[(posts.filter(o => o.kol === kol).length + p.videos.length) % kol.covers.length]]
     if (p.media === 'picture') {
       p.videos.push({ id: id(), post: p, title, duration_sec: null, url: cover.url, size: cover.size, cover_url: cover.url, status: 5, reason: null, ready_at: null, size_bytes: 3e6 + random(90) * 1e5, created_at: time(), ...more })
       return p.videos.at(-1)
@@ -894,7 +895,7 @@ window.__WORLD__ = (function () {
     const items = list => ({ items: list, next_cursor: null })
     const video = v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: v.cover_url, ready_at: iso(v.ready_at) })
     const passed = p => p.videos.filter(v => v.status === 3)
-    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, video_count: count(p, 3), pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
+    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, cover_url: (online(p) && passed(p).find(v => v.cover_url)?.cover_url) || null, video_count: count(p, 3), pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
     const held = (list, pid) => need(list.find(s => s.p.id === pid))
     let x
     if (path === '/me') return account(u)
@@ -1023,7 +1024,7 @@ window.__WORLD__ = (function () {
       const p = theirs(u)
       if (!p) return '没有可以下架的了。'
       takeDown(p, '侵权', me)
-      return `「${p.folder_name}」被违规下架。【已购买】→ ${p.kol.name}，标题后面有（已下架）。`
+      return `「${p.folder_name}」被违规下架。【已购买】→ ${p.kol.name}，封面的位置写着【已下架】。`
     },
   }
   const film = vid => videoOf(vid).url

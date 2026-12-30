@@ -75,7 +75,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .who { flex: 1; min-width: 0; }
 .name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 22px; text-align: left; }
 .when { display: block; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.pinned { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 6px; color: var(--accent); font-size: 12px; }
+.pinned { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 6px; color: var(--clay); font-size: 12px; }
 .face:disabled, .name:disabled { opacity: 1; cursor: default; }
 
 .strip {
@@ -100,7 +100,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .badge svg { width: 18px; height: 18px; fill: var(--icon); }
 .badge.hang { --ground: #ffe5d6; --words: #a8330f; --icon: #ee4d1a; }
 .badge.hang path + path { fill: #ffc53d; }
-.badge.top { --ground: #e4ecf7; --words: #2f5a99; --icon: var(--accent); }
+.badge.top { --ground: #e6effb; --words: #1757ac; --icon: #2b74d8; }
 /* What is in the folder, right above its button. */
 .offer { grid-column: 2; margin-top: 12px; padding-right: var(--side); font-size: 15px; line-height: 22px; font-variant-numeric: tabular-nums; }
 .offer span::before { content: ''; display: inline-block; width: 1px; height: 13px; margin: 0 10px 0 6px; background: #b8b5aa; vertical-align: -1px; }
@@ -110,6 +110,6 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; border-color: var(--ink); }
 .get[data-look='get'] { background: var(--ink); color: var(--paper); }
 .get[data-look='get']:active { background: #000; }
-.get[data-look='pay'] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.get[data-look='pay'] { background: var(--pay); border-color: var(--pay); color: #fff; }
 .get[data-look='pay']:active { filter: brightness(.85); }
 </style>

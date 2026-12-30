@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Album from '../Album.vue'
 import { call, errorText, me } from '../api'
 import { bought, boughtError, loadBought, pinnedFirst, type Bought } from '../bought'
 import { held, retry } from '../connect'
 import Copy from '../Copy.vue'
 import Face from '../Face.vue'
-import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
-import { back, count, folderIcon, justBought, notify, part, returns, sorted, stored, tab, visit } from '../ui'
+import { back, count, justBought, notify, part, returns, sorted, stored, tab, visit } from '../ui'
 
 // What was bought from one KOL.
 const props = defineProps<{ kid: string }>()
@@ -88,19 +88,13 @@ async function pin(b: Bought) {
         <span>{{ mine.length }} 个资源</span>
         <SortMenu v-model="sort" :items="sorts" />
       </div>
-      <ul class="rows">
-        <li v-for="b in shown" :key="b.folder_id" :class="{ marked: b.folder_id === marked, pinned: b.pinned, down: b.down }" @click="open(b)">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
-          <div class="text">
-            <p class="name">{{ b.name }}{{ b.down ? '（已下架）' : '' }}</p>
-            <p class="muted">
-              <span v-if="b.pinned" class="pin">置顶</span>{{ b.video_count }} {{ b.media === 'picture' ? '张图片' : '个视频' }}<span v-if="b.has_update" class="fresh">有更新</span>
-            </p>
-          </div>
-          <Menu class="more" label="更多" :items="{ pin: b.pinned ? '取消置顶' : '置顶' }" @pick="pin(b)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
-          </Menu>
-        </li>
+      <ul class="albums">
+        <Album
+          v-for="b in shown" :key="b.folder_id" :class="{ marked: b.folder_id === marked }" :name="b.name" :cover="b.cover_url" :down="b.down"
+          :items="{ pin: b.pinned ? '取消置顶' : '置顶' }" @click="open(b)" @pick="pin(b)"
+        >
+          <span v-if="b.pinned" class="pin">置顶</span>{{ b.video_count }} {{ b.media === 'picture' ? '张图片' : '个视频' }}<span v-if="b.has_update" class="fresh">有更新</span>
+        </Album>
       </ul>
     </template>
     <p v-else-if="!boughtError" class="loading">加载中…</p>
@@ -127,7 +121,6 @@ async function pin(b: Bought) {
 .author .name { font: 600 18px/1.4 var(--serif); overflow-wrap: anywhere; }
 .author b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .author .bio { flex-basis: 100%; margin-top: 8px; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
-.rows .down .name, .rows .down .icon { opacity: .5; }
 .dialog .mail { display: flex; align-items: end; justify-content: space-between; gap: 8px; margin-top: 8px; overflow-wrap: anywhere; }
 .dialog .mail button { flex: none; padding: 2px 10px; font-size: 13px; }
 </style>
