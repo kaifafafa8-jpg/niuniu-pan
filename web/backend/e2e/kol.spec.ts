@@ -129,7 +129,7 @@ const test = base.extend<{ api: Api }>({
         answer = [200, { items: api.posts.map(kolPost).filter(p => p.list === searchParams.get('list')), next_cursor: null }]
       } else if (post && path.endsWith('/videos')) {
         const items = Object.entries(post.videos).map(([id, status]) => ({ id, title: `视频${id}`, status, size_bytes: 1, duration_sec: null, cover_url: null,
-          picture_url: post.media === 'picture' && status > 2 ? `https://static.test/${id}#00` : null,
+          picture_url: post.media === 'picture' && [3, 5, 6].includes(status) ? `https://static.test/${id}#00` : null,
           created_at: '2026-01-01T00:00:00Z', reason: status === 6 ? '画面有水印' : null }))
         answer = [200, { items, next_cursor: null }]
       } else {
@@ -540,8 +540,7 @@ test('13.2 状态一栏', async ({ page, api }) => {
     const here = all.filter(row => row[0] === list)
     api.set(...here.map(row => row[1]))
     await open(page, `#/posts?list=${list}`)
-    const grade: Lines = ['published', 'hidden'].includes(list) ? [['等级：人上人', black]] : []
-    for (const [i, [, , lines]] of here.entries()) await reads(page, i, 'state', [...lines, ...grade])
+    for (const [i, [, post, lines]] of here.entries()) await reads(page, i, 'state', post.grade ? [...lines, ['等级：人上人', black]] : lines)
   }
 })
 
@@ -749,9 +748,12 @@ test('AC131_改金额和标题_马上生效_金额只收1到9999的整数', asyn
 })
 
 test('AC131_图片文件夹_只收图片_说的都是图片_一张张的没有封面和名字', async ({ page, api }) => {
-  api.set({ ...paid, media: 'picture', videos: { 11: 5, 12: 2 } })
-  await open(page)
+  api.set({ ...paid, media: 'picture', videos: { 11: 5, 12: 1, 13: 4 } })
+  await open(page, '#/posts/1?tab=failed')
+  await expect(page.locator('td.actions > *')).toHaveText(['删除'])
+  await open(page, '#/posts/1?tab=todo')
   await expect(page.locator('td.actions').first().locator('> *')).toHaveText(['看大图', '删除'])
+  await expect(page.locator('td.narrow').nth(2)).toHaveText('待提交上传未完成删除后重新上传') // no 续传
   const add = page.locator('label.btn', { hasText: '上传图片' }).locator('input')
   await expect(add).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp,image/heic,.heic')
   await add.setInputFiles({ ...png, buffer: Buffer.alloc(20 * 1024 * 1024 + 1) })
@@ -760,6 +762,19 @@ test('AC131_图片文件夹_只收图片_说的都是图片_一张张的没有�
   await expect(page.getByText('有图片还没传完')).toBeVisible()
   expect(api.asked).toMatchObject([{ what: 'POST /posts/1/videos', body: { title: 'b.png', size_bytes: 1 } }])
 })
+
+for (const [media, file, resumable] of [['video', oneFilm, 1], ['picture', png, 0]] as const)
+  test(`14.6 传到一半关掉页面：${media === 'video' ? '视频留着续传的记录' : '图片不续传，不留记录'}`, async ({ page, api }) => {
+    api.set({ ...paid, media })
+    await open(page)
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': '*', 'Tus-Resumable': '1.0.0' }
+    await page.route('https://upload.test/**', route => (route.request().method() === 'POST'
+      ? route.fulfill({ status: 201, headers: { ...headers, Location: 'https://upload.test/files/1' } }) : route.abort()))
+    const half = page.waitForRequest(r => r.url() === 'https://upload.test/files/1')
+    await page.locator('input[type=file][multiple]').setInputFiles(file)
+    await half
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('tus::')).length)).toBe(resumable)
+  })
 
 test('AC11_删除已通过的视频_付费帖写着买过的也看不到', async ({ page, api }) => {
   for (const [post, words] of [[{}, '保存过这个文件夹的用户也将看不到。'], [paid, '花钱买过的用户也将看不到。']] as const) {
@@ -786,6 +801,8 @@ test('AC145_写着等级_有三个等级的说明', async ({ page, api }) => {
   await open(page, '#/posts?list=published')
   await expect(page.locator('td.state')).toHaveText(['已发布等级：顶级', '已发布等级：人上人', '已发布等级：NPC'])
   await expect(page.locator('.rules')).toHaveText('等级由审核员定：顶级进推荐，排序再加 12 小时，还有【顶级】标签人上人进推荐NPC不进推荐，只在【关注】和你的主页里')
+  await open(page, '#/posts/1')
+  await expect(page.getByText('等级：顶级')).toBeVisible()
 })
 
 test('AC144_付费精品_只有已发布的付费帖_拖动排序_松手就存', async ({ page, api }) => {
@@ -807,6 +824,21 @@ test('AC144_付费精品_只有已发布的付费帖_拖动排序_松手就存',
   await expect(names).toHaveText(['乙', '丙', '甲'])
   expect(api.asked).toEqual([{ what: 'PUT /paid-order', body: { post_ids: ['3', '5', '1'] } }])
   await page.reload()
+  await expect(names).toHaveText(['乙', '丙', '甲'])
+
+  // Nothing gets through: the old order stands there again.
+  api.offline = true
+  await drag(2, 0)
+  await expect(page.locator('p.err')).toBeVisible()
+  await expect(names).toHaveText(['乙', '丙', '甲'])
+  api.offline = false
+
+  // Taken down while he was elsewhere, and put back.
+  api.posts.find(p => p.id === '5')!.down_reason = '有广告'
+  await page.evaluate(comeBack)
+  await expect(names).toHaveText(['乙', '甲'])
+  api.posts.find(p => p.id === '5')!.down_reason = null
+  await page.evaluate(comeBack)
   await expect(names).toHaveText(['乙', '丙', '甲'])
 
   // 17.8: another one goes online meanwhile.

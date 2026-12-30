@@ -20,13 +20,15 @@ type table struct {
 	name, at string // the column that the list goes by
 	where    string // what the list leaves out
 	more     string // what only the list of bought folders tells: bio, fans, and whether the user has pinned the KOL
+	fans     string // joins the followers of these KOLs, counted once for each and not once for each folder; asks for the user
 }
 
 var (
-	saved = table{"user_saves", "saved_at", ` AND p.online = TRUE`, `'', 0, FALSE`}
+	saved = table{"user_saves", "saved_at", ` AND p.online = TRUE`, `'', 0, FALSE`, ``}
 	// One that is taken down stays in the list, but nothing of what is in it (rule 3).
-	bought = table{"purchases", "bought_at", ``, `k.bio, k.fans_base + (SELECT COUNT(*) FROM follows WHERE kol_id = k.id),
-			EXISTS (SELECT 1 FROM kol_pins WHERE user_id = s.user_id AND kol_id = k.id)`}
+	bought = table{"purchases", "bought_at", ``, `k.bio, k.fans_base + c.n, EXISTS (SELECT 1 FROM kol_pins WHERE user_id = s.user_id AND kol_id = k.id)`,
+		` JOIN (SELECT kol_id, (SELECT COUNT(*) FROM follows WHERE kol_id = o.kol_id) n
+			FROM (SELECT DISTINCT p.kol_id FROM purchases s STRAIGHT_JOIN posts p ON p.id = s.post_id WHERE s.user_id = ?) o) c ON c.kol_id = p.kol_id`}
 )
 
 // open is the condition for a user to look into a folder: discover shows its post, or he has it already. Not online, it is
@@ -139,11 +141,14 @@ type folderRow struct {
 func (s *Store) Folders(ctx context.Context, t table, userID uint64, after *folderRow, limit int) ([]*folderRow, error) {
 	q := `SELECT p.id, p.folder_name, p.folder_media, p.online, IF(p.online, p.front_key, NULL), k.id, k.name, k.avatar_key, ` + t.more + `,
 			s.` + t.at + `, s.pinned, s.seen_at, v.playable, COALESCE(v.newest > s.seen_at, FALSE), COALESCE(f.id, 0), f.cover_key
-		FROM ` + t.name + ` s JOIN posts p ON p.id = s.post_id JOIN kols k ON k.id = p.kol_id
+		FROM ` + t.name + ` s JOIN posts p ON p.id = s.post_id JOIN kols k ON k.id = p.kol_id` + t.fans + `
 		JOIN LATERAL (SELECT COUNT(*) playable, MAX(ready_at) newest FROM videos WHERE post_id = p.id AND status = 3 AND p.online) v
-		LEFT JOIN LATERAL (SELECT id, cover_key FROM videos WHERE post_id = p.id AND status = 3 AND p.online ORDER BY position, id LIMIT 1) f ON TRUE
+		LEFT JOIN LATERAL (SELECT id, cover_key FROM videos WHERE post_id = p.id AND status = 3 AND p.online ORDER BY post_id, position, id LIMIT 1) f ON TRUE
 		WHERE s.user_id = ?` + t.where
 	args := []any{userID}
+	if t == bought {
+		args = append(args, userID)
+	}
 	if after != nil {
 		q += ` AND (s.` + t.at + ` < ? OR (s.` + t.at + ` = ? AND s.post_id < ?))`
 		args = append(args, after.At, after.At, after.ID)
@@ -190,7 +195,7 @@ func (s *Store) Open(ctx context.Context, t table, userID, folderID uint64, afte
 		[]any{folderID, after.Position, after.Position, after.ID, limit}, func(rows *sql.Rows, v *videoRow) error {
 			return rows.Scan(&v.ID, &v.Position, &v.Title, &v.DurationSec, &v.CoverKey, post.JSON{To: &v.Picture}, &v.ReadyAt)
 		})
-	if err == nil && first {
+	if len(rows) > 0 && first { // none: it may have been taken down after find
 		_, err = s.DB.ExecContext(ctx, `UPDATE `+t.name+` SET seen_at = GREATEST(seen_at, ?) WHERE user_id = ? AND post_id = ?`, seen, userID, folderID)
 	}
 	return rows, err

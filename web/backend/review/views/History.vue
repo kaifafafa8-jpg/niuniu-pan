@@ -52,7 +52,7 @@ watch([q, grade], () => {
       <tr v-for="r in rows" :key="r.id">
         <td>{{ when(r.at) }}</td>
         <td class="line">
-          <RouterLink v-if="r.post_id" :to="place(r)">{{ r.text || r.folder }}</RouterLink>
+          <RouterLink v-if="r.post_id" :to="place(r)">{{ r.text || r.folder || '（没有正文）' }}</RouterLink>
           <template v-else><span class="muted">（KOL 已删除）</span>{{ r.text }}</template>
         </td>
         <td class="name">{{ r.kol }}</td>

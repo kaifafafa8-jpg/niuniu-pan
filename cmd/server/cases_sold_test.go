@@ -195,12 +195,15 @@ var casesSold = map[string]func(s *scene){
 			s.buy(s.saver, id)
 			bought = append([]string{id}, bought...)
 		}
+		s.follow(s.saver, other)
+		s.follow(s.fan, other)
 		got := s.list(s.saver.token, "/api/v1/purchases")
 		s.is("the last first", ids(got, "folder_id"), fmt.Sprintf("%s,%s,%s,%s,%s", bought[0], bought[1], bought[2], bought[3], bought[4]))
 		want := map[string]any{"folder_id": bought[0], "name": "f4", "media": "video", "cover_url": nil,
-			"kol":       map[string]any{"id": other.id, "name": "KOL " + other.account, "avatar_url": nil, "bio": "", "fans": 7, "pinned": false},
+			"kol":       map[string]any{"id": other.id, "name": "KOL " + other.account, "avatar_url": nil, "bio": "", "fans": 9, "pinned": false},
 			"bought_at": at(s.now), "count": 1, "pinned": false, "has_update": false, "seen_at": got[0]["seen_at"], "down": false}
 		s.is("a line", fmt.Sprint(got[0]), fmt.Sprint(want))
+		s.is("of the other KOL", fmt.Sprint(got[4]["kol"].(map[string]any)["fans"]), "8")
 		s.is("its videos", ids(s.openBought(s.saver, bought[0]), "title"), "v")
 	},
 	"16.2": func(s *scene) {

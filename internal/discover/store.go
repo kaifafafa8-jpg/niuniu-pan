@@ -200,7 +200,7 @@ func (s *Store) Kol(ctx context.Context, kolID, userID uint64) (*kolPage, error)
 	if err != nil {
 		return nil, err
 	}
-	kinds, err := post.Each(ctx, s.DB, `SELECT DISTINCT p.kind FROM posts p WHERE p.kol_id = ? AND `+shown+` ORDER BY p.kind`, []any{kolID},
+	kinds, err := post.Each(ctx, s.DB, `SELECT DISTINCT p.kind FROM posts p WHERE p.kol_id = ? AND `+shown, []any{kolID},
 		func(rows *sql.Rows, kind *post.Kind) error { return rows.Scan(kind) })
 	k.Kinds = []post.Kind{}
 	for _, kind := range kinds {

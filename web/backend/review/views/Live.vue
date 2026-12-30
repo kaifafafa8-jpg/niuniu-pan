@@ -31,7 +31,7 @@ const place = (r: Row) => when(new Date(Date.parse(r.published_at) + hours[r.gra
         <tr v-for="(r, i) in rows" :key="r.id">
           <td class="muted">{{ i + 1 }}</td>
           <td><span class="tag kind" :class="r.kind">{{ kinds[r.kind] }}{{ r.price ? ` ¥${r.price}` : '' }}</span></td>
-          <td class="line"><RouterLink :to="`/posts/${r.id}`">{{ r.text || r.folder }}</RouterLink></td>
+          <td class="line"><RouterLink :to="`/posts/${r.id}`">{{ r.text || r.folder || '（没有正文）' }}</RouterLink></td>
           <td class="name">{{ r.kol }}</td>
           <td>{{ gradeName(r.grade) }}</td>
           <td>{{ when(r.published_at) }}</td>

@@ -58,17 +58,44 @@ test('AC133_购买资源_直接选支付方式_写着资源KOL和价格_付的�
 
 test('AC133_价格刚变过_先显示新价格_再点一次才下单', async ({ page, api }) => {
   const f = paid(chef, '家常菜 100 道', video('红烧肉.mp4'))
+  const clock = (second: number) => page.clock.setFixedTime(Date.UTC(2026, 11, 31, 0, 0, second))
   api.published = [f]
+  await clock(0)
   await openBuy(page, f)
+  await expect(page.locator('.bill b')).toHaveText('¥50')
   f.price = 80
-  await confirm(page)
+  await clock(1)
+  await button(page, '确认支付').click()
   await expect(page.getByRole('alert')).toHaveText('价格刚有变化，请看过再付')
   await expect(page.locator('.bill b')).toHaveText('¥80')
   expect(api.orders).toEqual([])
   expect(await kept(page)).toBe(null)
+  await button(page, '确认支付').click() // the second half of a double tap: too soon to have read it
+  await clock(2)
   await button(page, '确认支付').click()
   await expect(sheet(page)).toContainText('等待支付结果')
   expect(api.orders).toMatchObject([{ price: 80 }])
+  expect(posts(api.calls)).toBe(2)
+})
+
+test('AC133_点确认时看到的是旧价格_不按新价格下单', async ({ page, api }) => {
+  const f = paid(chef, '家常菜 100 道', video('红烧肉.mp4'))
+  api.published = [f]
+  await openBuy(page, f)
+  await pay(page)
+  // That order is over, and the page has not heard of it yet, nor of the new price.
+  const [price, showPrice] = gate(), [closed, tellClosed] = gate()
+  api.hold = call => (call.startsWith('GET /folders/') ? price : call.startsWith('GET /orders/') ? closed : undefined)
+  api.orders[0].status = 'closed'
+  f.price = 80
+  await button(page, '重新支付').click()
+  await confirm(page)
+  await expect(button(page, '正在下单…')).toBeVisible()
+  showPrice()
+  await expect(page.locator('.bill b')).toHaveText('¥80')
+  tellClosed()
+  await expect(page.getByRole('alert')).toHaveText('价格刚有变化，请看过再付')
+  expect(api.orders).toHaveLength(1)
 })
 
 test('AC133_没付又来付_还是那一单那个价格', async ({ page, api }) => {
@@ -117,7 +144,7 @@ test('AC133_文件夹是空的_已下架的_说明原因_不能付', async ({ pa
   await button(page, '重试').click()
   await expect(page.locator('.bill b')).toHaveText('¥50')
   api.published = []
-  await button(page, '确认支付').click()
+  await confirm(page)
   await expect(page.locator('.bill')).toHaveText('内容已下架，无法购买')
   await expect(button(page, '确认支付')).toBeDisabled()
   await expect(page.getByRole('alert')).toHaveCount(0)
@@ -136,6 +163,7 @@ test('AC133_已经买过的_直接带他去看', async ({ page, api }) => {
   await expect(page).toHaveURL(new RegExp(`#/bought/${chef.id}$`))
   await expect(page.locator('.albums .marked .name')).toHaveText('家常菜 100 道')
   await expect(sheet(page)).toHaveCount(0)
+  expect(await heard(page)).toContainEqual({ type: 'owned', folder_id: f.id, on: true }) // 发现 did not know
 
   // Bought on another phone while the sheet was open here.
   api.bought = []
@@ -185,6 +213,84 @@ test('AC134_买到之后_显示凭证_查看资源到他的文件夹列表_高�
   await page.goBack()
   await expect(kols(page)).toHaveText(['山野厨房'])
   await expect(sheet(page)).toHaveCount(0)
+})
+
+test('AC134_付款结果出来时开着别的文件夹_查看资源也到得了_返回键不会回到那里', async ({ page, api }) => {
+  const f = paid(chef, '家常菜 100 道', video('红烧肉.mp4'))
+  api.published = [f]
+  api.bought = [paid(cat, '橘猫写真', picture(800, 600))]
+  await openBuy(page, f)
+  await pay(page)
+  await button(page, '关闭').click()
+  await tab(page, '网盘')
+  await parts(page).getByText('已购买').click()
+  await kols(page).click()
+  await names(page).click()
+  await expect(page.locator('.stream img')).toHaveCount(1)
+  api.pay()
+  await comeBack(page)
+  await button(page, '查看资源').click()
+  await expect(page).toHaveURL(new RegExp(`#/bought/${chef.id}$`))
+  await expect(page.locator('.sub .marked .name')).toHaveText('家常菜 100 道')
+  await page.goBack()
+  await expect(kols(page)).toHaveText(['山野厨房', '橘猫日记'])
+  expect(await page.evaluate(() => history.state.back)).toBe(null)
+})
+
+test('AC134_会员和资源两笔都在等_各有各的结果_会员的还能回到那个视频', async ({ page, api }) => {
+  const f = paid(chef, '家常菜 100 道', video('红烧肉.mp4')), late = paid(chef, '下饭菜', video('回锅肉.mp4'))
+  api.member = false
+  api.published = [f, late]
+  api.folders = [folder('古装剧', video('第1集.mp4'))]
+  await openDrive(page)
+  await page.locator('.pane .albums .name').click()
+  await page.locator('.cards').getByText('第1集.mp4').click()
+  await button(page, '继续').click()
+  await pay(page)
+  await button(page, '关闭').click()
+  await page.goBack()
+  await tab(page, '发现')
+  for (const one of [f, late]) {
+    await say(page, { type: 'buy', folder_id: one.id })
+    await pay(page)
+    await button(page, '关闭').click()
+  }
+  expect((await kept(page)).all).toHaveLength(3)
+
+  const me = () => api.calls.filter(c => c === 'GET /me').length
+  const before = me()
+  api.pay(api.orders[1])
+  api.orders[2].status = 'refund'
+  await comeBack(page)
+  await expect(sheet(page)).toContainText('支付成功山野厨房，家常菜 100 道')
+  expect(api.member).toBe(false)
+  await button(page, '关闭').click()
+  await comeBack(page)
+  await expect(sheet(page)).toContainText('没有把「下饭菜」放进网盘')
+  await button(page, '我知道了').click()
+  await expect(sheet(page)).toHaveCount(0)
+  api.pay(api.orders[0])
+  await comeBack(page)
+  await expect(sheet(page)).toContainText('支付成功大会员剩余 30 天')
+  expect(me()).toBeGreaterThan(before)
+  await button(page, '我知道了').click()
+  await playing(page)
+  expect(await kept(page)).toBe(null)
+})
+
+test('AC133_等着的这一单超时_别的单还在等_也告诉用户', async ({ page, api }) => {
+  const f = paid(chef, '家常菜 100 道', video('红烧肉.mp4')), other = paid(cat, '橘猫写真', picture(800, 600))
+  api.published = [f, other]
+  await openBuy(page, other)
+  await pay(page)
+  await button(page, '关闭').click()
+  await say(page, { type: 'buy', folder_id: f.id })
+  await pay(page)
+  api.orders[1].status = 'closed'
+  await comeBack(page)
+  await expect(page.locator('.notice')).toHaveText('订单已超时，没有收到付款')
+  await expect(sheet(page)).toHaveCount(0)
+  expect(await kept(page)).toMatchObject({ all: [{ id: api.orders[0].id }], left: true })
 })
 
 test('AC62_买资源时App被关掉_钱到了照样告诉用户_关掉弹窗也已经在网盘里', async ({ page, api }) => {
@@ -245,6 +351,45 @@ test('AC136_查看资源_保存的和买过的_各到各的列表里高亮', asy
   await expect(parts(page).and(page.locator('[aria-selected=true]'))).toHaveText('已保存')
   await expect(page.locator('.pane .marked .name')).toHaveText('家常菜合集')
   expect((await heard(page)).map(m => m.type)).toEqual(['auth', 'home', 'home'])
+})
+
+test('AC136_查看资源_上面有很多置顶的_也滚到那一个', async ({ page, api }) => {
+  api.bought = Array.from({ length: 30 }, (_, i) => ({ ...paid(cat, `置顶 ${i}`), pinned: true }))
+  await openDrive(page)
+  await expect(parts(page)).toHaveCount(2)
+  await tab(page, '发现')
+  const f = paid(cat, '刚在别的手机上买的', video('1.mp4'))
+  api.bought.unshift(f)
+  await say(page, { type: 'view', folder_id: f.id, kol_id: cat.id })
+  await expect(page.locator('.sub .marked .name')).toHaveText('刚在别的手机上买的')
+  await expect(page.locator('.sub .marked')).toBeInViewport()
+})
+
+test('Rule_发现页发来的号码不对_或者弹窗开着_不理它', async ({ page, api }) => {
+  const f = paid(chef, '家常菜 100 道', video('红烧肉.mp4')), other = paid(cat, '橘猫写真', picture(800, 600))
+  api.published = [f, other]
+  await openDiscover(page)
+  for (const more of [{ kol_id: 'x' }, { kol_id: Number(chef.id) }, { kol_id: '' }, { kol_id: null }, { folder_id: Number(f.id) }, { folder_id: [f.id] }])
+    for (const type of ['view', ...('folder_id' in more ? ['buy', 'save'] : [])]) await say(page, { type, folder_id: f.id, ...more })
+  await say(page, { type: 'buy', folder_id: f.id })
+  await expect(page.locator('.bill')).toContainText('家常菜 100 道')
+  for (const type of ['buy', 'view', 'save']) await say(page, { type, folder_id: other.id })
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await expect(page).toHaveURL(new RegExp(`#/\\?sheet=buy&fid=${f.id}$`))
+  await expect(page.locator('.tabbar .on')).toHaveText('发现')
+  expect((await heard(page)).map(m => m.type)).toEqual(['auth'])
+})
+
+test('Rule_网盘加载失败_重试把两栏都读一遍', async ({ page, api }) => {
+  api.folders = [folder('家常菜合集')]
+  api.bought = [paid(chef, '家常菜 100 道')]
+  api.fail = call => (/^GET .(saves|purchases)$/.test(call) ? [500, 'INTERNAL'] : undefined)
+  await openDrive(page)
+  await expect(button(page, '重试')).toBeVisible()
+  api.fail = () => undefined
+  await button(page, '重试').click()
+  await expect(page.locator('.pane .albums .name')).toHaveText('家常菜合集')
+  await expect(parts(page)).toHaveText(['已保存', '已购买'])
 })
 
 test('AC132_保存和删除_当场告诉发现页', async ({ page, api }) => {
@@ -432,6 +577,15 @@ test('AC140_买过的被下架_留在原处_点它说明怎么退款_恢复后�
   await first.click()
   await expect(page.locator('.notice')).toHaveText('该资源已下架')
   await expect(names(page)).toHaveText(['家常菜 100 道（已下架）', 'A'])
+})
+
+test('AC140_名字很长_也看得到已下架', async ({ page, api }) => {
+  api.bought = ['长'.repeat(64), 'W'.repeat(64)].map(name => ({ ...paid(chef, name), down: true }))
+  await openBought(page, '山野厨房')
+  for (const name of await names(page).all()) {
+    await expect(name).toHaveText(/（已下架）$/)
+    expect(await name.evaluate(e => [e.scrollHeight - e.clientHeight, e.scrollWidth - e.clientWidth])).toEqual([0, 0])
+  }
 })
 
 test('AC142_两栏的文件夹都显示封面_一排两个_没有封面是默认图', async ({ page, api }) => {

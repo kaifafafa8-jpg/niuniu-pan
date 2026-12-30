@@ -650,6 +650,16 @@ func mustQuery(t *testing.T, raw, key string) string {
 // transaction, commits and returns the answer to the call.
 func (e *env) race(id, lock string, c call, competitor func(tx *sql.Tx)) (int, map[string]any) {
 	e.t.Helper()
+	var w *httptest.ResponseRecorder
+	e.behind(id, lock, func() { w = e.raw(c) }, competitor)
+	var out map[string]any
+	json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+// behind does something that has to wait for the post, which somebody else holds and may change first.
+func (e *env) behind(id, lock string, do func(), competitor func(tx *sql.Tx)) {
+	e.t.Helper()
 	tx, err := testDB.Begin()
 	if err != nil {
 		e.t.Fatal(err)
@@ -659,11 +669,11 @@ func (e *env) race(id, lock string, c call, competitor func(tx *sql.Tx)) (int, m
 	if err := tx.QueryRow(`SELECT 1 FROM posts WHERE id = ? `+lock, id).Scan(&one); err != nil {
 		e.t.Fatal(err)
 	}
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- e.raw(c) }()
+	done := make(chan struct{})
+	go func() { do(); close(done) }()
 	select {
-	case w := <-done:
-		e.t.Fatalf("%s %s finished with %d while the post was locked", c.method, c.path, w.Code)
+	case <-done:
+		e.t.Fatal("it did not wait for the post")
 	case <-time.After(300 * time.Millisecond):
 	}
 	if competitor != nil {
@@ -672,10 +682,7 @@ func (e *env) race(id, lock string, c call, competitor func(tx *sql.Tx)) (int, m
 	if err := tx.Commit(); err != nil {
 		e.t.Fatal(err)
 	}
-	w := <-done
-	var out map[string]any
-	json.Unmarshal(w.Body.Bytes(), &out)
-	return w.Code, out
+	<-done
 }
 
 // waitGone waits for the deletes that run after a commit, off the request.

@@ -5,7 +5,7 @@ import { ApiError, api, errorText, newKey, unanswered, type Upload } from '../..
 import { kinds, thing, type Kind, type Media } from '../../shared/kinds'
 import { cancel, send } from '../../shared/upload'
 import { ofPost, online } from '../state'
-import { isPrice, latest, PRICE_RULE, type KolPost } from '../types'
+import { latest, PRICE, type KolPost } from '../types'
 import Look, { type Seen } from './Look.vue'
 
 const about: Record<Kind, string> = {
@@ -96,7 +96,7 @@ function check(): string {
   if (post || kind.value === 'plain') return ''
   if (!folderName.value.trim()) return `请输入${title.value}`
   if ([...folderName.value.trim()].length > 64) return `${title.value}不超过 64 个字`
-  if (kind.value === 'paid' && !isPrice(price.value)) return PRICE_RULE
+  if (kind.value === 'paid' && !RegExp(`^${PRICE.pattern}$`).test(price.value)) return PRICE.rule
   return ''
 }
 

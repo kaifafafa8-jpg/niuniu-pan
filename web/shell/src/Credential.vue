@@ -37,7 +37,7 @@ const rows = [
 .credential { margin: 14px 20px 0; }
 .field { padding: 10px 0; border-top: 1px solid var(--line); }
 .value { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 16px; font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; }
-.value span { overflow-wrap: anywhere; }
+.value span { min-width: 0; overflow-wrap: break-word; }
 .value button { padding: 3px 12px; font-size: 13px; }
 .qr { display: block; width: 176px; height: 176px; margin: 6px auto 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 </style>

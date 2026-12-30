@@ -75,13 +75,6 @@ const names = [
 ]
 export const nameOf = (id: string) => `${names[Number(id) % names.length]}牛牛`
 
-// 9999, 1.2万, 23万: cut, never rounded up. The same as in 发现.
-export function count(n: number): string {
-  if (n < 10000) return String(n)
-  const w = Math.floor(n / 1000) / 10
-  return `${w < 10 ? w : Math.floor(w)}万`
-}
-
 export function duration(sec: number): string {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60
   const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0')

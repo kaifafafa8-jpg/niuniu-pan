@@ -12,18 +12,19 @@ export const online = (p: KolPost) => p.list === 'published' || p.list === 'hidd
 // Sent in, and no reviewer has it: something is still being processed, or nothing is left to judge and the system is about to
 // take the post back.
 const underway = (p: KolPost) => !!p.sent_at && (p.processing || p.own_failed || p.nothing)
-// 顶级 and so on, for as long as it means anything.
-export const gradeOf = (p: KolPost) => (online(p) && p.grade ? gradeName(p.grade) : '')
 const own = (p: KolPost) => (latest(p).media_type === 2 ? '短片' : '图片')
 
 // The column 状态 speaks of the post alone.
 export function ofPost(p: KolPost): Line[] {
   const out: Line[] = p.list === 'rejected' ? [] : [{ text: lists[p.list], tone: p.list === 'waiting' ? 'wait' : undefined }]
   if (p.down_reason) out.push({ text: `已下架：${p.down_reason}`, tone: 'err' })
-  if (p.sent_at) return [...out, { text: underway(p) ? '处理中' : online(p) ? '修改待审核' : '排队中', tone: 'wait' }]
-  if (p.reason) out.push({ text: `${online(p) ? '修改' : ''}未通过：${p.reason}`, tone: 'err' })
-  if (p.own_failed) out.push({ text: `${own(p)}处理失败`, tone: 'err' })
-  if (online(p) && p.draft && !p.reason && !p.own_failed) out.push({ text: '有未提交的修改', tone: 'todo' })
+  if (p.sent_at) out.push({ text: underway(p) ? '处理中' : online(p) ? '修改待审核' : '排队中', tone: 'wait' })
+  else {
+    if (p.reason) out.push({ text: `${online(p) ? '修改' : ''}未通过：${p.reason}`, tone: 'err' })
+    if (p.own_failed) out.push({ text: `${own(p)}处理失败`, tone: 'err' })
+    if (online(p) && p.draft && !p.reason && !p.own_failed) out.push({ text: '有未提交的修改', tone: 'todo' })
+  }
+  if (p.grade) out.push({ text: `等级：${gradeName(p.grade)}` })
   return out
 }
 

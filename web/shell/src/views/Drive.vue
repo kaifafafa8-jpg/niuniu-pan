@@ -115,7 +115,7 @@ async function remove() {
     </nav>
     <Bought v-if="part === 'bought'" />
     <template v-else>
-      <p v-if="error" class="load-error">{{ error }}<button @click="retry(load)">重试</button></p>
+      <p v-if="error" class="load-error">{{ error }}<button @click="retry(() => (load(), loadBought()))">重试</button></p>
 
       <div v-if="folders?.length === 0" class="blank">
         <svg class="icon big" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>

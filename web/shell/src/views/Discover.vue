@@ -29,7 +29,7 @@ watch(find, start)
 start() // not once it is mounted: the frame would be there by then, on its way, and be made anew
 
 const say = (message: object) => frame.value?.contentWindow?.postMessage(message, find.value!)
-const isId = (id: unknown) => /^\d+$/.test(String(id))
+const isId = (id: unknown): id is string => typeof id === 'string' && /^\d+$/.test(id)
 // Its buttons count only while the user sees it.
 const inFront = () => route.name !== 'save' && !route.query.sheet && (visit.value ? covered.value : tab.value === 'discover' && route.path === '/')
 function receive(e: MessageEvent) {
@@ -46,8 +46,8 @@ function receive(e: MessageEvent) {
   } else if (!isId(folder_id) || !inFront()) return
   else if (type === 'save') router.push(`/save/${folder_id}`)
   else if (type === 'buy') openSheet(router, { sheet: 'buy', fid: folder_id })
-  else if (type === 'view') {
-    toDrive(isId(kol_id) ? { kid: kol_id, fid: folder_id } : { saved: folder_id })
+  else if (type === 'view' && (kol_id === undefined || isId(kol_id))) {
+    toDrive(kol_id ? { kid: kol_id, fid: folder_id } : { saved: folder_id })
     say({ type: 'home' })
   }
 }

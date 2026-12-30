@@ -244,6 +244,11 @@ func TestAC128_TodayFigures(t *testing.T) {
 	e.send(k, paid)
 	e.judge(paid, 1, nil)
 	expect("the other kinds", evening, "1 1 2 0 plain 0 0 0 1 paid 1 1 0 0")
+	gone := made(e.kolFolder(k, "f"))
+	e.judge(gone, 0, nil)
+	expect("one more", evening, "2 1 2 0 plain 0 0 0 1 paid 1 1 0 0")
+	e.kolDo(k, "DELETE", "/posts/"+gone, nil, http.StatusNoContent)
+	expect("which its KOL deletes", evening, "2 1 2 0 plain 0 0 0 1 paid 1 1 0 0")
 	expect("the next day", tomorrow, "0 0 0 0")
 }
 
@@ -324,4 +329,9 @@ func TestAC146_KolDay(t *testing.T) {
 	if got := e.desk("GET", "/posts/"+draft, nil, http.StatusOK)["day"]; got != nil {
 		t.Fatalf("a draft that nobody has judged has the day %v", got)
 	}
+	sent(k, draft, "2026-12-20 16:00:00", 0)
+	e.undo(draft, http.StatusNoContent)
+	expect("a refusal taken back, it waits again", draft, day, "1 0 1 0 +1 plain 0 1 0 0 paid 0 0 1 0 +1")
+	e.cancel(k, draft)
+	expect("and is cancelled: the refusal still says when it was sent in", draft, day, "2 0 1 0 plain 0 1 0 0 paid 0 0 1 0 +1")
 }

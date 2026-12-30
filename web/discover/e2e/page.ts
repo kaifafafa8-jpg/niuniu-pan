@@ -96,7 +96,8 @@ export class Api {
       if (following && !known) return answer({}, 401)
       let all = this.posts.filter(p => (own ? p.kol.id === own : !following || this.followed.includes(p.kol)))
       if (own) all = [...all.filter(p => p.pinned), ...all.filter(p => !p.pinned)]
-      if (kind) all = kind === 'paid' ? this.shelf : all.filter(p => p.kind === kind)
+      if (kind && !own) return answer({}, 400)
+      if (kind) all = (kind === 'paid' ? this.shelf : all).filter(p => p.kind === kind && p.kol.id === own)
       const from = Number(url.searchParams.get('cursor') ?? 0)
       return answer({ items: all.slice(from, from + 20).map(p => ({ ...p, owned: known && p.owned })), next_cursor: from + 20 < all.length ? String(from + 20) : null })
     }

@@ -152,7 +152,9 @@ func TestAC143_TabsOfKolPage(t *testing.T) {
 	e.pin(k, paid[0], true)
 	expect := func(when, kinds string, all, ofFree, ofPaid []string) {
 		t.Helper()
-		if got := fmt.Sprint(e.kolPage(account{}, k)["kinds"]); got != kinds {
+		tabs := e.kolPage(account{}, k)["kinds"].([]any) // in no order
+		slices.SortFunc(tabs, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		if got := fmt.Sprint(tabs); got != kinds {
 			t.Fatalf("%s: the page has %s, want %s", when, got, kinds)
 		}
 		for query, want := range map[string][]string{"": all, "&kind=resource": ofFree, "&kind=paid": ofPaid} {
@@ -162,7 +164,7 @@ func TestAC143_TabsOfKolPage(t *testing.T) {
 		}
 	}
 	shelf := []string{paid[2], paid[1], paid[0]}
-	expect("all kinds", "[resource plain paid]", []string{paid[0], free[0], plain, paid[2], free[2], paid[1], free[1]}, []string{free[0], free[2], free[1]}, shelf)
+	expect("all kinds", "[paid plain resource]", []string{paid[0], free[0], plain, paid[2], free[2], paid[1], free[1]}, []string{free[0], free[2], free[1]}, shelf)
 	for _, id := range append(free, plain) {
 		e.hide(k, id, true)
 	}

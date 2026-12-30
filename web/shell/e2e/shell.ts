@@ -218,7 +218,7 @@ export class Api {
       return empty()
     }
     if (resource === 'folders') {
-      const offered = this.published.find(f => f.id === id)
+      const offered = [...this.published, ...this.folders, ...this.bought].find(f => f.id === id && !f.down)
       if (!offered) return err(404, 'NOT_FOUND')
       const { name, kol, price, videos } = offered, open = this.orders.find(o => o.folder_id === id && o.status === 'pending')
       return ok({ kol, name, count: videos.length, videos: price ? [] : videos.slice(0, 20), price: open?.price ?? price, bought: this.bought.includes(offered) })

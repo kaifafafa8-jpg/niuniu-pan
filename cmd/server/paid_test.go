@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -88,6 +89,27 @@ func TestRule_SettleResource(t *testing.T) {
 		}
 		wg.Wait()
 	}
+	// Whoever takes it down, or puts it back, while the money comes in is first: what counts is what he left.
+	for _, c := range []struct {
+		first  string
+		status int
+	}{{`UPDATE posts SET down_reason = 'x' WHERE id = ?`, 4}, {`UPDATE posts SET down_reason = NULL WHERE id = ?`, 2}} {
+		id, _ := e.onSale(k, "v")
+		if c.status == 2 {
+			e.takeDown(id)
+		}
+		order := e.ordered(u, id)
+		e.behind(id, "FOR UPDATE", settle(order), func(tx *sql.Tx) {
+			if _, err := tx.Exec(c.first, id); err != nil {
+				t.Fatal(err)
+			}
+		})
+		e.expectOrder(order, c.status)
+		if got := e.has(u, id); (got == 1) != (c.status == 2) {
+			t.Fatalf("%s: he has it %d times", c.first, got)
+		}
+	}
+
 	reviewer := e.anyReviewer()
 	for range 20 {
 		id, _ := e.onSale(k, "v")
@@ -513,16 +535,33 @@ func TestRule_PictureFolder(t *testing.T) {
 	update(true, 8)
 	we.openBought(u, id)
 	we.judgeVideo(pictures[2], "x", http.StatusNoContent)
-	files := func() []string {
-		n := we.parseUint(pictures[0])
+	files := func(picture string) []string {
+		n := we.parseUint(picture)
 		return append(we.static.Keys(media.PicturePrefix(n)), we.static.Keys(media.CoverPrefix(n))...)
 	}
-	if n := len(files()); n != 2 {
+	if n := len(files(pictures[0])); n != 2 {
 		t.Fatalf("%d files of a picture", n)
 	}
 	we.kolDo(k, "DELETE", "/videos/"+pictures[0], nil, http.StatusNoContent)
 	update(false, 6)
-	waitGone(t, files)
+	waitGone(t, func() []string { return files(pictures[0]) })
+
+	// Deleted when both are stored, but not yet named: they go too.
+	file := makeImage(t, "late.png", 10, 10)
+	late, up := we.kolVideo(k, id, "p", int64(len(file)))
+	stored := 0
+	we.db.setFault(func(q string, _ []driver.NamedValue) (bool, error) {
+		if strings.HasPrefix(q, "UPDATE videos SET status = ?") {
+			stored = len(files(late))
+			we.exec(`DELETE FROM videos WHERE id = ?`, late)
+		}
+		return true, nil
+	})
+	expectTusErr(t, we.upload(up["token"].(string), file), http.StatusNotFound, "NOT_FOUND")
+	we.db.setFault(nil)
+	if left := files(late); stored != 2 || len(left) != 0 {
+		t.Fatalf("%d were stored, left are %v", stored, left)
+	}
 }
 
 // A post says whether its folder is in the 网盘 of who asks, and it costs two statements for a whole page.

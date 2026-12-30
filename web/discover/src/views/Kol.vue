@@ -6,7 +6,7 @@ import Avatar from '../Avatar.vue'
 import Clamp from '../Clamp.vue'
 import FollowButton from '../FollowButton.vue'
 import PostList from '../PostList.vue'
-import { count } from '../ui'
+import { count } from '../../../count'
 
 const props = defineProps<{ id: string }>()
 const route = useRoute()

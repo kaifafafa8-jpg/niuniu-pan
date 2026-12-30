@@ -3,14 +3,14 @@ import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorText, newest, newKey, pager, poll, remove as del, unanswered, type Upload } from '../../shared/client'
 import { rename as askName, sure } from '../../shared/Ask.vue'
+import Cover from '../../shared/Cover.vue'
 import { bytes, duration, time } from '../../shared/format'
 import { thing } from '../../shared/kinds'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
 import { actions } from '../actions'
 import { dragSort } from '../dragsort'
 import { moving, ofPost, online, tabOf, tones, why } from '../state'
-import { isPrice, PRICE_RULE, tabs, type KolPost, type KolVideo, type Tab } from '../types'
-import Cover from './Cover.vue'
+import { PRICE, tabs, type KolPost, type KolVideo, type Tab } from '../types'
 import Look, { type Seen } from './Look.vue'
 import PostActions from './PostActions.vue'
 import PostCard from './PostCard.vue'
@@ -80,14 +80,15 @@ async function renameFolder() {
   if (name) act(() => api('PATCH', `/posts/${props.id}`, { folder_name: name }))
 }
 async function changePrice() {
-  const price = await askName('改金额', '金额（元）', String(post.value!.price), 4, { text: '马上生效，不用审核。只影响新订单，已经下的订单还是原来的价格。', pattern: '\\s*[1-9][0-9]{0,3}\\s*', rule: PRICE_RULE })
-  if (price && isPrice(price)) act(() => api('PATCH', `/posts/${props.id}`, { price: +price }), `金额已改为 ¥${+price}。`)
+  const price = await askName('改金额', '金额（元）', String(post.value!.price), 4, { text: '马上生效，不用审核。只影响新订单，已经下的订单还是原来的价格。', ...PRICE })
+  if (price) act(() => api('PATCH', `/posts/${props.id}`, { price: +price }), `金额已改为 ¥${+price}。`)
 }
 
-// A finished upload leaves its video transcoding; show that at once rather than "上传未完成" until the reload lands.
+// A finished upload leaves its video transcoding, and a picture done; show that at once rather than "上传未完成" until the
+// reload lands.
 function uploaded(id: string) {
   const v = videos.value.find(v => v.id === id)
-  if (v?.status === 1) v.status = 2
+  if (v?.status === 1) v.status = pictures.value ? 5 : 2
 }
 
 const words = (v: KolVideo) =>
@@ -132,7 +133,7 @@ async function add(files: Picked[]) {
   await load()
   if (queued.length) go('todo')
   for (const [id, file, up] of queued) {
-    if (uploads.has(key(id)) && (await send(key(id), file, up, true))) uploaded(id) // gone: deleted while queued
+    if (uploads.has(key(id)) && (await send(key(id), file, up, !pictures.value))) uploaded(id) // gone: deleted while queued
   }
 }
 
@@ -314,15 +315,15 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
             </template>
             <template v-else-if="v.status === 1">
               <div>{{ uploads.get(key(v.id))?.error ?? '上传未完成' }}</div>
-              <label class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
-              <div class="muted note">续传不了就删除后重新上传</div>
+              <label v-if="!pictures" class="btn quiet">续传（选同一个文件）<input type="file" @change="resume(v, $event)" /></label>
+              <div class="muted note">{{ pictures ? '' : '续传不了就' }}删除后重新上传</div>
             </template>
           </td>
           <td v-if="!pictures">{{ duration(v.duration_sec) }}</td>
           <td>{{ bytes(v.size_bytes) }}</td>
           <td class="muted narrow">{{ time(v.created_at) }}</td>
           <td class="actions many">
-            <button v-if="[3, 5, 6].includes(v.status)" @click="view(v)">{{ pictures ? '看大图' : '播放' }}</button>
+            <button v-if="pictures ? v.picture_url : [3, 5, 6].includes(v.status)" @click="view(v)">{{ pictures ? '看大图' : '播放' }}</button>
             <label v-if="!pictures && tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" :accept="IMAGES" @change="pickCover(`/videos/${v.id}`, coverKey(v.id), $event)" /></label>
             <button v-if="!pictures && tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
             <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>

@@ -410,7 +410,7 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 		case c.Kind == sign.KindFront:
 			err = w.replace(ctx, fronts, squareThumb, id, path)
 		case c.Kind == sign.KindPicture:
-			err = w.finishPicture(ctx, id, path)
+			err = w.finishPicture(ctx, id, path, info.Size)
 		case v.mediaType == media.PostVideo:
 			err = w.finishVideo(ctx, job{post: true, id: id}, path, "")
 		default:
@@ -533,7 +533,7 @@ func (w *Worker) finishPostImage(ctx context.Context, id uint64, v version, slot
 
 // finishPicture converts a picture of a folder synchronously to the large one and its square cover, and says in one UPDATE that
 // it is done and what the two are called. If the row is gone by then, or has failed after its 24 hours, they are removed.
-func (w *Worker) finishPicture(ctx context.Context, id uint64, path string) error {
+func (w *Worker) finishPicture(ctx context.Context, id uint64, path string, size int64) error {
 	webps, file, err := w.convertImage(ctx, path, folderPictureThumb, squareThumb)
 	if err != nil {
 		return w.reject(ctx, "videos", id, videoFailed, err)
@@ -545,7 +545,7 @@ func (w *Worker) finishPicture(ctx context.Context, id uint64, path string) erro
 	if err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, "videos", id, videoUploading, videoFresh, `, picture = ?, cover_key = ?`, file, cover)
+	ok, err := w.st.transition(ctx, "videos", id, videoUploading, videoFresh, `, size_bytes = ?, picture = ?, cover_key = ?`, size, file, cover)
 	if err == nil && !ok {
 		w.remove(ctx, pictures, id, file.Key)
 		w.remove(ctx, covers, id, cover)

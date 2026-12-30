@@ -19,7 +19,6 @@ import (
 
 // Upload limits (D3) and token lifetime.
 const (
-	maxVideoBytes     = 4 << 30
 	maxAvatarBytes    = 2 << 20
 	maxPostVideoBytes = 50 << 20
 	uploadTTL         = 24 * time.Hour
@@ -563,7 +562,7 @@ func (h *Handler) CreateVideo(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		b.Title, err = httpx.Text(b.Title, "title", 1, 128)
 	}
-	if err == nil && (b.SizeBytes < 1 || b.SizeBytes > maxVideoBytes) {
+	if err == nil && (b.SizeBytes < 1) {
 		err = httpx.InvalidArgument("size_bytes")
 	}
 	var postID uint64

@@ -333,12 +333,18 @@ func TestRule_TransientFailureRetriesJob(t *testing.T) {
 		failPut(we.static, "-poster.bin")
 		j.start()
 		j.expectRetried()
+		failPut(we.static, "") // the cover of the video, the film itself
+		j.start()
+		j.expectRetried()
 		we.db.setFault(failOnce(statusUpdate(j.table, j.done), false))
 		j.start()
 		we.db.setFault(nil)
 		j.expectRetried()
 		if j.start(); j.status() != j.done {
 			t.Fatalf("%s: status %d in the end", j.table, j.status())
+		}
+		if j.table == "videos" && we.rows(`SELECT 1 FROM videos WHERE id = ? AND cover_key IS NOT NULL`, j.id) != 1 {
+			t.Fatal("a video without a cover")
 		}
 	}
 }

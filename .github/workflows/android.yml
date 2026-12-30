@@ -2,9 +2,9 @@ name: android
 on:
   push:
     branches: [main]
-    paths: [android/**, web/shell/**, web/picture.ts, web/away.ts, .github/workflows/android.yml]
+    paths: [android/**, web/shell/**, web/picture.ts, web/away.ts, web/count.ts, .github/workflows/android.yml]
   pull_request:
-    paths: [android/**, web/shell/**, web/picture.ts, web/away.ts, .github/workflows/android.yml]
+    paths: [android/**, web/shell/**, web/picture.ts, web/away.ts, web/count.ts, .github/workflows/android.yml]
 jobs:
   android:
     runs-on: ubuntu-latest

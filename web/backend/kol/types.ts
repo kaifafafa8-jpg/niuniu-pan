@@ -42,5 +42,4 @@ export type KolPost = {
 export const latest = (p: KolPost) => (p.draft ?? p.live)!
 
 // What a price may be: the end of it guards against a slip of the finger.
-export const isPrice = (text: string) => /^[1-9]\d{0,3}$/.test(text.trim())
-export const PRICE_RULE = '金额是 1 到 9999 的整数'
+export const PRICE = { pattern: '\\s*[1-9][0-9]{0,3}\\s*', rule: '金额是 1 到 9999 的整数' }

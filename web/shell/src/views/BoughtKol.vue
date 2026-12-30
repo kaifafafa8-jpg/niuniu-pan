@@ -8,7 +8,8 @@ import { held, retry } from '../connect'
 import Copy from '../Copy.vue'
 import Face from '../Face.vue'
 import SortMenu from '../SortMenu.vue'
-import { back, count, justBought, notify, part, returns, sorted, stored, tab, visit } from '../ui'
+import { count } from '../../../count'
+import { back, justBought, notify, part, returns, sorted, stored, tab, visit } from '../ui'
 
 // What was bought from one KOL.
 const props = defineProps<{ kid: string }>()
@@ -31,8 +32,8 @@ const shown = computed(() => pinnedFirst(sorted(mine.value ?? [], sort.value, b 
 const pane = ref<HTMLElement>()
 const marked = ref('')
 let known = returns.value
-watch([() => route.fullPath === here, justBought, returns], async ([on, to]) => {
-  if (!on) return
+watch([() => route.fullPath === here, justBought, returns], async ([on, to], [, was]) => {
+  if (!on || (was && !to)) return // the second: from below
   if (known !== returns.value) pane.value!.scrollTop = 0
   known = returns.value
   const fid = to?.kid === props.kid ? to.fid : ''
@@ -122,9 +123,10 @@ async function pin(b: Bought) {
 .author { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 20px 18px; }
 .author .face { --size: 56px; }
 .author .text { flex: 1; min-width: 0; }
-.author .name { font: 600 18px/1.4 var(--serif); overflow-wrap: anywhere; }
+.author .name { font: 600 18px/1.4 var(--serif); overflow-wrap: break-word; }
 .author b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.author .bio { flex-basis: 100%; margin-top: 8px; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
-.dialog .mail { display: flex; align-items: end; justify-content: space-between; gap: 8px; margin-top: 8px; overflow-wrap: anywhere; }
+.author .bio { flex-basis: 100%; min-width: 0; margin-top: 8px; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: break-word; }
+.dialog .mail { display: flex; align-items: end; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.dialog .mail span { min-width: 0; overflow-wrap: break-word; }
 .dialog .mail button { flex: none; padding: 2px 10px; font-size: 13px; }
 </style>

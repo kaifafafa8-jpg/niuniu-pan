@@ -733,8 +733,8 @@ window.__WORLD__ = (function () {
         }
       }
       if (m === 'DELETE') return remove(p)
-      if (m === 'PATCH' && body.price) p.price = priced(body.price) // at once, for new orders
-      else if (m === 'PATCH') p.folder_name = titled(body.folder_name, 'folder_name', 64)
+      if (m === 'PATCH' && 'price' in body) demand(p.kind === 'paid'), (p.price = priced(body.price)) // at once, for new orders
+      else if (m === 'PATCH') demandFolder(p).folder_name = titled(body.folder_name, 'folder_name', 64)
       if (m === 'PUT') {
         // keep: for each file of the new version its place in the last one, or null: a new file comes there.
         const { id, type, files } = W(p)
@@ -747,7 +747,7 @@ window.__WORLD__ = (function () {
       const v = videoOf(x[1], me)
       if (m === 'DELETE') return deleteVideo(v)
       demand(v.status !== 6)
-      if (x[2]) return { upload: upload('cover', v, 20 * MB) }
+      if (x[2]) return demand(v.post.media === 'video'), { upload: upload('cover', v, 20 * MB) }
       v.title = titled(body.title, 'title', 128)
       return kolVideo(v)
     }
@@ -778,9 +778,9 @@ window.__WORLD__ = (function () {
     const bad = blob.name.includes('失败') // stands for a film that cannot be processed
     if (kind === 'video' && target.post.media === 'picture') {
       const bitmap = (await isImage(blob)) && (await createImageBitmap(blob).catch(() => null))
+      if (!bitmap || bad) return (target.status = 4), 415
       const url = URL.createObjectURL(blob)
-      target.status = 2
-      return void setTimeout(() => Object.assign(target, bitmap && !bad ? { url, still: url, size: [bitmap.width, bitmap.height], status: 5 } : { status: 4 }), 2000)
+      return void Object.assign(target, { url, still: url, size: [bitmap.width, bitmap.height], status: 5 })
     }
     if (kind === 'video') {
       target.status = 2

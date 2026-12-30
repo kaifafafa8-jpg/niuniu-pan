@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { back, folderIcon, justBought, justSaved, tab, visit, type Tab } from '../ui'
+import { folderIcon, justBought, justSaved, tab, visit, type Tab } from '../ui'
 import Discover from './Discover.vue'
 import Drive from './Drive.vue'
 import Me from './Me.vue'
@@ -15,7 +15,8 @@ const router = useRouter()
 watch([justSaved, justBought, covered, () => route.fullPath], () => {
   const open = covered.value || route.name === 'save' || route.query.sheet
   if (open || (!justSaved.value && !justBought.value) || route.path === `/bought/${justBought.value?.kid}`) return
-  if (route.path !== '/') back(router, '/')
+  // Level by level: a page may lie over the folders of a KOL, and those over the tabs.
+  if (route.path !== '/') history.state?.back ? router.back() : router.replace('/')
   else if (justBought.value) router.push(`/bought/${justBought.value.kid}`)
 })
 

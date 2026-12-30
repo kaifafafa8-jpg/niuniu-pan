@@ -536,8 +536,11 @@ func (s *Store) SetShelf(ctx context.Context, kolID uint64, ids []uint64) error 
 	return tx.Commit()
 }
 
-// MaxPicture is the size of a picture as uploaded, in a post and in a folder.
-const MaxPicture = 20 << 20
+// The size of a file as uploaded: of a picture, in a post and in a folder, and of a video in a folder.
+const (
+	MaxPicture = 20 << 20
+	maxVideo   = 4 << 30
+)
 
 // AddVideo is K10. key is as in Create, and asked for first: the answer to a request that came twice does not depend on
 // what the KOL did in between.
@@ -551,11 +554,11 @@ func (s *Store) AddVideo(ctx context.Context, kolID, id uint64, key, title strin
 			video = same[0]
 			return nil
 		}
+		if size > maxVideo || p.FolderMedia == OfPictures && size > MaxPicture {
+			return httpx.InvalidArgument("size_bytes")
+		}
 		if p.SentAt != nil || p.Kind == Plain {
 			return httpx.ErrInvalidState
-		}
-		if p.FolderMedia == OfPictures && size > MaxPicture {
-			return httpx.InvalidArgument("size_bytes")
 		}
 		var last uint32 // read on its own: inside the INSERT, it would lock what it reads
 		if err := w.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM videos WHERE post_id = ?`, id).Scan(&last); err != nil {

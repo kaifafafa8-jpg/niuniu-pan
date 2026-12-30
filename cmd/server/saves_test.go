@@ -466,16 +466,28 @@ func TestRule_Pagination(t *testing.T) {
 		}
 	}
 	e.exec(`UPDATE videos SET position = 0 WHERE post_id = ? AND title IN ('a', 'b', 'c')`, posts[0]) // as before v1.5: the id decides
+	seller := e.newKol()
+	var paid, files []string
+	for i := range 5 {
+		id, vs := e.onSale(seller, "a", "b", "c", "d", "e")
+		e.buy(u, id)
+		paid, files = append([]string{id}, paid...), vs
+		if i%2 == 1 {
+			e.now = e.now.Add(time.Second)
+		}
+	}
+	e.exec(`UPDATE posts SET shelf = 1 WHERE id IN (?, ?, ?)`, paid[2], paid[3], paid[4])
 	rows := func(from string) string {
 		return e.text(`SELECT /*+ SET_VAR(group_concat_max_len = 1000000) */ GROUP_CONCAT(id ORDER BY id DESC) FROM ` + from)
 	}
 	const tooLate, tooEarly = "253402300800000000", "-1" // 10000-01-01 and before 1970: no DATETIME holds them, and the driver would fail
-	const byID, byPlace, byTime, byPin = "id", "place and id", "time and id", "pin, time and id"
+	const byID, byPlace, byTime, byPin, byShelf = "id", "place and id", "time and id", "pin, time and id", "shelf and id"
 	wrong := map[string][]string{
 		byID:    {"x", "-1", "1 1"},
 		byPlace: {"1", "x 1", "1 x", "4294967296 1", "1 1 1"},
 		byTime:  {"1", "x 1", "1 x", tooLate + " 1", tooEarly + " 1", "1 1 1"},
 		byPin:   {"1 1", "x 1 1", "1 1 x", "-1 1 1", "0 " + tooLate + " 1", "0 " + tooEarly + " 1"},
+		byShelf: {"1", "x 1", "1 x", "-1 1", "1 1 1"},
 	}
 	for _, c := range []struct {
 		call
@@ -483,7 +495,11 @@ func TestRule_Pagination(t *testing.T) {
 	}{
 		{call{path: "/api/v1/saves", token: u.token}, "folder_id", strings.Join(posts, ","), byTime},
 		{call{path: "/api/v1/saves/" + posts[0] + "/videos", token: u.token}, "id", strings.Join(videos, ","), byPlace},
+		{call{path: "/api/v1/purchases", token: u.token}, "folder_id", strings.Join(paid, ","), byTime},
+		{call{path: "/api/v1/purchases/" + paid[0] + "/videos", token: u.token}, "id", strings.Join(files, ","), byPlace},
 		{call{path: "/api/v1/feed?kol_id=" + k.id, host: findHost}, "id", strings.Join(posts, ","), byPin},
+		{call{path: "/api/v1/feed?kind=resource&kol_id=" + k.id, host: findHost}, "id", strings.Join(posts, ","), byPin},
+		{call{path: "/api/v1/feed?kind=paid&kol_id=" + seller.id, host: findHost}, "id", strings.Join(paid, ","), byShelf},
 		{call{path: "/api/v1/feed?following=1", host: findHost, token: discover}, "id", strings.Join(posts, ","), byTime},
 		{call{path: "/api/v1/kol/posts?list=published", token: k.token}, "id", strings.Join(posts, ","), byTime},
 		{call{path: "/api/v1/kol/posts?list=draft", token: k.token}, "id", strings.Join(drafts, ","), byTime},

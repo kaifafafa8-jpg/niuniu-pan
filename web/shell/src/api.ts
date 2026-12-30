@@ -121,12 +121,13 @@ export async function ask() {
     ({ order, ...(await call<{ status: 'pending' | 'closed' | (typeof answers)[number] }>('GET', `/orders/${order.id}`)) })))
   // The others have their turn after that.
   const [done] = answers.flatMap(status => all.filter(o => o.status === status)).map(o => ({ order: o.order, status: o.status as (typeof answers)[number] }))
-  if (done?.status === 'paid') await refreshMe()
+  const member = done?.status === 'paid' && !!done.order.months
+  if (member) await refreshMe()
   if (order.value !== mine) return // another order has joined, or another account
   const rest = all.filter(o => o.order !== done?.order && o.status !== 'closed').map(o => o.order)
   if (rest.length === all.length) return
-  // Back to the video once: after the good news for the first order there is no more need to.
-  order.value = rest.length ? { ...mine, all: done?.status === 'paid' ? rest.map(({ to, ...o }) => o) : rest } : null
+  // Back to the video once: after the good news for the first membership there is no more need to.
+  order.value = rest.length ? { ...mine, all: member ? rest.map(({ to, ...o }) => o) : rest } : null
   if (done) result.value = done
 }
 

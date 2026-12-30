@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import Cover from '../../shared/Cover.vue'
 import { duration, when } from '../../shared/format'
 import { grades } from '../../shared/grades'
 import { kinds, some, thing as named } from '../../shared/kinds'
@@ -32,6 +33,7 @@ const things = computed(() => {
 })
 const shown = ref<string>()
 const thing = computed(() => things.value.find(t => t.key === shown.value) ?? things.value[0])
+const full = ref<string>() // this picture is as wide as the board: a long one cannot be read otherwise
 const player = useTemplateRef('player')
 const words = useTemplateRef('words')
 
@@ -193,7 +195,9 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
     </section>
 
     <section class="board">
-      <img v-if="thing?.picture" :key="thing.key" v-picture="thing.picture.url" alt="" />
+      <div v-if="thing?.picture" :key="thing.key" class="picture" :class="{ full: full === thing.key }">
+        <img v-picture="thing.picture.url" alt="" title="点一下放大，再点一下缩小" @click="full = full === thing.key ? undefined : thing.key" />
+      </div>
       <Player v-else-if="thing?.film" ref="player" :key="thing.key" :url="thing.film.url" :poster="thing.film.poster" @end="step(1)" />
       <p v-else class="muted">{{ item.media ? '这条只有文字，文件夹也是空的。' : '这条只有文字。' }}</p>
       <div v-if="thing?.video" class="caption">
@@ -204,14 +208,14 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 
     <section class="files">
       <div v-if="item.day" class="day" :title="`按发布时间算，${day}`"><Tally :title="day" :n="item.day.n" :here="item.kind" /></div>
-      <header v-if="item.media"><img v-if="item.cover_url" v-picture="item.cover_url" alt="文件夹封面" title="文件夹在用户网盘里的封面" /><b>{{ item.folder }}</b><span class="muted">{{ some(item.videos.length, item.media) }}</span></header>
+      <header v-if="item.media"><Cover :url="item.cover_url" shape="square" title="文件夹在用户网盘里的封面" /><b>{{ item.folder }}</b><span class="muted">{{ some(item.videos.length, item.media) }}</span></header>
       <p v-else class="muted without">普通帖没有文件夹。</p>
       <ol>
         <!-- In the order of the arrow keys. The number is the place in the folder. -->
         <li v-for="{ video: v, change } in things.filter(t => t.video)" :key="v!.id">
           <button :class="{ on: thing?.key === v!.id, old: change === 'same', no: why(v!) }" @click="shown = v!.id">
             <i>{{ item.videos.indexOf(v!) + 1 }}</i>
-            <img v-if="v!.cover_url" v-picture="v!.cover_url" alt="" /><span v-else class="none">无封面</span>
+            <Cover :url="v!.cover_url" />
             <span class="title" :title="v!.title">{{ v!.title }}</span>
             <span v-if="why(v!)" class="err">不通过</span>
             <span v-else-if="v!.status === 3">已通过</span>
@@ -282,7 +286,10 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 .item .flag { position: absolute; left: 4px; top: 4px; padding: 0 6px; border-radius: 4px; background: rgba(31, 30, 29, .75); color: #fff; font-size: 12px; line-height: 18px; }
 
 .item .board { border: solid var(--line); border-width: 0 1px; }
-.item .board > img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.item .board .picture { flex: 1; min-height: 0; }
+.item .board .picture img { display: block; width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
+.item .board .picture.full { overflow-y: auto; }
+.item .board .picture.full img { height: auto; min-height: 100%; cursor: zoom-out; }
 .item .board .player { flex: 1; }
 .item .board > p { margin: auto; }
 .item .caption { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 34px; margin-top: 6px; }
@@ -293,7 +300,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 .item .day { flex: none; margin: 0 16px 10px; }
 .item .files .without { padding: 10px 16px; border-top: 1px solid var(--line); }
 .item .files header { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 16px 8px; border: solid var(--line); border-width: 1px 0; }
-.item .files header img { width: 48px; height: 48px; flex: none; border-radius: 6px; object-fit: cover; }
+.item .files header .cover { width: 48px; }
 .item .files header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .files header .muted { flex: none; }
 .item ol { flex: 1; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
@@ -301,7 +308,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 .item li button:hover { background: #f5f3ec; }
 .item li button.on { background: #ebe8dd; opacity: 1; }
 .item li i { width: 22px; flex: none; color: var(--muted); font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
-.item li img, .item li .none { width: 40px; height: 22px; flex: none; border-radius: 3px; object-fit: cover; background: #f0eee6; color: var(--muted); font-size: 10px; line-height: 22px; text-align: center; }
+.item li .cover { width: 40px; flex: none; border: none; border-radius: 3px; }
 .item li .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .item li .title ~ span { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .item li .title ~ .fresh { color: var(--clay); }

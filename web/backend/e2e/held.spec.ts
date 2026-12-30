@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from '@playwright/test'
+import { picture as stand, stored } from '../../e2e-picture'
 
 // What exists in the pages of the review office only: a verdict that is given and not sent yet, which item comes next, which
 // buttons there are, and how often the phone loads. Every other rule is the server's.
@@ -446,8 +447,9 @@ test('AC146_写明哪种帖子_付费帖带价格_有封面_和他当天发的�
   await page.reload()
   await expect(kind).toHaveText('付费帖 ¥50')
   await expect(page.locator('.files header')).toContainText('f1 张图片')
-  await expect(page.getByAltText('文件夹封面')).toHaveCount(1)
-  await expect(page.locator('.board > img')).toHaveCount(1) // the picture itself, and no player
+  await expect(page.locator('.files header .cover img')).toHaveCount(1)
+  await expect(page.locator('.files li .cover svg')).toHaveCount(1) // the picture that stands for none
+  await expect(page.locator('.board .picture img')).toHaveCount(1) // the picture itself, and no player
   await expect(page.locator('.board .player')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '只是这张图片不通过' })).toBeVisible()
 
@@ -461,6 +463,45 @@ test('AC146_写明哪种帖子_付费帖带价格_有封面_和他当天发的�
   await page.goto('/#/posts/1')
   await expect(kind).toHaveText('普通帖')
   await expect(day).toHaveCount(0)
+})
+
+test('AC146_长图_点一下和看图区一样宽_能往下滚着看完', async ({ page, api }) => {
+  await page.route('https://static.test/**', route => route.fulfill(stored(new URL(route.request().url()).pathname)))
+  const long = (id: string) => ({ ...video(id, 5), picture_url: stand(id, 300, 6000) })
+  api.items[1] = { kind: 'paid', price: 50, media: 'picture', videos: [long('91'), long('92')] }
+  await page.reload()
+  const board = page.locator('.board .picture'), img = board.locator('img')
+  const looks = () => board.evaluate(b => ({ fits: b.scrollHeight <= b.clientHeight, wide: Math.round(b.querySelector('img')!.getBoundingClientRect().height / b.clientWidth) }))
+  await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.naturalHeight)).toBe(6000)
+  expect((await looks()).fits).toBe(true)
+  await img.click()
+  expect(await looks()).toEqual({ fits: false, wide: 20 })
+  await page.mouse.wheel(0, 100000)
+  await expect.poll(() => board.evaluate(b => b.scrollHeight - b.scrollTop - b.clientHeight)).toBeLessThan(2)
+  await img.click()
+  expect((await looks()).fits).toBe(true)
+  // The next one starts from the whole of it.
+  await img.click()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.locator('.board .caption')).toContainText('视频 92')
+  expect((await looks()).fits).toBe(true)
+})
+
+test('AC131_没有正文的普通帖_到处都点得开', async ({ page, api }) => {
+  const none = { kind: 'plain', text: '', folder: '' }
+  api.items[1] = { ...none, media: null }
+  await page.route('**/api/v1/review/live?*', route => route.fulfill({ json: { items: [{ ...none, id: '1', kol: 'KOL', price: null, published_at: '2026-01-01T00:00:00.123456Z', grade: 2, saves: 0 }], next_cursor: null } }))
+  api.history = [{ ...none, id: '5', post_id: '1', at: '2026-01-01T00:00:00.5Z', by: '小李', kol: 'KOL', action: 1, label: 'new', video: null, grade: 0, reason: '侵权', undone: null }]
+  await page.reload()
+  await expect(page.locator('.words')).toHaveText('（没有正文）')
+  await page.clock.runFor(500)
+  await page.keyboard.press('1')
+  await expect(page.getByText('KOL：（没有正文）')).toBeVisible()
+  for (const list of ['history', 'live']) {
+    await page.goto(`/#/${list}`)
+    await page.getByRole('link', { name: '（没有正文）' }).click()
+    await expect(page.locator('.words')).toHaveText('（没有正文）')
+  }
 })
 
 test('AC102_下架付费帖_写着多少人要人工退款', async ({ page, api }) => {

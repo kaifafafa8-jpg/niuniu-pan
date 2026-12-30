@@ -5,7 +5,7 @@ import { ApiError, ask, call, errorText, me, order, refreshMe, result, state, ty
 import { retry } from '../connect'
 import Credential from '../Credential.vue'
 import Sheet from '../Sheet.vue'
-import { back, closeSheet, notify, toDrive } from '../ui'
+import { back, closeSheet, notify, owned, toDrive } from '../ui'
 
 // Buying a membership, or a resource (?fid=…), in one sheet over the page the user is on. Whether it was paid is only ever
 // the server's word (ask), never a guess from here.
@@ -33,7 +33,8 @@ const methods = { wechat: '微信支付', alipay: '支付宝' }
 
 // The app was stopped, or logged out, in the middle of this payment. One whose sheet the user has closed is
 // followed in the background only; here the user starts anew.
-const resumed = order.value?.left ? undefined : order.value?.all.at(-1)
+const resumed = order.value?.left ? undefined : order.value?.all.slice(-1)[0]
+let mine = resumed?.id // the order this sheet waits for
 const fid = resumed ? resumed.resource?.fid : (route.query.fid as string | undefined)
 const resource = shallowRef(resumed?.resource)
 const step = ref<'plan' | 'pay' | 'wait'>(resumed ? 'wait' : fid ? 'pay' : 'plan')
@@ -54,6 +55,7 @@ async function loadResource() {
     const { bought, count, ...r } = await call<Omit<Resource, 'fid'> & { bought: boolean; count: number }>('GET', `/folders/${fid}`)
     if (gone || result.value) return false
     if (bought) {
+      owned.value = { fid: fid!, on: true } // 发现 did not know
       notify('这个资源你已经买过了')
       see({ ...r, fid: fid! })
       return false
@@ -78,27 +80,28 @@ function see({ kol, fid }: Resource) {
 // say 续费 and how many days there are.
 refreshMe().catch(() => {})
 
-let shown = 0 // when the present view came up
-watch(view, () => (shown = Date.now()))
+let shown = 0 // when the present view came up, and the price on it
+watch([view, () => resource.value?.price], () => (shown = Date.now()))
 
 let gone = false
 const busy = ref(false)
 const error = ref('')
 async function pay() {
-  // The second half of a double tap on 继续: this button has come up under the finger, still unread.
+  // The second half of a double tap on 继续: this button has come up under the finger, still unread. Or the price has changed.
   if (Date.now() - shown < 400) return
+  const what = resource.value ? { folder_id: resource.value.fid, price: resource.value.price } : { months: plan.value.months, from: to?.fid ?? null }
   busy.value = true
   error.value = ''
   try {
     // The money for an earlier order may have come in just now. Then a second payment must not start.
     await ask()
     if (gone || view.value !== 'pay') return
-    const what = resource.value ? { folder_id: resource.value.fid, price: resource.value.price } : { months: plan.value.months, from: to?.fid ?? null }
     const { id, pay_url } = await call<{ id: string; pay_url: string }>('POST', '/orders', { ...what, method: method.value })
     if (gone || view.value !== 'pay') return
     // A resource has one order, however often the user tries: so nobody can pay for it twice.
     const before = (order.value?.all ?? []).filter(o => o.id !== id)
     order.value = { all: [...before, resource.value ? { id, resource: resource.value } : { id, months: plan.value.months, to }] }
+    mine = id
     step.value = 'wait'
     answer.value = ''
     location.href = pay_url
@@ -131,7 +134,7 @@ async function refresh() {
 }
 
 watch(order, o => {
-  if (o || view.value !== 'wait') return
+  if (view.value !== 'wait' || o?.all.some(one => one.id === mine)) return
   notify('订单已超时，没有收到付款')
   close()
 })
@@ -259,7 +262,7 @@ onBeforeUnmount(() => {
 .sheet .step h2 { margin: 0 52px 0 0; }
 .box { margin: 14px 20px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .bill { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
-.bill > div { min-width: 0; margin-right: 12px; overflow-wrap: anywhere; }
+.bill > div { min-width: 0; margin-right: 12px; overflow-wrap: break-word; }
 .bill .err button { margin-left: 10px; color: inherit; text-decoration: underline; }
 .bill b { flex: none; font-size: 22px; font-weight: 600; }
 .box .method { display: flex; align-items: center; gap: 12px; width: 100%; height: 56px; padding: 0 16px; }

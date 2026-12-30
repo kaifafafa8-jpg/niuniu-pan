@@ -33,6 +33,6 @@ const code = shownCode(ownCode())
 .lost h2 { margin: 36px 0 0; padding-top: 24px; border-top: 1px solid var(--line); font: 600 17px/1.4 var(--serif); }
 .lost ol { margin: 14px 0 18px; padding-left: 22px; text-align: left; line-height: 1.7; }
 .lost li + li { margin-top: 10px; }
-.lost b { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.lost b { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: break-word; -webkit-user-select: text; user-select: text; }
 .lost li button { margin-left: 4px; padding: 2px 10px; font-size: 13px; }
 </style>

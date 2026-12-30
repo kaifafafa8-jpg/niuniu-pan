@@ -5,6 +5,13 @@ import { some } from '../shared/kinds'
 import { cancel as stop } from '../shared/upload'
 import type { KolPost } from './types'
 
+// Nobody tells a KOL about a verdict: it is there when he comes back to this page.
+export function onBack(load: () => unknown) {
+  const back = () => document.hidden || load()
+  onMounted(() => document.addEventListener('visibilitychange', back))
+  onUnmounted(() => document.removeEventListener('visibilitychange', back))
+}
+
 // What the KOL does with a post, in the list and on its page, and the line at the top that says what came of it. load:
 // reads the page again, also after a failure, which often means that what is on the screen is out of date. sent: once this is
 // different, by a verdict or because the only new video could not be processed, 已提交审核 is no longer so.
@@ -43,9 +50,6 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
     }, '已删除。', '没有删除：这条帖子刚有变化。', after)
   }
 
-  // Nobody tells a KOL about a verdict: it is there when he comes back to this page.
-  const back = () => document.hidden || load()
-  onMounted(() => document.addEventListener('visibilitychange', back))
-  onUnmounted(() => document.removeEventListener('visibilitychange', back))
+  onBack(load)
   return { said, error, busy, act, submit, cancel, setHidden, setPinned, remove }
 }

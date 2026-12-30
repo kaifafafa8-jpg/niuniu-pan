@@ -7,7 +7,7 @@ import { grades } from '../../shared/grades'
 import { kinds } from '../../shared/kinds'
 import { active } from '../../shared/upload'
 import { actions } from '../actions'
-import { gradeOf, moving, ofPost, ofVideos, online, why } from '../state'
+import { moving, ofPost, ofVideos, online, why } from '../state'
 import { latest, lists, type Counts, type KolPost, type List } from '../types'
 import Home from './Home.vue'
 import PostActions from './PostActions.vue'
@@ -106,7 +106,6 @@ const at = (p: KolPost) => time({ draft: p.saved_at, waiting: p.sent_at, rejecte
           </td>
           <td class="state">
             <div v-for="line in ofPost(p)" :key="line.text" :class="line.tone">{{ line.text }}</div>
-            <div v-if="gradeOf(p)">等级：{{ gradeOf(p) }}</div>
           </td>
           <td v-if="words[shown].when" class="muted narrow">{{ at(p) }}</td>
           <td class="actions many">

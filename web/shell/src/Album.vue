@@ -23,8 +23,8 @@ defineEmits<{ pick: [key: string] }>()
 <style>
 .albums { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 14px; margin: 0; padding: 6px 12px 28px 20px; list-style: none; }
 .albums li { min-width: 0; border-radius: 6px; cursor: pointer; }
-.albums .name { display: -webkit-box; margin: 10px 8px 0 0; overflow: hidden; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.albums .name.down { opacity: .5; }
+.albums .name { display: -webkit-box; margin: 10px 8px 0 0; overflow: hidden; font-weight: 600; line-height: 1.4; overflow-wrap: break-word; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.albums .name.down { opacity: .5; -webkit-line-clamp: none; } /* 已下架 is at its end */
 .albums .muted { margin-top: 2px; }
 .albums li:active .front { filter: brightness(.94); }
 /* The edges of two more, behind the cover and to its right. */
