@@ -7,6 +7,7 @@ import { diff } from '../diff'
 import { keys } from '../keys'
 import { labels, reasons, type Item, type Picture, type Verdict, type Video } from '../types'
 import Player from './Player.vue'
+import Tally from './Tally.vue'
 
 // All of one item on one screen: the post on the left, one thing of it large in the middle, its folder on the right, the
 // verdict at the bottom. Give it a :key, each item starts from its beginning. At the desk the number keys give the
@@ -202,12 +203,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
     </section>
 
     <section class="files">
-      <table class="day">
-        <tr><th :title="`按发布时间算，${day}`">{{ day }}</th><th v-for="h in ['发帖', '进推荐', '顶级', '人上人', '不通过']" :key="h">{{ h }}</th></tr>
-        <tr v-for="(row, i) in item.day.rows" :key="i" :class="{ here: i && Object.keys(kinds)[i - 1] === item.kind }">
-          <td>{{ i ? Object.values(kinds)[i - 1] : '总共' }}</td><td v-for="(n, j) in row" :key="j" :class="{ zero: !n }">{{ n }}</td>
-        </tr>
-      </table>
+      <div class="day" :title="`按发布时间算，${day}`"><Tally :title="day" :n="item.day.n" :here="item.kind" /></div>
       <header v-if="item.media"><b>{{ item.folder }}</b><span class="muted">{{ some(item.videos.length, item.media) }}</span></header>
       <p v-else class="muted without">普通帖没有文件夹。</p>
       <ol>
@@ -294,14 +290,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 
 .item .files { padding: 14px 0 0; }
 /* What the KOL has posted that day: small, the folder below needs the room. */
-.item .day { flex: none; width: auto; margin: 0 16px 12px; font-size: 13px; }
-.item .day th, .item .day td { padding: 2px 0; border: none; text-align: right; }
-.item .day th:first-child, .item .day td:first-child { text-align: left; }
-.item .day th { font-size: 12px; }
-.item .day tr:hover td { background: none; }
-.item .day tr:nth-child(2) td { border-bottom: 1px solid var(--line); }
-.item .day .here td:first-child { font-weight: 600; }
-.item .day .zero { color: #b9b6aa; }
+.item .day { flex: none; margin: 0 16px 10px; }
 .item .files .without { padding: 10px 16px; border-top: 1px solid var(--line); }
 .item .files header { display: flex; gap: 8px; justify-content: space-between; padding: 10px 16px 8px; border: solid var(--line); border-width: 1px 0; }
 .item .files header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

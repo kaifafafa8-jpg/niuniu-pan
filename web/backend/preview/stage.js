@@ -4,9 +4,6 @@
   const names = { phone: '用户手机', kol: 'KOL 后台', review: '审核后台', admin: '管理后台' }
   window.__STORES__ = Object.fromEntries(Object.entries(W.first).map(([office, person]) => [office, { [`${office}_token`]: W.enter(office, person) }]))
 
-  const [regular, novice] = W.users
-  const loginOf = u => ({ recovery_code: u.code, session_token: u.token })
-  const phone = (window.__PHONE__ = { history: window.__DEMO_HISTORY__(), store: loginOf(regular) })
   const holder = document.getElementById('phone')
 
   const bar = document.getElementById('bar'), frames = {}, tabs = {}
@@ -28,18 +25,7 @@
     if (office !== 'phone') out(office)
     frames[office].contentWindow.focus()
   }
-  // Written into an empty frame: opened from disk, a page has no address of its own to give to a frame.
-  function load(office) {
-    const frame = frames[office]
-    frame.srcdoc = '<p>'
-    frame.addEventListener('load', () => {
-      const d = frame.contentDocument
-      d.open()
-      d.write(office === 'phone' ? window.__DEMO_SHELL_PAGE__ : window.__DEMO_OFFICES__[office])
-      d.close()
-      if (office === now) frame.contentWindow.focus()
-    }, { once: true })
-  }
+  const load = office => window.__DEMO_WRITE__(frames[office], window.__DEMO_OFFICES__[office], () => office === now && frames[office].contentWindow.focus())
 
   for (const office in names) {
     tabs[office] = add(names[office], 'tab', () => open(office))
@@ -99,47 +85,8 @@
   }
   const end = add('重新开始', 'act end', () => location.reload())
 
-  // What can be made to happen to the user of the phone. restart: the app starts anew, as somebody else or not.
+  const phone = window.__DEMO_PHONE__(frames.phone, document.getElementById('acts'), text => (document.getElementById('came').textContent = text))
   holder.querySelector('.key').onclick = () => phone.history.go(-1)
-  const user = () => W.users.find(u => u.token === phone.store.session_token) ?? regular
-  const restart = u => {
-    phone.store = loginOf(u)
-    load('phone')
-  }
-  const came = document.getElementById('came')
-  const buttons = [
-    [() => (user() === regular ? '换成从没买过的新用户' : '换回买过的老用户'), () => (user() === regular ? '【网盘】没有分栏；也不是大会员' : '买过 6 个资源，是大会员'), () => {
-      restart(user() === regular ? novice : regular)
-      return user() === regular ? '已换成买过的老用户。' : '已换成新用户。'
-    }],
-    [() => `大会员：${user().until > Date.now() ? '是' : '不是'}，点一下切换`, () => '买过的付费资源，不是大会员也能看', () => {
-      user().until = user().until > Date.now() ? 0 : Date.now() + 210 * 864e5
-      restart(user())
-      return user().until ? '现在是大会员。' : '现在不是大会员：打开【已保存】的视频要开通，【已购买】的直接能看。'
-    }],
-    [() => '给买过的一个资源加新内容', () => '看 KOL 和文件夹上的红点', () => W.shop.grow(user())],
-    [() => '违规下架买过的一个资源', () => '看标题后面的（已下架）和点开后的提示', () => W.shop.down(user())],
-    [() => `断网：${W.phone.offline ? '开' : '关'}，点一下切换`, () => '看加载失败和重试', () => ((W.phone.offline = !W.phone.offline), '')],
-  ]
-  let away = 0
-  function drawActs() {
-    document.getElementById('acts').replaceChildren(...buttons.map(([title, hint, act]) => {
-      const b = document.createElement('button')
-      b.append(Object.assign(document.createElement('b'), { textContent: title() }), hint())
-      b.onclick = () => {
-        came.textContent = act()
-        drawActs()
-        // As when the user comes back after a long time (web/away.ts): what is on the screen loads anew.
-        const { Date, document } = frames.phone.contentWindow, real = Date.now
-        const later = (away += 36e5)
-        Date.now = () => real() + later
-        document.dispatchEvent(new Event('visibilitychange'))
-        Date.now = real
-      }
-      return b
-    }))
-  }
-  drawActs()
 
   // A click on the bar takes the keys away from the back office: give them back.
   addEventListener('keydown', e => {
@@ -148,6 +95,6 @@
     w.focus()
     w.document.dispatchEvent(new w.KeyboardEvent('keydown', { code: e.code, key: e.key, bubbles: true, cancelable: true }))
   })
-  Object.keys(names).forEach(load)
+  Object.keys(window.__DEMO_OFFICES__).forEach(load)
   open('phone')
 })()

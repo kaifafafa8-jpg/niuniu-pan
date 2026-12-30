@@ -17,7 +17,7 @@ const words: Record<List, { hint: string; none: string; when?: string }> = {
   draft: { hint: '草稿只有你看得到。资源帖至少传 1 个视频、付费帖至少传 1 个视频或 1 张图片，才能提交审核；普通帖随时可以提交。', none: '没有草稿。点右上角“发帖”写一条。', when: '保存时间' },
   waiting: { hint: '审核员下结论前可以取消送审。取消后再提交，要重新排队。', none: '没有在等审核的帖子。', when: '提交时间' },
   rejected: { hint: '改好后再提交审核。', none: '没有未通过的帖子。' },
-  published: { hint: '置顶的帖子排在你主页【全部】和【资源帖】的最前面，可以置顶多条，后置顶的在上面。', none: '还没有已发布的帖子。', when: '发布时间' },
+  published: { hint: '置顶的帖子排在你主页【全部】和【免费资源】的最前面，可以置顶多条，后置顶的在上面。', none: '还没有已发布的帖子。', when: '发布时间' },
   hidden: { hint: '隐藏的帖子不在发现页显示，付费帖也不能再买；保存过、买过的用户照常能看。', none: '没有隐藏的帖子。', when: '发布时间' },
 }
 const names = Object.keys(lists) as List[]

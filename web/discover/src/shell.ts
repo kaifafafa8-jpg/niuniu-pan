@@ -11,8 +11,8 @@ type Message =
   | { type: 'ready' }
   // The shell opens its save sheet, or the one for paying, for this folder.
   | { type: 'save' | 'buy'; folder_id: string }
-  // The shell shows this folder, bought before, in 网盘.
-  | { type: 'view'; folder_id: string; kol_id: string }
+  // The shell shows this folder in 网盘: under 已保存, or with a KOL under what was bought from him.
+  | { type: 'view'; folder_id: string; kol_id?: string }
   // A page that covers the tab bar is open (KOL page, picture, video), or was closed.
   | { type: 'cover'; on: boolean }
 export const send = (m: Message) => { if (known) parent.postMessage(m, shell) }
@@ -24,7 +24,7 @@ export const receive = (type: string, then: (data: any) => void) =>
 export const token = ref('')
 receive('auth', data => (token.value = String(data.discover_token)))
 
-// 获得资源 and 购买资源. The sheet lies over this page; the promise settles when it has closed and the user is still here.
+// 获取资源 and 购买资源. The sheet lies over this page; the promise settles when it has closed and the user is still here.
 const closed: (() => void)[] = []
 export const overlay = (type: 'save' | 'buy', id: string) => new Promise<void>(done => {
   closed.push(done)

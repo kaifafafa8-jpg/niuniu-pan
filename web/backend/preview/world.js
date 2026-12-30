@@ -297,11 +297,8 @@ window.__WORLD__ = (function () {
     const at = q => q.published ?? q.sent ?? last(q)?.sent
     const day = midnight(at(p) ?? time())
     const mine = posts.filter(q => q.kol === p.kol && at(q) && midnight(at(q)) === day)
-    const row = list => {
-      const graded = (...grades) => list.filter(q => online(q) && grades.includes(q.grade)).length
-      return [list.length, graded(1, 2), graded(1), graded(2), list.filter(q => !online(q) && !q.sent).length]
-    }
-    return { date: iso(day), rows: [row(mine), ...KINDS.map(kind => row(mine.filter(q => q.kind === kind)))] }
+    const tally = list => [list.length, list.filter(q => !online(q) && !q.sent).length, ...[1, 2, 3].map(g => list.filter(q => online(q) && q.grade === g).length)]
+    return { date: iso(day), n: Object.fromEntries(KINDS.map(kind => [kind, tally(mine.filter(q => q.kind === kind))])) }
   }
 
   // v: which content. was: the verdict that it is compared to.
@@ -545,8 +542,8 @@ window.__WORLD__ = (function () {
   function review(m, path, query, body, me) {
     let x
     if (path === '/queue') {
-      const today = Object.fromEntries(KINDS.map(kind => [kind, [0, 0, 0, 0]]))
-      for (const v of verdicts) if (v.action === 1 && !v.undone && v.at >= midnight(Date.now())) today[v.post.kind][v.grade]++
+      const today = Object.fromEntries(KINDS.map(kind => [kind, [0, 0, 0, 0, 0]]))
+      for (const v of verdicts) if (v.action === 1 && v.by === me && !v.undone && v.at >= midnight(Date.now())) today[v.post.kind][0]++, today[v.post.kind][1 + v.grade]++
       return { name: me.name, items: queue().map(p => ({ id: p.id, stamp: stamp(p), by: null })), today, find: find_url() }
     }
     if ((x = path.match(/^\/queue\/(\d+)$/))) {
@@ -856,7 +853,7 @@ window.__WORLD__ = (function () {
     return page(list, query, p => {
       const { type, text, files } = p.live, pictures = type === 1 ? files : [], film = type === 2 ? files[0] : null
       return {
-        id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, count: count(p, 3), price: p.price, bought: !!user?.bought.some(b => b.p === p),
+        id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, count: count(p, 3), price: p.price, owned: !!user && [...user.saves, ...user.bought].some(s => s.p === p),
         text, media_type: type, image_urls: pictures.map(f => f.url), image_small_urls: pictures.map(f => f.small), video_url: film?.url ?? null, video_poster_url: film?.poster ?? null,
         media_sizes: files.map(({ size: [width, height] }) => ({ width, height })), folder_name: p.folder_name, pinned: kind !== 'paid' && !!p.pinned, published_at: iso(p.published),
         badge: p.grade === 1 ? 'top' : null,
@@ -904,7 +901,7 @@ window.__WORLD__ = (function () {
     if ((x = path.match(/^\/folders\/(\d+)$/))) {
       const p = postOf(x[1]), bought = u.bought.some(b => b.p === p)
       if (!bought && !listed(p)) fail(404, 'NOT_FOUND')
-      if (p.kind === 'paid') return { kol: brief(p.kol), name: p.folder_name, price: openOrder(u, p)?.price ?? p.price, bought }
+      if (p.kind === 'paid') return { kol: brief(p.kol), name: p.folder_name, price: openOrder(u, p)?.price ?? p.price, count: count(p, 3), bought }
       return { kol: brief(p.kol), video_count: count(p, 3), videos: passed(p).slice(0, 20).map(video) }
     }
     if (path === '/saves' && m === 'POST') {
@@ -940,6 +937,7 @@ window.__WORLD__ = (function () {
       const p = body.folder_id && postOf(body.folder_id)
       if (p && u.bought.some(b => b.p === p)) fail(409, 'INVALID_STATE')
       if (p && !openOrder(u, p) && !listed(p)) fail(404, 'NOT_FOUND')
+      if (p && !count(p, 3)) fail(409, 'FOLDER_EMPTY')
       // Nobody pays a price that was not on the screen.
       if (p && body.price !== (openOrder(u, p) ?? p).price) fail(409, 'PRICE_CHANGED')
       const o = (p && openOrder(u, p)) || { id: id(), u, p, months: body.months, price: p ? p.price : { 1: 100, 3: 200, 6: 300 }[body.months], ends: Date.now() + 30 * 60e3 }
@@ -997,7 +995,22 @@ window.__WORLD__ = (function () {
   }
   // To the things the user of the phone has bought. Each says what it did.
   const theirs = u => u.bought.find(b => online(b.p) && b.p.kol !== sea)?.p ?? u.bought.find(b => online(b.p))?.p
+  let emptied = null // { p, videos }: the folder that its KOL has just emptied
   const shop = {
+    emptied: () => !!emptied,
+    empty(u) {
+      if (emptied) {
+        const { p, videos } = emptied
+        p.videos = videos
+        emptied = null
+        return `「${p.folder_name}」又有内容了，可以买。`
+      }
+      const p = feed().find(p => p.kind === 'paid' && !u.bought.some(b => b.p === p))
+      if (!p) return '【推荐】里的付费帖都买过了。'
+      emptied = { p, videos: p.videos }
+      p.videos = []
+      return `「${p.folder_name}」空了。到【推荐】点 ${p.kol.name} 这条的【购买资源】，会说不能买；买过的人不受影响。`
+    },
     grow(u) {
       const p = u.bought.find(b => online(b.p) && !b.p.sent && newestFile(b.p) <= b.seen)?.p
       if (!p) return '买过的都已经有更新了，先去点开看看。'

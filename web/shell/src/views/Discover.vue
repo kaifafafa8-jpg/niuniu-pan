@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { me, result } from '../api'
 import { find, retry } from '../connect'
-import { notify, openSheet, tab, toDrive, visit } from '../ui'
+import { notify, openSheet, owned, tab, toDrive, visit } from '../ui'
 
 // 发现 is a page of another domain in an iframe (contract: postMessage protocol). It is never taken down,
 // only moved away, so it keeps its place, unless its domain changes. What it may ask for: a token good only for
-// follows, the sheet to save a folder or to buy it, a folder that was bought, and to have the tab bar out of its way.
+// follows, the sheet to save a folder or to buy it, a folder that is in 网盘, and to have the tab bar out of its way.
 const covered = defineModel<boolean>('covered', { required: true })
 const route = useRoute()
 const router = useRouter()
@@ -46,8 +46,8 @@ function receive(e: MessageEvent) {
   } else if (!isId(folder_id) || !inFront()) return
   else if (type === 'save') router.push(`/save/${folder_id}`)
   else if (type === 'buy') openSheet(router, { sheet: 'buy', fid: folder_id })
-  else if (type === 'view' && isId(kol_id)) {
-    toDrive({ kid: kol_id, fid: folder_id })
+  else if (type === 'view') {
+    toDrive(isId(kol_id) ? { kid: kol_id, fid: folder_id } : { saved: folder_id })
     say({ type: 'home' })
   }
 }
@@ -57,7 +57,8 @@ function receive(e: MessageEvent) {
 const sheet = computed(() => route.name === 'save' || route.query.sheet === 'buy')
 watch(sheet, on => on || say({ type: tab.value === 'discover' || visit.value ? 'resume' : 'home' }))
 // The button of the post changes at once.
-watch(result, r => r?.status === 'paid' && r.order.resource && say({ type: 'bought', folder_id: r.order.resource.fid }))
+watch(result, r => r?.status === 'paid' && r.order.resource && (owned.value = { fid: r.order.resource.fid, on: true }))
+watch(owned, o => say({ type: 'owned', folder_id: o!.fid, on: o!.on }), { flush: 'sync' })
 watch(visit, kol => {
   if (!kol) return
   if (state.value === 'ready') return say({ type: 'kol', ...kol })

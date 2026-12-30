@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { action, isBought } from './action'
-import type { Post } from './api'
+import { action } from './action'
+import { isOwned, type Post } from './api'
 import Avatar from './Avatar.vue'
 import Clamp from './Clamp.vue'
 import FeedVideo from './FeedVideo.vue'
@@ -51,8 +51,12 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     <FeedVideo v-else-if="post.media_type === 2" class="film" :style="{ '--ratio': ratio(0) }" :post="post" :active="active" @open="openVideo(post, $event, own)" />
 
     <p v-if="badge" class="badge" :class="post.badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in badge.icon" :key="d" :d="d" /></svg>{{ badge.text }}</p>
-    <p v-if="post.kind === 'paid'" class="offer">{{ post.count }} {{ post.media === 'picture' ? '张图片' : '个视频' }}<i />{{ isBought(post) ? '已购买' : '售价 ' }}<b v-if="!isBought(post)">¥{{ post.price }}</b></p>
-    <button v-if="button" class="primary get" @click="button.go">{{ button.text }}</button>
+    <p v-if="post.media" class="offer">
+      {{ post.count }} {{ post.media === 'picture' ? '张图片' : '个视频' }}
+      <span v-if="isOwned(post)">{{ post.price ? '已购买' : '已保存' }}</span>
+      <span v-else-if="post.price">售价 <b>¥{{ post.price }}</b></span>
+    </p>
+    <button v-if="button" class="get" :data-look="button.look" @click="button.go">{{ button.text }}</button>
   </article>
 </template>
 
@@ -97,10 +101,15 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .badge.hang { --ground: #ffe5d6; --words: #a8330f; --icon: #ee4d1a; }
 .badge.hang path + path { fill: #ffc53d; }
 .badge.top { --ground: #e6effb; --words: #1757ac; --icon: #2b74d8; }
-/* What is sold, right above its button. */
-.offer { grid-column: 2; display: flex; align-items: center; margin-top: 12px; padding-right: var(--side); font-size: 15px; line-height: 22px; white-space: pre; font-variant-numeric: tabular-nums; }
-.offer i { width: 1px; height: 13px; margin: 0 10px; background: #b8b5aa; }
+/* What is in the folder, right above its button. */
+.offer { grid-column: 2; margin-top: 12px; padding-right: var(--side); font-size: 15px; line-height: 22px; font-variant-numeric: tabular-nums; }
+.offer span::before { content: ''; display: inline-block; width: 1px; height: 13px; margin: 0 10px 0 6px; background: #b8b5aa; vertical-align: -1px; }
 .offer b { font-size: 17px; }
 .offer + .get { margin-top: 8px; }
-.get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; }
+/* Black gives, orange costs money, and an outline only leads to another page. The same in the viewers (App.vue). */
+.get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; border-color: var(--ink); }
+.get[data-look='get'] { background: var(--ink); color: var(--paper); }
+.get[data-look='get']:active { background: #000; }
+.get[data-look='pay'] { background: var(--pay); border-color: var(--pay); color: #fff; }
+.get[data-look='pay']:active { background: #9c4424; }
 </style>

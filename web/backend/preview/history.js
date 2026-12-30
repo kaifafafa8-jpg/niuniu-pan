@@ -1,7 +1,9 @@
 // Preview only: the pages of the demo share one browser tab, and with it one history: 返回 on the phone would undo what was
-// done last in a back office. So every page gets a history of its own here. The address and history.state stay the real
-// ones; the entries before them are kept in this list. group: the pages that share it, like the shell and 发现 on a phone.
-window.__DEMO_HISTORY__ = function () {
+// done last in a back office. So every page gets a history of its own here. The address stays the real one; the entries
+// before it are kept in this list, and the states too: WebKit forgets them when the page around adds an entry of its own.
+// group: the pages that share a history, like the shell and 发现 on a phone. pushed: called when there is a new entry.
+// depth: how often 返回 can be pressed.
+window.__DEMO_HISTORY__ = function (pushed) {
   const entries = [] // {win, state, url}
   let at = -1
   const current = (win, end = at) => entries.slice(0, end + 1).findLast(e => e.win === win)
@@ -23,6 +25,8 @@ window.__DEMO_HISTORY__ = function () {
       for (let i = entries.length - 1; i >= 0; i--) if (entries[i].win === win || !entries[i].win.document?.defaultView) entries.splice(i, 1), at -= i <= at
       const real = win.History.prototype.replaceState
       win.__replace = (state, url) => real.call(win.history, state, '', url)
+      const first = { win, state: win.history.state, url: win.location.hash || '#/' }
+      Object.defineProperty(win.history, 'state', { get: () => current(win).state, configurable: true })
       const own = (method, act) => Object.defineProperty(win.history, method, { value: act, configurable: true })
       own('replaceState', (state, _, url) => {
         win.__replace(state, url)
@@ -33,14 +37,16 @@ window.__DEMO_HISTORY__ = function () {
         entries.splice(at + 1)
         entries.push({ win, state, url })
         at++
+        pushed?.()
       })
       own('go', n => win.setTimeout(() => go(n)))
       own('back', () => win.history.go(-1))
       own('forward', () => win.history.go(1))
       // Its first entry lies below whatever is open: a page that was loaded is nothing to go back from.
-      entries.unshift({ win, state: win.history.state, url: win.location.hash || '#/' })
+      entries.unshift(first)
       at++
     },
     go,
+    depth: () => at + 1 - new Set(entries.map(e => e.win)).size,
   }
 }

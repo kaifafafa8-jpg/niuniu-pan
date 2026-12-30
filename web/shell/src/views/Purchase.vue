@@ -51,9 +51,14 @@ const missing = ref(false)
 async function loadResource() {
   failed.value = ''
   try {
-    const { bought, ...r } = await call<Omit<Resource, 'fid'> & { bought: boolean }>('GET', `/folders/${fid}`)
+    const { bought, count, ...r } = await call<Omit<Resource, 'fid'> & { bought: boolean; count: number }>('GET', `/folders/${fid}`)
     if (gone || result.value) return
-    if (!bought) return void (resource.value = { ...r, fid: fid! })
+    if (!bought) {
+      resource.value = { ...r, fid: fid! }
+      // The KOL has deleted all of it. Once there is something in it again, it is for sale again.
+      if (!count) failed.value = '里面暂时没有内容，不能购买'
+      return
+    }
     notify('这个资源你已经买过了')
     see({ ...r, fid: fid! })
   } catch (e) {
@@ -96,8 +101,8 @@ async function pay() {
     answer.value = ''
     location.href = pay_url
   } catch (e) {
-    // Bought on another phone meanwhile, or taken down.
-    if (resource.value && e instanceof ApiError && ['INVALID_STATE', 'NOT_FOUND', 'PRICE_CHANGED'].includes(e.code)) {
+    // Bought on another phone meanwhile, taken down, or emptied.
+    if (resource.value && e instanceof ApiError && ['INVALID_STATE', 'NOT_FOUND', 'PRICE_CHANGED', 'FOLDER_EMPTY'].includes(e.code)) {
       if (e.code === 'PRICE_CHANGED') error.value = '价格刚有变化，请看过再付'
       return void loadResource()
     }
@@ -159,15 +164,15 @@ onBeforeUnmount(() => {
       <h2>{{ me!.is_member ? '续费大会员' : '开通大会员' }}</h2>
       <p v-if="me!.is_member" class="muted">剩余的 {{ me!.member_days_left }} 天会保留，新买的天数接在后面</p>
       <p v-if="order" class="muted">上一笔付款还没有结果。付过款就不用再付</p>
-      <p class="benefit"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>完整观看保存到网盘的全部视频</p>
-      <p class="muted except">付费资源要单独购买，不包含在内</p>
+      <p class="benefit"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>完整观看保存到网盘里的所有视频</p>
+      <p class="muted except">个人私密网盘 | 播放流畅高清 | 保存数量不限</p>
       <div class="plans" role="radiogroup" aria-label="时长">
         <button v-for="p in plans" :key="p.months" role="radio" :aria-checked="p === plan" @click="plan = p">
           <span v-if="p === plans[0]" class="best">最划算</span>
           {{ p.months }} 个月<b>¥{{ p.price }}</b><span class="muted">{{ perMonth(p) }}</span>
         </button>
       </div>
-      <button class="primary go" @click="step = 'pay'">继续</button>
+      <button class="pay go" @click="step = 'pay'">继续</button>
     </template>
 
     <template v-else-if="view === 'pay'">
@@ -195,7 +200,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <p v-if="error" class="err" role="alert">{{ error }}</p>
-      <button class="primary go" :disabled="busy || (!!fid && !resource)" @click="pay">{{ busy ? '正在下单…' : '确认支付' }}</button>
+      <button class="pay go" :disabled="busy || !!failed || (!!fid && !resource)" @click="pay">{{ busy ? '正在下单…' : '确认支付' }}</button>
     </template>
 
     <template v-else-if="view === 'wait'">

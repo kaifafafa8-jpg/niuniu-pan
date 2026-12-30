@@ -24,7 +24,7 @@ type Tab = '' | 'resource' | 'paid'
 const tabs = computed(() => {
   const { kinds = [] } = kol.value ?? {}
   if (kinds.length < 2) return []
-  return ([['', '全部'], ['resource', '资源帖'], ['paid', '付费精品']] as [Tab, string][]).filter(([t]) => !t || kinds.includes(t))
+  return ([['', '全部'], ['resource', '免费资源'], ['paid', '付费精品']] as [Tab, string][]).filter(([t]) => !t || kinds.includes(t))
 })
 const picked = ref<Tab>('')
 const tab = computed(() => (tabs.value.some(([t]) => t === picked.value) ? picked.value : ''))

@@ -10,6 +10,9 @@
   Object.defineProperty(document, 'hidden', { get: () => parent.document.hidden || frameElement.closest('[hidden]') !== null })
   Object.defineProperty(document, 'visibilityState', { get: () => (document.hidden ? 'hidden' : 'visible') })
 
+  // An iPhone has no MediaSource, and the player would ask a server for the playlist (build.mjs, plainFilms).
+  window.MediaSource ??= class {}
+
   // The page has no domain: its origin is the word "null", which the app must be able to take for an address.
   const RealURL = URL
   window.URL = class extends RealURL {

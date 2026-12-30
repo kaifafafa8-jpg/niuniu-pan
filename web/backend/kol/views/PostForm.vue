@@ -9,7 +9,7 @@ import { isPrice, latest, PRICE_RULE, type KolPost } from '../types'
 import Look, { type Seen } from './Look.vue'
 
 const about: Record<Kind, string> = {
-  resource: '带一个视频文件夹，用户点【获得资源】免费保存到网盘。',
+  resource: '带一个视频文件夹，用户点【获取资源】免费保存到网盘。',
   plain: '没有文件夹，只为曝光。用户点【进入主页】到你的主页。',
   paid: '带一个文件夹和价格，用户点【购买资源】付款后才能看。',
 }

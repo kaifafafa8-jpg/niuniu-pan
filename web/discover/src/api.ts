@@ -10,11 +10,12 @@ export type Post = {
   id: string // also that of its folder, for the shell
   kol: Kol
   kind: Kind
-  // Of its folder: what is in it and how many, and of a paid post the price in yuan and whether this user has paid it.
+  // Of its folder: what is in it and how many, the price in yuan of a paid one, and whether this user has it in 网盘:
+  // saved, or bought.
   media: 'video' | 'picture' | null
   count: number
   price: number | null
-  bought: boolean
+  owned: boolean
   text: string
   media_type: 0 | 1 | 2 // text only, images, one video
   image_urls: string[] // for the whole screen
@@ -28,9 +29,10 @@ export type Post = {
   pinned: boolean // only the KOL's own page puts these first
   badge: 'top' | 'hang' | null // what the platform says of it. The server sends no 'hang' yet.
 }
-// Bought since the lists were loaded. The shell says so.
-export const bought = ref<ReadonlySet<string>>(new Set())
-receive('bought', data => (bought.value = new Set([...bought.value, String(data.folder_id)])))
+// Saved, bought or deleted from 网盘 since the lists were loaded. The shell says so.
+const changes = ref<Record<string, boolean>>({})
+receive('owned', data => (changes.value[String(data.folder_id)] = data.on === true))
+export const isOwned = (post: Post) => changes.value[post.id] ?? post.owned
 export type Page<T> = { items: T[]; next_cursor: string | null }
 
 export async function request<T>(method: string, path: string): Promise<T> {

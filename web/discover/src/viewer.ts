@@ -65,8 +65,12 @@ export function openImages(post: Post, index: number, strip: HTMLElement, own?: 
   })
   p.on('uiRegister', () => button() && p.ui!.registerElement({
     name: 'get', appendTo: 'root', isButton: true, onClick: () => void button()!.go(),
-    // It may be bought while it is open here.
-    onInit: el => p.on('destroy', watchEffect(() => (el.textContent = button()!.text))),
+    // It may be saved or bought while it is open here.
+    onInit: el => p.on('destroy', watchEffect(() => {
+      const { text, look } = button()!
+      el.textContent = text
+      el.dataset.look = look
+    })),
   }))
   p.on('initialZoomPan', ({ slide }) => {
     if (slide.bounds.center.y < 0) slide.pan.y = slide.bounds.min.y

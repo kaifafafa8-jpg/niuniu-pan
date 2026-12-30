@@ -5,7 +5,7 @@ export type Item = {
   id: string
   kind: Kind; media: Media
   price: number | null // whole yuan, of a paid post
-  day: Day
+  day: { date: string; n: Tally } // what the KOL has posted on the day of this post, by the publish time
   kol: { id: string; name: string; avatar_url: string | null }
   folder: string
   online: boolean
@@ -31,9 +31,9 @@ export type Item = {
   // be taken back.
   refusal: (Refusal & { id: string; undo: 'yes' | keyof typeof noUndo }) | null
 }
-// What the KOL has posted on the day of this post, by the publish time. rows: all kinds together, then each kind, and of each
-// how many posts, in 推荐, 顶级, 人上人, 不通过.
-export type Day = { date: string; rows: number[][] }
+// Of each kind how many posts, and of these how many were refused, 顶级, 人上人 and NPC. What waits for its verdict is in the
+// first number only.
+export type Tally = Record<Kind, number[]>
 type Refusal = { reason: string; at: string; by: string }
 type Change = 'new' | 'same' | null // null: there is nothing to compare it with
 export type Picture = { small_url: string | null; url: string | null; change: Change }

@@ -6,7 +6,7 @@ import { bought, loadBought, pinnedFirst } from '../bought'
 import { retry } from '../connect'
 import Menu from '../Menu.vue'
 import SortMenu from '../SortMenu.vue'
-import { folderIcon, justSaved, notify, part, returns, sorted, stored, tab } from '../ui'
+import { folderIcon, justSaved, notify, owned, part, returns, sorted, stored, tab } from '../ui'
 import Bought from './Bought.vue'
 
 // seen_at: the ready_at of the newest video this user has seen in the folder, 1970 if none. has_update: there is a newer one.
@@ -96,6 +96,7 @@ async function remove() {
   deleteError.value = ''
   try {
     await call('DELETE', `/saves/${id}`)
+    owned.value = { fid: id, on: false }
     folders.value = folders.value!.filter(f => f.folder_id !== id)
     confirming.value = null
     load()

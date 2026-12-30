@@ -5,9 +5,9 @@ import { ApiError, call, errorText, type Video } from '../api'
 import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import Sheet from '../Sheet.vue'
-import { toDrive } from '../ui'
+import { owned, toDrive } from '../ui'
 
-// What 获得资源 opens. It belongs to the shell: only this page may save, and only by a tap of the user here.
+// What 获取资源 opens. It belongs to the shell: only this page may save, and only by a tap of the user here.
 const props = defineProps<{ id: string }>()
 const router = useRouter()
 // Back to the page below: 发现, or that of a KOL over the folders bought from him.
@@ -45,6 +45,7 @@ async function save() {
     step.value = 'idle'
     return fail(e, '保存失败，请重试')
   }
+  owned.value = { fid: props.id, on: true }
   step.value = 'saved'
   await wait(STEP)
   step.value = 'view'

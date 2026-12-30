@@ -83,7 +83,7 @@ async function get() {
       <span v-else-if="paused" class="disc" aria-hidden="true"><i class="tri" /></span>
     </template>
     <div class="controls" @click.stop>
-      <button v-if="button" class="get-over" @click="get">{{ button.text }}</button>
+      <button v-if="button" class="get-over" :data-look="button.look" @click="get">{{ button.text }}</button>
       <template v-if="!failed">
         <!-- Its own click handler is for Chrome on Android, which gives a touch here to the nearest thing that has one. -->
         <div class="bar" @click.stop @pointerdown="drag" @pointermove="drag" @pointerup="drag" @pointercancel="drag">

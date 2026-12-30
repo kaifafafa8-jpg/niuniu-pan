@@ -10,7 +10,7 @@ export const tab = ref<Tab>('discover')
 // The two parts of 网盘. There is only the first one until something has been bought.
 export const part = ref<'saved' | 'bought'>('saved')
 
-// The folder 立即查看 leads to: the next look at the list starts at the top, newest first, and marks it.
+// The folder 立即查看 leads to, or 查看资源 under a post that was saved: the next look at the list starts at the top, newest first, and marks it.
 export const justSaved = ref('')
 // The same for 查看资源: the folder, in the list of what was bought from this KOL.
 export const justBought = ref<{ kid: string; fid: string } | null>(null)
@@ -21,6 +21,9 @@ export function toDrive(to: { saved: string } | { kid: string; fid: string }) {
   tab.value = 'drive'
   visit.value = null
 }
+
+// The folder that has just come into 网盘, or was deleted there: 发现 has a button for it.
+export const owned = shallowRef<{ fid: string; on: boolean }>()
 
 // 查看主页: the page of this KOL in 发现, which lies over the folders until it closes.
 export const visit = shallowRef<{ id: string; name: string; avatar_url: string | null } | null>(null)
