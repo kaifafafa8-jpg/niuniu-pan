@@ -180,11 +180,26 @@ func newKey() string {
 	return hex.EncodeToString(b)
 }
 
-// kolPost makes a post with its folder and returns it, and the upload tokens of its files.
+// kolPost makes a resource post with its folder and returns it, and the upload tokens of its files.
 func (e *env) kolPost(k kolAccount, folder, text string, mediaType, count int) (map[string]any, []string) {
 	e.t.Helper()
-	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "folder_name": folder, "text": text, "media_type": mediaType, "media_count": count}, http.StatusCreated)
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": folder,
+		"text": text, "media_type": mediaType, "media_count": count}, http.StatusCreated)
 	return out["post"].(map[string]any), tokensOf(out)
+}
+
+// plainPost makes a plain post, not sent in; paidPost one whose folder costs 50 yuan and holds "video" or "picture".
+func (e *env) plainPost(k kolAccount, text string) string {
+	e.t.Helper()
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "plain", "text": text, "media_type": 0, "media_count": 0}, http.StatusCreated)
+	return out["post"].(map[string]any)["id"].(string)
+}
+
+func (e *env) paidPost(k kolAccount, media, title string) string {
+	e.t.Helper()
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "paid", "media": media, "price": 50, "folder_name": title,
+		"text": "text", "media_type": 0, "media_count": 0}, http.StatusCreated)
+	return out["post"].(map[string]any)["id"].(string)
 }
 
 // tokensOf are the upload tokens in the answer to saving a post; the entries of files that are there already are null.
@@ -364,13 +379,13 @@ func (e *env) judge(id string, grade int, marks map[string]string) {
 	e.tryJudge(id, e.item(id)["stamp"].(string), grade, marks, http.StatusNoContent)
 }
 
-// pass sends a post in, unless its KOL has, and lets it through as NPC, the grade that does not change the order of 推荐.
+// pass sends a post in, unless its KOL has, and lets it through as 人上人: in 推荐, by its time alone.
 func (e *env) pass(k kolAccount, id string) {
 	e.t.Helper()
 	if e.post(k, id)["sent_at"] == nil {
 		e.send(k, id)
 	}
-	e.judge(id, 3, nil)
+	e.judge(id, 2, nil)
 }
 
 // published makes a post that is online, with these videos in its folder; it needs one.

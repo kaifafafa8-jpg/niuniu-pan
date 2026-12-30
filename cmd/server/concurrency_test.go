@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -22,6 +23,7 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/drive"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
 
 // Two things at the same moment, and what must hold whatever comes first (contract "并发规则" and "两件事同时发生").
@@ -136,7 +138,7 @@ func TestRule_ClientKeys(t *testing.T) {
 	k, other := e.newKol(), e.newKol()
 	idOf := func(out map[string]any, what string) string { return out[what].(map[string]any)["id"].(string) }
 
-	made := kolCall(k, "POST", "/posts", map[string]any{"key": newKey(), "folder_name": "f", "text": "", "media_type": 1, "media_count": 2})
+	made := kolCall(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": "f", "text": "", "media_type": 1, "media_count": 2})
 	id := idOf(e.must(made, http.StatusCreated), "post")
 	e.exec(`UPDATE versions SET media = JSON_SET(media, '$[1]', JSON_OBJECT('key', ?, 'width', 1, 'height', 1)) WHERE post_id = ?`, newKey(), id)
 	again := e.must(made, http.StatusCreated)
@@ -168,7 +170,7 @@ func TestRule_ClientKeys(t *testing.T) {
 	for range 10 {
 		key := newKey()
 		for what, c := range map[string]call{
-			"post":  kolCall(k, "POST", "/posts", map[string]any{"key": key, "folder_name": "f", "text": "x", "media_type": 0, "media_count": 0}),
+			"post":  kolCall(k, "POST", "/posts", map[string]any{"key": key, "kind": "resource", "media": "video", "folder_name": "f", "text": "x", "media_type": 0, "media_count": 0}),
 			"video": addCall(k, id, key),
 		} {
 			statuses, out := e.atOnce(c, c, c)
@@ -187,9 +189,21 @@ func TestRule_ClientKeys(t *testing.T) {
 func TestRule_NoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	k, boss := e.newKol(), e.newStaff("admin")
-	kol, fan, reviewer := e.parseUint(k.id), e.parseUint(e.createUser().id), e.parseUint(e.anyReviewer().id)
+	buyer := e.createUser()
+	kol, fan, reviewer := e.parseUint(k.id), e.parseUint(buyer.id), e.parseUint(e.anyReviewer().id)
 	before := e.text(`SELECT COALESCE(MAX(id), 0) FROM versions`)
-	ctx, s, users, discovers, why := context.Background(), e.posts, &drive.Store{DB: testDB}, &discover.Store{DB: testDB}, "x"
+	ctx, s, why := context.Background(), e.posts, "x"
+	users, drives, discovers := &user.Store{DB: testDB}, &drive.Store{DB: testDB}, &discover.Store{DB: testDB}
+	price, name := 9, "g"
+	// by is a call as the user makes it; 404 is a refusal.
+	by := func(method, path string) error {
+		if w := e.raw(call{method: method, path: "/api/v1/" + path, token: buyer.token}); w.Code == http.StatusNotFound {
+			return httpx.ErrNotFound
+		} else if w.Code >= 300 {
+			return fmt.Errorf("%s %s = %d %s", method, path, w.Code, w.Body)
+		}
+		return nil
+	}
 	errOf := func(_ any, err error) error { return err }
 	video := func(p *post.Post) uint64 { // any one, 0 if there is none
 		if len(p.Videos) == 0 {
@@ -208,7 +222,9 @@ func TestRule_NoDeadlock(t *testing.T) {
 			if rand.IntN(3) > 0 { // or the posts would not live long enough for the rest
 				return httpx.ErrInvalidState
 			}
-			return errOf(s.Create(ctx, kol, newKey(), "f", post.Content{Text: "x"}))
+			kinds := []post.New{{Kind: post.Resource, FolderMedia: post.OfVideos, FolderName: "f"}, {Kind: post.Plain},
+				{Kind: post.Paid, FolderMedia: post.OfVideos, FolderName: "f", Price: &price}, {Kind: post.Paid, FolderMedia: post.OfPictures, FolderName: "f", Price: &price}}
+			return errOf(s.Create(ctx, kol, newKey(), kinds[rand.IntN(len(kinds))], post.Content{Text: "x"}))
 		},
 		"K2 save a text":  func(p *post.Post) error { return errOf(s.Save(ctx, kol, p.ID, p.W().ID, "x", 0, nil)) },
 		"K2 save a film":  func(p *post.Post) error { return errOf(s.Save(ctx, kol, p.ID, p.W().ID, "", 2, []*int{nil})) },
@@ -218,8 +234,8 @@ func TestRule_NoDeadlock(t *testing.T) {
 		"K6 delete":       func(p *post.Post) error { return s.Delete(ctx, kol, p.ID) },
 		"K7 hide":         func(p *post.Post) error { return errOf(s.SetHidden(ctx, kol, p.ID, !p.Hidden)) },
 		"K8 pin":          func(p *post.Post) error { return errOf(s.SetPinned(ctx, kol, p.ID, p.PinnedAt == 0)) },
-		"K9 rename":       func(p *post.Post) error { return errOf(s.Rename(ctx, kol, p.ID, "g")) },
-		"K10 add a video": func(p *post.Post) error { return errOf(s.AddVideo(ctx, kol, p.ID, newKey(), "v", 1)) },
+		"K9 rename":       func(p *post.Post) error { return errOf(s.Change(ctx, kol, p.ID, &name, nil)) },
+		"K10 add a video": func(p *post.Post) error { _, _, err := s.AddVideo(ctx, kol, p.ID, newKey(), "v", 1); return err },
 		"K11 delete one":  func(p *post.Post) error { return s.DeleteVideo(ctx, kol, video(p)) },
 		"K12 rename one":  func(p *post.Post) error { return errOf(s.RenameVideo(ctx, kol, video(p), "w")) },
 		"K12 order": func(p *post.Post) error {
@@ -228,6 +244,18 @@ func TestRule_NoDeadlock(t *testing.T) {
 				ids = append(ids, v.ID)
 			}
 			return s.SetVideoOrder(ctx, kol, p.ID, ids)
+		},
+		"K13 price": func(p *post.Post) error { return errOf(s.Change(ctx, kol, p.ID, nil, &price)) },
+		"K14 shelf": func(p *post.Post) error {
+			paid, err := post.Shelf(ctx, testDB, kol)
+			if err != nil || len(paid) < 2 {
+				return cmp.Or(err, error(httpx.ErrInvalidState))
+			}
+			var ids []uint64
+			for _, p := range slices.Backward(paid) {
+				ids = append(ids, p.ID)
+			}
+			return s.SetShelf(ctx, kol, ids)
 		},
 		"R1 refuse":     func(p *post.Post) error { return judge(p, 0, map[uint64]string{video(p): why}) },
 		"R1 pass":       func(p *post.Post) error { return judge(p, 3, nil) },
@@ -249,10 +277,26 @@ func TestRule_NoDeadlock(t *testing.T) {
 			}
 			return nil
 		},
-		"U1 save":        func(p *post.Post) error { return users.Save(ctx, fan, p.ID, e.now) },
-		"U2 open":        func(p *post.Post) error { return errOf(users.Open(ctx, fan, p.ID, nil, 20)) },
-		"U2 open a page": func(p *post.Post) error { return discovers.MarkSeen(ctx, fan, kol) },
-		"U3 follow":      func(p *post.Post) error { return discovers.Follow(ctx, fan, kol, e.now) },
+		"U1 save":           func(p *post.Post) error { return drives.Save(ctx, fan, p.ID, e.now) },
+		"U2 open":           func(p *post.Post) error { return by("GET", fmt.Sprintf("saves/%d/videos", p.ID)) },
+		"U2 open, bought":   func(p *post.Post) error { return by("GET", fmt.Sprintf("purchases/%d/videos", p.ID)) },
+		"U2 open a page":    func(p *post.Post) error { return discovers.MarkSeen(ctx, fan, kol) },
+		"U3 follow":         func(p *post.Post) error { return discovers.Follow(ctx, fan, kol, e.now) },
+		"U3 pin a purchase": func(p *post.Post) error { return by("PUT", fmt.Sprintf("purchases/%d/pin", p.ID)) },
+		"U3 pin a KOL":      func(p *post.Post) error { return by("PUT", "purchases/kols/"+k.id+"/pin") },
+		"U5 settle": func(p *post.Post) error {
+			if p.Kind != post.Paid {
+				return httpx.ErrNotFound
+			}
+			return users.Settle(ctx, e.exec(`INSERT INTO orders (user_id, post_id, fen, created_at) VALUES (?, ?, 900, ?)`, fan, p.ID, e.now), 900, e.now)
+		},
+		"U5 give": func(p *post.Post) error {
+			err := users.Give(ctx, fan, p.ID, e.now)
+			if errors.Is(err, user.ErrNotForSale) || errors.Is(err, user.ErrHas) {
+				err = httpx.ErrInvalidState
+			}
+			return err
+		},
 	}
 	transcoder := func() {
 		for _, step := range []struct {
@@ -263,13 +307,20 @@ func TestRule_NoDeadlock(t *testing.T) {
 			{"videos", post.VideoUploading, `status = 2`},
 			{"videos", post.VideoProcessing, `status = IF(RAND() < .2, 4, 5)`},
 			{"videos", post.VideoPassed, `cover_key = 'c'`},
+			{"posts", 0, `front_key = UUID_SHORT()`},
 			{"versions", post.Uploading, `status = 2`},
 			{"versions", post.Processing, `status = IF(RAND() < .2, 3, 4), media = '[{"key": "k", "width": 1, "height": 1}]'`},
 		} {
-			rows, err := post.Each(ctx, testDB, `SELECT id FROM `+step.table+` WHERE status = ?`, []any{step.from},
+			where, args := ` AND status = ?`, []any{step.from}
+			if step.table == "posts" {
+				where, args = ` AND kol_id = ?`, []any{kol}
+			}
+			rows, err := post.Each(ctx, testDB, `SELECT id FROM `+step.table+` WHERE TRUE`+where, args,
 				func(rows *sql.Rows, id *uint64) error { return rows.Scan(id) })
 			for _, id := range rows {
-				if err == nil {
+				if err == nil && step.table == "posts" {
+					_, err = testDB.Exec(`UPDATE posts SET `+step.set+` WHERE id = ?`, *id)
+				} else if err == nil {
 					_, err = testDB.Exec(`UPDATE `+step.table+` SET `+step.set+` WHERE id = ? AND status = ?`, *id, step.from)
 				}
 			}
@@ -341,6 +392,13 @@ func TestRule_WritesLockPostFirst(t *testing.T) {
 	edited := func() string { id := online(); e.edit(k, id, "x", 0, []any{}); return id }
 	down := func() string { id := online(); e.takeDown(id); return id }
 	refused := func() string { id := sent(); e.judge(id, 0, nil); return id }
+	paid := func() string { // the only one that is not hidden
+		e.exec(`UPDATE posts SET hidden = TRUE WHERE kol_id = ? AND kind = 3`, k.id)
+		id := e.paidPost(k, "video", "p")
+		e.addVideo(k, id, "v", post.VideoFresh)
+		e.pass(k, id)
+		return id
+	}
 	video := func(id string) string { return e.text(`SELECT id FROM videos WHERE post_id = ?`, id) }
 	saveFor := func(u account) func(id string) call {
 		return func(id string) call {
@@ -374,7 +432,12 @@ func TestRule_WritesLockPostFirst(t *testing.T) {
 		"K7 hide":           {online, func(id string) call { return kolCall(k, "PUT", "/posts/"+id+"/hidden", map[string]any{"hidden": true}) }, deleted, http.StatusNotFound},
 		"K8 pin": {online, func(id string) call { return kolCall(k, "PUT", "/posts/"+id+"/pinned", map[string]any{"pinned": true}) },
 			`UPDATE posts SET pinned_at = 5 WHERE id = ?`, http.StatusOK},
-		"K9 rename":           {online, func(id string) call { return kolCall(k, "PATCH", "/posts/"+id, map[string]any{"folder_name": "g"}) }, deleted, http.StatusNotFound},
+		"K9 rename": {online, func(id string) call { return kolCall(k, "PATCH", "/posts/"+id, map[string]any{"folder_name": "g"}) }, deleted, http.StatusNotFound},
+		"K13 price": {paid, func(id string) call { return kolCall(k, "PATCH", "/posts/"+id, map[string]any{"price": 9}) }, deleted, http.StatusNotFound},
+		"K14 shelf": {paid, func(id string) call {
+			return kolCall(k, "PUT", "/paid-order", map[string]any{"post_ids": []string{id}})
+		},
+			`UPDATE posts SET hidden = TRUE WHERE id = ?`, http.StatusConflict},
 		"K10 add a video":     {draft, func(id string) call { return addCall(k, id, newKey()) }, isSent, http.StatusConflict},
 		"K11 delete a video":  {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, isSent, http.StatusConflict},
 		"K11 delete it twice": {draft, func(id string) call { return kolCall(k, "DELETE", "/videos/"+video(id), nil) }, noVideo, http.StatusNotFound},

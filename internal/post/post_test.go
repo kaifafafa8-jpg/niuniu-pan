@@ -152,7 +152,7 @@ func TestStamp(t *testing.T) {
 	for name, change := range map[string]func(p *Post){
 		"videos in another order":  func(p *Post) { p.Videos[0], p.Videos[2] = p.Videos[2], p.Videos[0] },
 		"the failed video is gone": func(p *Post) { p.Videos = p.Videos[:3] },
-		"one more failed video":    func(p *Post) { p.Videos = append(p.Videos, State{20, VideoFailed, false}) },
+		"one more failed video":    func(p *Post) { p.Videos = append(p.Videos, State{ID: 20, Status: VideoFailed}) },
 		"a video judged alone":     func(p *Post) { p.Videos[0].Status = VideoRefused },
 		"a video seen by users":    func(p *Post) { p.Videos[0].Ready = true },
 		"name, hidden, grade, pin": func(p *Post) { p.FolderName, p.Hidden, p.Grade, p.PinnedAt = "x", true, new(int), 1 },
@@ -178,7 +178,7 @@ func TestStamp(t *testing.T) {
 		"for another reason":   func(p *Post) { p.DownReason = new("画质差") },
 		"a passed video gone":  func(p *Post) { p.Videos = p.Videos[1:] },
 		"a refused video gone": func(p *Post) { p.Videos = append(p.Videos[:2:2], p.Videos[3]) },
-		"one more video":       func(p *Post) { p.Videos = append(p.Videos, State{20, VideoFresh, false}) },
+		"one more video":       func(p *Post) { p.Videos = append(p.Videos, State{ID: 20, Status: VideoFresh}) },
 	} {
 		differs(name, stamp(change))
 	}

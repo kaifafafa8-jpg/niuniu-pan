@@ -98,7 +98,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 			first, second              int
 			kol, users, today, records string
 		}{
-			{3, 0, "published nothing live=text v:passed", "card=text no folder dot", "0 0 0 1", "judge=3"},
+			{3, 0, "published nothing live=text v:passed", "card=text no folder dot", "0 0 0 1", "judge=2"},
 			{0, 3, "rejected red draft=text reason=画质差 v:fresh", "no card no folder", "1 0 0 0", "judge=0(画质差)"},
 		} {
 			s := newScene(s.t)
@@ -141,7 +141,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.expect(id, "waiting waiting draft=text v:fresh", "new text v:fresh", "no card no folder")
 		s.is("queue", s.queue(), other+","+id)
 		s.is("today", s.today(), "0 0 0 0")
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.is("published", s.publishedAt(id), sent)
 	},
 
@@ -171,7 +171,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.addVideo(s.k, id, "d", post.VideoFresh)
 		s.send(s.k, id)
 		s.expect(id, "waiting waiting draft=better reason=画质差 d:fresh", "again better rejected=画质差 gone=a gone=c d:fresh*", "no card no folder")
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=better d:passed", "-", "card=better no folder dot")
 	},
 	"4.2": func(s *scene) {
@@ -235,7 +235,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.is("today", s.today(), "0 0 0 0")
 		s.is("records", s.records(), "judge=0(画质差)~")
 		s.cannotEdit(id, s.post(s.k, id)["version"])
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=text v:passed", "-", "card=text no folder dot")
 		s.is("published", s.publishedAt(id), sent)
 	},
@@ -253,7 +253,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.is("queue", s.queue(), id+","+other)
 		s.is("today", s.today(), "0 0 0 0")
 		s.is("records", s.records(), "judge=0(画质差)~")
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=text v:passed", "-", "card=text no folder dot")
 		s.is("published", s.publishedAt(id), sent)
 	},
@@ -328,7 +328,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.undo(id, http.StatusConflict)
 		s.expect(id, "waiting waiting draft=text reason=画质差 v:fresh", "again text rejected=画质差 v:fresh", "no card no folder")
 		s.is("queue", s.queue(), other+","+id)
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.is("published", s.publishedAt(id), sent)
 	},
 	"4.10": func(s *scene) {
@@ -344,11 +344,11 @@ var casesFirstVerdict = map[string]func(s *scene){
 		s.expect(id, "rejected red draft=text reason=画质差 v:fresh", "-", "no card no folder")
 		s.wait()
 		s.send(s.k, id)
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.is("undo", s.canUndo(id), "")
 		s.desk("POST", "/verdicts/"+second+"/undo", nil, http.StatusConflict)
 		s.expect(id, "published nothing live=text v:passed", "-", "card=text no folder dot")
-		s.is("records", s.records(), "judge=0(画质差), judge=0(画质差), judge=3")
+		s.is("records", s.records(), "judge=0(画质差), judge=0(画质差), judge=2")
 	},
 	"4.11": func(s *scene) {
 		for _, undone := range []bool{false, true} {
@@ -367,7 +367,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 				s.send(s.k, id)
 			}
 			s.expect(id, "waiting waiting draft=text reason=画质差 a:passed b:fresh", desk, "no card no folder")
-			s.judge(id, 3, nil)
+			s.judge(id, 2, nil)
 			s.save(s.saver, id)
 			s.expect(id, "published nothing live=text a:passed b:passed", "-", "card=text folder=a,b dot")
 		}

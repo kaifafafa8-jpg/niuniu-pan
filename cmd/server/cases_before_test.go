@@ -416,7 +416,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.sees("waiting", "c", "x:fresh", "x:fresh")
 		p.is("queue", p.queue(), other+","+p.id)
 		p.wait()
-		p.judge(p.id, 3, nil)
+		p.judge(p.id, 2, nil)
 		p.is("published", p.publishedAt(p.id), sent)
 	}),
 	"2.7": each(newAndOnline, func(p start) {
@@ -504,7 +504,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 			s.expect(id, step.kol, step.desk, step.users)
 			s.is("queue", s.queue(), id+","+other)
 		}
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=text b:passed d:passed", "-", "card=text folder=b,d update dot")
 	},
 	"2.10": func(s *scene) {
@@ -538,7 +538,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		s.send(s.k, id)
 		sent = at(s.now)
 		s.wait()
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.is("list", s.cancel(s.k, id)["list"].(string), "published")
 		s.expect(id, "published nothing live=text v:passed", "-", "card=text no folder dot")
 		s.is("published", s.publishedAt(id), sent)

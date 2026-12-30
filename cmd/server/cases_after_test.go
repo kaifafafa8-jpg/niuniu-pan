@@ -131,17 +131,17 @@ var casesAfter = map[string]func(s *scene){
 		s.expect(a, "published nothing live=a a:passed", "-", "card=a top folder=a")
 		s.is("the KOL's answer", fmt.Sprint(s.post(s.k, a)), kol)
 		s.is("orders", s.orders(), "a,b | b,a | b,a")
-		s.is("records", s.records(), "judge=3, judge=3, grade=1")
+		s.is("records", s.records(), "judge=2, judge=2, grade=1")
 		last := s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=1&q="+s.k.account)[0]
 		s.is("record", fmt.Sprint(last["by"], last["at"]), s.reviewer.name+at(s.now))
-		s.is("today", s.today(), "0 0 0 2")
+		s.is("today", s.today(), "0 0 2 0")
 
 		s.editText(a, "new")
 		s.send(s.k, a)
 		s.regrade(a, 2, http.StatusNoContent)
 		s.expect(a, "published waiting live=a draft=new a:passed", "change new was=a a:passed", "card=a folder=a")
 		s.is("orders", s.orders(), "a,b | b,a | b,a")
-		s.judge(a, 3, nil)
+		s.judge(a, 2, nil)
 		s.expect(a, "published nothing live=new a:passed", "-", "card=new folder=a")
 		s.is("orders", s.orders(), "b,a | b,a | b,a")
 	},
@@ -172,15 +172,15 @@ var casesAfter = map[string]func(s *scene){
 		s.regrade(id, 1, http.StatusConflict)
 		s.judge(id, 0, nil)
 		s.regrade(id, 1, http.StatusConflict)
-		s.is("records", s.records(), "judge=3, judge=3, judge=3, down(侵权), grade=1, grade=1, back, judge=0(画质差)")
+		s.is("records", s.records(), "judge=2, judge=2, judge=2, down(侵权), grade=1, grade=1, back, judge=0(画质差)")
 	},
 	// A stopped KOL's video: see 12.7.
 	"9.3": func(s *scene) {
 		id, v := s.watched("a")
 		s.judgeVideo(v[0], "模糊", http.StatusNoContent)
 		s.expect(id, "published red nothing live=text a:refused(模糊)", "-", "card=text folder=")
-		s.is("records", s.records(), "judge=3, refuse a(模糊)")
-		s.is("today", s.today(), "0 0 0 1")
+		s.is("records", s.records(), "judge=2, refuse a(模糊)")
+		s.is("today", s.today(), "0 0 1 0")
 		s.kolDo(s.k, "PATCH", "/videos/"+v[0], map[string]any{"title": "x"}, http.StatusConflict)
 		s.kolDo(s.k, "POST", "/videos/"+v[0]+"/cover-upload", nil, http.StatusConflict)
 		if w := s.raw(call{method: "GET", path: "/api/v1/kol/hls/" + v[0] + ".m3u8", token: s.k.token}); w.Code != http.StatusOK {
@@ -236,7 +236,7 @@ var casesAfter = map[string]func(s *scene){
 		s.judgeVideo(v[0], "模糊", http.StatusNoContent)
 		s.tryJudge(id, page, 3, nil, http.StatusNoContent)
 		s.expect(id, "published red nothing live=new a:refused(模糊) b:passed", "-", "card=new folder=b")
-		s.is("records", s.records(), "judge=3, refuse a(模糊), allow a, refuse a(模糊), judge=3")
+		s.is("records", s.records(), "judge=2, refuse a(模糊), allow a, refuse a(模糊), judge=2")
 	},
 	"9.5": func(s *scene) {
 		id, v := s.amid("a")
@@ -259,7 +259,7 @@ var casesAfter = map[string]func(s *scene){
 		s.expect(id, "rejected red live=text down=侵权 b:passed a:passed", "-", "no card no folder")
 		s.putBack(id)
 		s.expect(id, "published nothing live=text b:passed a:passed", "-", "card=text folder=b,a")
-		s.is("records", s.records(), "judge=3, judge=3, judge=3, judge=3, refuse b(模糊), allow b, down(侵权), refuse b(模糊), allow b, back")
+		s.is("records", s.records(), "judge=2, judge=2, judge=2, judge=2, refuse b(模糊), allow b, down(侵权), refuse b(模糊), allow b, back")
 	},
 	"9.6": func(s *scene) {
 		id, v := s.watched("a", "b")
@@ -271,8 +271,8 @@ var casesAfter = map[string]func(s *scene){
 		}
 		down()
 		s.expectPlay(v[0], http.StatusNotFound)
-		s.is("records", s.records(), "judge=3, down(侵权)")
-		s.is("today", s.today(), "0 0 0 1")
+		s.is("records", s.records(), "judge=2, down(侵权)")
+		s.is("today", s.today(), "0 0 1 0")
 		it := s.desk("GET", "/posts/"+id, nil, http.StatusOK)
 		s.is("down_reason and refusal", fmt.Sprint(it["down_reason"], it["refusal"]), "侵权<nil>")
 		s.send(s.k, id)
@@ -302,8 +302,8 @@ var casesAfter = map[string]func(s *scene){
 		s.putBack(id)
 		s.expect(id, "published nothing live=text a:passed", "-", "card=text top folder=a")
 		s.is("places", s.places(id), was)
-		s.is("records", s.records(), "judge=3, judge=3, judge=3, grade=1, down(侵权), back")
-		s.is("today", s.today(), "0 0 0 3")
+		s.is("records", s.records(), "judge=2, judge=2, judge=2, grade=1, down(侵权), back")
+		s.is("today", s.today(), "0 0 3 0")
 
 		s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.pass(s.k, id)
@@ -358,7 +358,7 @@ var casesAfter = map[string]func(s *scene){
 		s.is("queue", s.queue(), id+","+later)
 		s.tryJudge(id, page, 3, nil, http.StatusConflict)
 		s.wait()
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=new a:passed b:passed", "-", "card=new folder=a,b update dot")
 		s.is("publish time", s.publishedAt(id), sent)
 
@@ -366,7 +366,7 @@ var casesAfter = map[string]func(s *scene){
 		c := s.addVideo(s.k, id, "c", post.VideoFresh)
 		s.send(s.k, id)
 		s.takeDown(id)
-		s.judge(id, 3, map[string]string{c: "模糊"})
+		s.judge(id, 2, map[string]string{c: "模糊"})
 		s.expect(id, "published red nothing live=new a:passed b:passed c:refused(模糊)", "-", "card=new folder=a,b update dot")
 
 		s.editText(id, "newer")
@@ -383,7 +383,7 @@ var casesAfter = map[string]func(s *scene){
 			func(s *scene, id string) {
 				s.send(s.k, id)
 				s.expect(id, "waiting red waiting live=text down=侵权", "change text down=侵权 gone=a", "no card no folder")
-				s.judge(id, 3, nil)
+				s.judge(id, 2, nil)
 			},
 		} {
 			s := newScene(s.t)
@@ -448,7 +448,7 @@ var casesAfter = map[string]func(s *scene){
 			s.wait()
 			s.send(s.k, id)
 			s.expect(id, "waiting red waiting live=text down=侵权 "+c.waits, "change text down=侵权 "+c.desk, "no card no folder")
-			s.judge(id, 3, nil)
+			s.judge(id, 2, nil)
 			s.expect(id, "published "+c.after, "-", "card=text "+c.users)
 			s.is("places", s.places(id), was)
 		}
@@ -457,7 +457,7 @@ var casesAfter = map[string]func(s *scene){
 		s.hide(s.k, id, true)
 		s.takeDown(id)
 		s.send(s.k, id)
-		s.judge(id, 3, map[string]string{v[1]: "侵权"})
+		s.judge(id, 2, map[string]string{v[1]: "侵权"})
 		s.expect(id, "hidden red nothing hidden live=text a:passed b:refused(侵权)", "-", "no card folder=a")
 	},
 	"9.13": func(s *scene) {
@@ -489,7 +489,7 @@ var casesAfter = map[string]func(s *scene){
 		s.send(s.k, id)
 		s.expect(id, "waiting red waiting live=text draft=new reason=画质差 down=侵权 a:passed b:passed",
 			"change new was=text rejected=画质差 down=侵权 a:passed b:passed", "no card no folder")
-		s.is("records", s.records(), "judge=3, down(侵权), judge=0(画质差)~, judge=0(画质差)~, judge=0(画质差)")
+		s.is("records", s.records(), "judge=2, down(侵权), judge=0(画质差)~, judge=0(画质差)~, judge=0(画质差)")
 	},
 	"9.14": func(s *scene) {
 		id, _ := s.amid("a")
@@ -529,7 +529,7 @@ var casesAfter = map[string]func(s *scene){
 			s.expect(id, "published waiting "+c.kol, c.desk, "card=text folder=a")
 			s.is("places", s.places(id), was)
 			s.tryJudge(id, page, 3, nil, http.StatusConflict)
-			s.judge(id, 3, nil)
+			s.judge(id, 2, nil)
 			s.expect(id, "published nothing "+c.after, "-", c.users)
 		}
 	},
@@ -582,7 +582,7 @@ var casesAfter = map[string]func(s *scene){
 			s.send(s.k, id)
 			s.expect(id, "", "change "+words+" down=侵权 a:passed b:fresh*", "no card no folder")
 			s.wait()
-			s.judge(id, 3, nil)
+			s.judge(id, 2, nil)
 			s.expect(id, "published nothing live="+text+" a:passed b:passed", "-", "card="+text+" folder=a,b update dot")
 			s.is("places", s.places(id), sent+" / folder,new,old | folder,new,old | folder,new,old / new, folder update, old")
 		}
@@ -603,7 +603,7 @@ var casesAfter = map[string]func(s *scene){
 		s.editText(id, "newest")
 		s.send(s.k, id)
 		s.expect(id, "published waiting live=new draft=newest a:passed", "change newest was=new a:passed", "card=new folder=a")
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=newest a:passed", "-", "card=newest folder=a")
 	},
 	"9.19": func(s *scene) {
@@ -637,7 +637,7 @@ var casesAfter = map[string]func(s *scene){
 		s.staffDo("review", second, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 1}, http.StatusConflict)
 		s.staffDo("review", second, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 3}, http.StatusNoContent)
 		s.is("orders", s.orders(), "c,folder | c,folder | c,folder")
-		s.is("records", s.records(), "judge=3, judge=3, down(侵权), back, refuse a(模糊), allow a, down(侵权), refuse a(模糊), back, grade=1, grade=3")
+		s.is("records", s.records(), "judge=2, judge=2, down(侵权), back, refuse a(模糊), allow a, down(侵权), refuse a(模糊), back, grade=1, grade=3")
 	},
 	"9.20": func(s *scene) {
 		for _, c := range []struct {
@@ -654,7 +654,7 @@ var casesAfter = map[string]func(s *scene){
 			was := s.publishedAt(id) + s.orders()
 			b := s.addVideo(s.k, id, "b", post.VideoFresh)
 			s.send(s.k, id)
-			s.judge(id, 3, map[string]string{b: "模糊"})
+			s.judge(id, 2, map[string]string{b: "模糊"})
 			s.hide(s.k, id, c.hidden)
 			s.takeDown(id)
 			s.wait()
@@ -663,7 +663,7 @@ var casesAfter = map[string]func(s *scene){
 			s.expect(id, "", "-", "no card no folder")
 			if c.again {
 				s.send(s.k, id)
-				s.judge(id, 3, nil)
+				s.judge(id, 2, nil)
 			} else {
 				s.putBack(id)
 			}
@@ -685,10 +685,10 @@ var casesAfter = map[string]func(s *scene){
 		s.becomes(video, post.VideoFresh)
 		s.is("queue", s.queue(), a+","+b)
 		s.clock(21, 14)
-		s.judge(b, 3, nil)
+		s.judge(b, 2, nil)
 		s.kolPage(s.fan, s.k)
 		s.clock(21, 18)
-		s.judge(a, 3, nil)
+		s.judge(a, 2, nil)
 		s.expect(a, "published nothing live=a a:passed", "-", "card=a no folder dot")
 		s.is("publish time", s.publishedAt(a), "2026-12-21T10:00:00Z")
 		s.is("orders", s.orders(), "b,a | b,a | b,a")
@@ -701,7 +701,7 @@ var casesAfter = map[string]func(s *scene){
 		s.clock(22, 12)
 		s.send(s.k, c)
 		s.clock(22, 18)
-		s.judge(c, 3, nil)
+		s.judge(c, 2, nil)
 		s.is("publish time", s.publishedAt(c), "2026-12-22T12:00:00Z")
 
 		s.clock(23, 10)
@@ -716,7 +716,7 @@ var casesAfter = map[string]func(s *scene){
 		s.clock(23, 14)
 		s.send(s.k, d)
 		s.clock(23, 18)
-		s.judge(d, 3, nil)
+		s.judge(d, 2, nil)
 		s.expect(d, "published nothing live=d d:passed", "-", "card=d no folder dot")
 		s.is("publish time", s.publishedAt(d), "2026-12-23T14:00:00Z")
 		verdicts := s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=3&q="+s.k.account)
@@ -829,7 +829,7 @@ var casesAfter = map[string]func(s *scene){
 
 		w, x := s.addVideo(s.k, a, "w", post.VideoFresh), s.addVideo(s.k, a, "x", post.VideoFresh)
 		s.send(s.k, a)
-		s.judge(a, 3, map[string]string{x: "模糊"})
+		s.judge(a, 2, map[string]string{x: "模糊"})
 		s.look(a)
 		was = s.places(a)
 		s.judgeVideo(w, "模糊", http.StatusNoContent)
@@ -860,7 +860,7 @@ var casesAfter = map[string]func(s *scene){
 		s.is("queue", s.queue(), "")
 		s.restore()
 		s.is("queue", s.queue(), old+","+later)
-		s.judge(old, 3, nil)
+		s.judge(old, 2, nil)
 		s.expect(old, "published nothing live=old old:passed v:passed", "-", "card=old folder=old,v update dot")
 		s.is("publish time", s.publishedAt(old), sent)
 		s.is("orders", s.orders(), "new,old | new,old | new,old")

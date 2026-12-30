@@ -57,11 +57,11 @@ var casesTold = map[string]func(s *scene){
 					s.send(s.k, id)
 					s.judge(id, 0, nil)
 					s.undo(id, http.StatusNoContent)
-					s.judge(id, 3, nil)
+					s.judge(id, 2, nil)
 				},
 				func(video string) {
 					s.send(s.k, id)
-					s.judge(id, 3, map[string]string{video: "模糊"})
+					s.judge(id, 2, map[string]string{video: "模糊"})
 					s.look(id)
 					s.judgeVideo(video, nil, http.StatusNoContent)
 				},
@@ -99,7 +99,7 @@ var casesTold = map[string]func(s *scene){
 			{func() {
 				d := s.addVideo(s.k, id, "d", post.VideoFresh)
 				s.send(s.k, id)
-				s.judge(id, 3, map[string]string{d: "模糊"})
+				s.judge(id, 2, map[string]string{d: "模糊"})
 			}, "card=picture folder=b,A"},
 		} {
 			c.do()
@@ -303,7 +303,7 @@ var casesTold = map[string]func(s *scene){
 		id, v := s.watched("a")
 		b := s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.send(s.k, id)
-		s.judge(id, 3, map[string]string{b: "模糊"})
+		s.judge(id, 2, map[string]string{b: "模糊"})
 		waiting, _ := s.draft("waiting")
 		s.send(s.k, waiting)
 		s.stop(true)
@@ -351,14 +351,14 @@ var casesTold = map[string]func(s *scene){
 			s.restore()
 			s.expect(id, "published waiting live=text a:passed b:fresh", "change text a:passed b:fresh*", "card=text folder=a")
 
-			s.judge(id, 3, nil)
+			s.judge(id, 2, nil)
 			s.stop(hidePosts)
 			if hidePosts {
 				s.expect(id, "", "-", "no card folder=a,b update")
 			} else {
 				s.expect(id, "", "-", "card=text folder=a,b update dot")
 			}
-			s.is("records", s.records(), "judge=3, judge=3")
+			s.is("records", s.records(), "judge=2, judge=2")
 			s.restore()
 			s.expect(id, "published nothing live=text a:passed b:passed", "-", "card=text folder=a,b update dot")
 		}
@@ -421,7 +421,7 @@ var casesTold = map[string]func(s *scene){
 		s.send(s.k, first)
 		b := s.addVideo(s.k, id, "b", post.VideoFresh)
 		s.send(s.k, id)
-		s.judge(id, 3, map[string]string{b: "模糊"})
+		s.judge(id, 2, map[string]string{b: "模糊"})
 		s.wait()
 		s.editText(id, "new")
 		s.send(s.k, id)
@@ -492,7 +492,7 @@ var casesTold = map[string]func(s *scene){
 			s.takeDown(down)
 			s.undo(refused, http.StatusNoContent)
 			s.is("queue", s.queue(), "")
-			s.is("records", s.records(), "judge=0(画质差)~, judge=3, judge=3, judge=3, grade=1, down(侵权), back, "+
+			s.is("records", s.records(), "judge=0(画质差)~, judge=2, judge=2, judge=2, grade=1, down(侵权), back, "+
 				"refuse a(模糊), allow a, refuse b(模糊), down(侵权), down(侵权)")
 			s.expectOut("kol", s.k.token)
 
@@ -551,13 +551,13 @@ var casesTold = map[string]func(s *scene){
 			in("waiting", true, nobody)
 			s.putBack(id)
 			in(list, true, before)
-			s.judge(id, 3, nil)
+			s.judge(id, 2, nil)
 			in(list, false, after)
 		}
 		again("published", "card=a folder=a", "card=new folder=a")
 		s.hide(s.k, id, true)
 		again("hidden", "no card folder=a", "no card folder=a")
-		s.is("records", s.records(), "judge=0(画质差), judge=0(画质差), judge=3, judge=0(画质差), down(侵权), back, judge=3, judge=0(画质差), down(侵权), back, judge=3")
+		s.is("records", s.records(), "judge=0(画质差), judge=0(画质差), judge=2, judge=0(画质差), down(侵权), back, judge=2, judge=0(画质差), down(侵权), back, judge=2")
 	},
 	// The page makes the words of the column from these flags; beside each step is what it writes.
 	"13.2": func(s *scene) {
@@ -599,7 +599,7 @@ var casesTold = map[string]func(s *scene){
 		kol("rejected red live=a draft=new reason=画质差 down=侵权 b:passed") // 已下架：侵权, 未通过：画质差
 		s.send(s.k, id)
 		kol("waiting red waiting live=a draft=new reason=画质差 down=侵权 b:passed") // 已下架：侵权, 排队中
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		for mediaType := 1; mediaType <= 2; mediaType++ {
 			s.edit(s.k, id, "files", mediaType, keep(1))
 			s.ownBecomes(id, post.Failed)
@@ -716,7 +716,7 @@ var casesTold = map[string]func(s *scene){
 		s.takeDown(id)
 		s.send(s.k, id)
 		red("waiting")
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		red("")
 		never, _ := s.draft("never online")
 		failed = s.addVideo(s.k, never, "failed", post.VideoFailed)
@@ -783,7 +783,7 @@ var casesTold = map[string]func(s *scene){
 				s.judge(id, 0, map[string]string{a: "模糊", r: "模糊"})
 				s.judgeVideo(a, nil, http.StatusNoContent)
 			} else {
-				s.judge(id, 3, map[string]string{r: "模糊"})
+				s.judge(id, 2, map[string]string{r: "模糊"})
 				s.save(s.saver, id)
 				s.look(id)
 				s.hide(s.k, id, c.state == "hidden")

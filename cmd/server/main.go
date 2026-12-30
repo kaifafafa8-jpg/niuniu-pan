@@ -229,11 +229,12 @@ func driveRoutes(mux *http.ServeMux, driveHost string, users *user.Handler, driv
 	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.OpenSave))
 	mux.Handle("GET "+driveHost+"/api/v1/purchases", authed(drives.ListPurchases))
 	mux.Handle("GET "+driveHost+"/api/v1/purchases/{folder_id}/videos", authed(drives.OpenPurchase))
-	for _, method := range []string{"PUT", "DELETE"} { // to pin and to take it back
-		mux.Handle(method+" "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinSave))
-		mux.Handle(method+" "+driveHost+"/api/v1/purchases/{folder_id}/pin", authed(drives.PinPurchase))
-		mux.Handle(method+" "+driveHost+"/api/v1/purchases/kols/{kol_id}/pin", authed(drives.PinKol))
-	}
+	mux.Handle("PUT "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinSave))
+	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinSave))
+	mux.Handle("PUT "+driveHost+"/api/v1/purchases/{folder_id}/pin", authed(drives.PinPurchase))
+	mux.Handle("DELETE "+driveHost+"/api/v1/purchases/{folder_id}/pin", authed(drives.PinPurchase))
+	mux.Handle("PUT "+driveHost+"/api/v1/purchases/kols/{kol_id}/pin", authed(drives.PinKol))
+	mux.Handle("DELETE "+driveHost+"/api/v1/purchases/kols/{kol_id}/pin", authed(drives.PinKol))
 	mux.Handle("GET "+driveHost+"/api/v1/folders/{folder_id}", authed(drives.GetFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth.
