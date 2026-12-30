@@ -453,7 +453,6 @@ var casesKinds = map[string]func(s *scene){
 		id := s.kolFolder(s.k, "f")
 		j := we.videoJob(s.k, id, mp4)
 		j.start()
-		j.files-- // no cover
 		j.expectDone()
 		s.is("cover", fmt.Sprint(s.kolCover(s.k, id, j.id)), "<nil>")
 		s.pass(s.k, id)

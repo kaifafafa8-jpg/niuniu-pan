@@ -70,7 +70,8 @@ func (e *env) stored(q post.Queryer, id string) string {
 	e.t.Helper()
 	out := ""
 	for _, query := range []string{`posts WHERE id = ?`, `versions WHERE post_id = ? ORDER BY id`, `videos WHERE post_id = ? ORDER BY id`,
-		`verdicts WHERE post_id = ? ORDER BY id`, `user_saves WHERE post_id = ? ORDER BY user_id`} {
+		`verdicts WHERE post_id = ? ORDER BY id`, `user_saves WHERE post_id = ? ORDER BY user_id`,
+		`purchases WHERE post_id = ? ORDER BY user_id`, `orders WHERE post_id = ? ORDER BY id`} {
 		_, err := post.Each(context.Background(), q, `SELECT * FROM `+query, []any{id}, func(rows *sql.Rows, _ *int) error {
 			columns, err := rows.Columns()
 			row := make([]sql.NullString, len(columns))

@@ -138,19 +138,27 @@ func TestAC66_NoOrdersBeforePaymentIsConnected(t *testing.T) {
 func TestRule_SettleOnce(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
-	id := e.order(u, 30, 10000)
+	folder, _ := e.onSale(e.newKol(), "v")
+	days, resource := e.order(u, 30, 10000), e.ordered(u, folder)
 	var wg sync.WaitGroup
-	for range 20 {
-		wg.Go(func() {
-			if err := e.settle(id, 10000); err != nil {
-				t.Error(err)
-			}
-		})
+	for id, fen := range map[uint64]int{days: 10000, resource: 5000} {
+		for range 20 {
+			wg.Go(func() {
+				if err := e.settle(id, fen); err != nil {
+					t.Error(err)
+				}
+			})
+		}
 	}
 	wg.Wait()
-	e.mustSettle(id, 10000) // and once more later
-	e.expectOrder(id, 2)
+	e.mustSettle(days, 10000) // and once more later
+	e.mustSettle(resource, 5000)
+	e.expectOrder(days, 2)
+	e.expectOrder(resource, 2)
 	e.expectUntil(u, e.now.Add(30*day))
+	if n := e.has(u, folder); n != 1 {
+		t.Fatalf("he has the folder %d times", n)
+	}
 }
 
 func TestRule_TwoOrdersBothCount(t *testing.T) {

@@ -246,7 +246,9 @@ func TestRule_FolderPreview(t *testing.T) {
 			expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 		}
 	}
-	never(other, draft, waiting, refused, "999999999", "0")
+	plain := e.plainPost(k, "text")
+	e.pass(k, plain)
+	never(other, draft, waiting, refused, plain, "999999999", "0")
 	e.preview(other, "abc", http.StatusNotFound)
 
 	e.hide(k, id, true)
@@ -262,6 +264,23 @@ func TestRule_FolderPreview(t *testing.T) {
 	e.takeDown(id)
 	never(other, id)
 	never(saver, id)
+
+	// A paid one shows what is in it only by its number, and once it is hidden only to those who have bought it.
+	paid, _ := e.onSale(k, "v", "w")
+	for u, bought := range map[account]bool{other: false, saver: true} {
+		if bought {
+			e.buy(u, paid)
+		}
+		if sheet := e.preview(u, paid, http.StatusOK); sheet["count"] != 2.0 || sheet["price"] != 50.0 || sheet["bought"] != bought || len(sheet["videos"].([]any)) != 0 {
+			t.Fatalf("bought: %v, the sheet %v", bought, sheet)
+		}
+	}
+	e.hide(k, paid, true)
+	never(other, paid)
+	e.preview(saver, paid, http.StatusOK)
+	e.takeDown(paid)
+	never(other, paid)
+	never(saver, paid)
 
 	// A folder that lost its videos is still there.
 	empty, videos := e.published(k, "v")

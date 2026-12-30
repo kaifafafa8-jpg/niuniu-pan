@@ -594,6 +594,11 @@ func TestRule_HostWhitelist(t *testing.T) {
 		{host: findHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
 		{host: kolHost, method: "POST", path: "/api/v1/orders", token: u.token},
 		{host: kolHost, method: "GET", path: "/api/v1/orders/1", token: u.token},
+		// v1.17: what is bought is the drive's.
+		{host: findHost, method: "GET", path: "/api/v1/purchases", token: u.token},
+		{host: findHost, method: "PUT", path: "/api/v1/purchases/1/pin", token: u.token},
+		{host: driveHost, method: "DELETE", path: "/api/v1/purchases/1", token: u.token},
+		{host: driveHost, method: "GET", path: "/api/v1/kol/paid", token: u.token},
 		// v1.12: the backup domain has /list and nothing else, and no other domain has it. static, video and a
 		// drive outside DRIVE_HOSTS are other people's as far as this service goes.
 		{host: driveHost, method: "GET", path: "/list"},

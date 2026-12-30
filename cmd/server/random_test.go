@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 )
 
 // TestRule_RandomWrites plays every write of the contract's "所有的写" in an order drawn by chance, the same in every run, and
@@ -21,6 +22,8 @@ import (
 
 // modelRow is a row of posts with its versions and videos. The version 0 is none, a zero time is NULL.
 type modelRow struct {
+	Kind               post.Kind
+	Price              int
 	Name               string
 	Live, Draft        modelVersion
 	SentAt             time.Time
@@ -28,7 +31,7 @@ type modelRow struct {
 	Hidden             bool
 	Grade              int
 	PublishedAt        time.Time
-	PinnedAt           int64
+	PinnedAt, Shelf    int64
 	Videos             []modelVideo // in the KOL's order
 }
 
@@ -52,7 +55,7 @@ type modelPost struct {
 	desk    [2]string     // the stamp of what a reviewer has before him, and what it stands for
 	verdict *modelVerdict // the latest one from the desk
 	older   string        // the id of the one before
-	saved   bool          // by the fan
+	saved   bool          // by the fan, or bought
 	seen    time.Time     // the newest video he has seen in the folder
 }
 
@@ -91,7 +94,7 @@ func (p *modelRow) processing() bool { return p.w().Status == 2 || p.has(2) }
 func (p *modelRow) ownFailed() bool  { return p.w().Status == 3 }
 
 func (p *modelRow) nothing() bool {
-	return p.Draft.ID == 0 && !p.has(2, 5) && p.DownReason == "" || !p.wasOnline() && !p.has(2, 3, 5)
+	return p.Draft.ID == 0 && !p.has(2, 5) && p.DownReason == "" || !p.wasOnline() && p.Kind != post.Plain && !p.has(2, 3, 5)
 }
 
 func (p *modelRow) canSend() bool {
@@ -132,6 +135,13 @@ func (p *modelRow) stamp(sentAt time.Time) string {
 	}
 	slices.Sort(videos)
 	return fmt.Sprint(sentAt, p.Live.ID, p.Draft.ID, p.DownReason, videos)
+}
+
+// shelf are the posts that 付费精品 lists, in its order.
+func (k *modelKol) shelf() []*modelPost {
+	paid := slices.DeleteFunc(slices.Clone(k.posts), func(p *modelPost) bool { return p.Kind != post.Paid || !p.shown(k) })
+	slices.SortFunc(paid, func(a, b *modelPost) int { return cmp.Compare(b.Shelf, a.Shelf) })
+	return paid
 }
 
 // watchable are the videos that users can see, and the newest time of them.
@@ -303,8 +313,39 @@ var randomWrites = []struct {
 		}
 	}},
 	{"K9 rename", 2, func(g *game, k *modelKol, p *modelPost) {
-		p.Name = fmt.Sprint("folder ", g.IntN(100))
-		g.kolTries(true, k, "PATCH", "/posts/"+p.id, map[string]any{"folder_name": p.Name})
+		name := fmt.Sprint("folder ", g.IntN(100))
+		if _, ok := g.kolTries(p.Kind != post.Plain, k, "PATCH", "/posts/"+p.id, map[string]any{"folder_name": name}); ok {
+			p.Name = name
+		}
+	}},
+	{"K13 price", 2, func(g *game, k *modelKol, p *modelPost) {
+		price := 1 + g.IntN(9999)
+		if _, ok := g.kolTries(p.Kind == post.Paid, k, "PATCH", "/posts/"+p.id, map[string]any{"price": price}); ok {
+			p.Price = price
+		}
+	}},
+	{"K14 the order of 付费精品", 10, func(g *game, k *modelKol, p *modelPost) {
+		order, places := k.shelf(), []int64{}
+		if len(order) < 2 && g.IntN(10) > 0 {
+			g.idle = true
+			return
+		}
+		for _, p := range order {
+			places = append(places, p.Shelf)
+		}
+		g.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+		ids := []string{}
+		for _, p := range order {
+			ids = append(ids, p.id)
+		}
+		if g.IntN(4) == 0 {
+			ids = append(ids, p.id) // twice, or not one of them
+		}
+		if _, ok := g.kolTries(len(ids) == len(order), k, "PUT", "/paid-order", map[string]any{"post_ids": ids}); ok {
+			for i, p := range order {
+				p.Shelf = places[i]
+			}
+		}
 	}},
 	{"K10 add a video", 16, func(g *game, k *modelKol, p *modelPost) {
 		key := newKey()
@@ -312,7 +353,7 @@ var randomWrites = []struct {
 		if again {
 			v = *g.video(p)
 		}
-		out, ok := g.kolTries(again || !p.waits(), k, "POST", "/posts/"+p.id+"/videos", map[string]any{"key": v.Key, "title": v.Title, "size_bytes": 1})
+		out, ok := g.kolTries(again || !p.waits() && p.Kind != post.Plain, k, "POST", "/posts/"+p.id+"/videos", map[string]any{"key": v.Key, "title": v.Title, "size_bytes": 1})
 		if ok && again {
 			g.is("the same request again", out["video"].(map[string]any)["id"], v.ID)
 		} else if ok {
@@ -368,7 +409,7 @@ var randomWrites = []struct {
 				left = true
 			}
 		}
-		allowed = allowed && p.canJudge(k) && p.desk[1] == p.stamp(p.SentAt) && (grade == 0 || p.wasOnline() || left)
+		allowed = allowed && p.canJudge(k) && p.desk[1] == p.stamp(p.SentAt) && (grade == 0 || p.wasOnline() || left || p.Kind == post.Plain)
 		if !g.deskTries(allowed, "PUT", "/queue/"+p.id, map[string]any{"stamp": p.desk[0], "grade": grade, "reason": "画质差", "videos": marks}) {
 			return
 		}
@@ -390,6 +431,9 @@ var randomWrites = []struct {
 		if grade == 0 {
 			p.Reason = "画质差"
 		} else {
+			if p.Kind == post.Paid && !p.wasOnline() {
+				p.Shelf = g.now.UnixMicro()
+			}
 			if p.Draft.ID != 0 {
 				p.Live, p.Draft, p.before = p.Draft, modelVersion{}, p.Live.ID
 			}
@@ -510,9 +554,26 @@ var randomWrites = []struct {
 		v.Status = to
 	}},
 	{"U1 save the folder", 40, func(g *game, k *modelKol, p *modelPost) {
-		_, ok := g.attempt(p.shown(k) || p.saved && p.online(), http.StatusNotFound,
+		_, ok := g.attempt(p.Kind == post.Resource && (p.shown(k) || p.saved && p.online()), http.StatusNotFound,
 			call{method: "POST", path: "/api/v1/saves", token: g.fan.token, body: map[string]any{"folder_id": p.id}})
 		if ok && !p.saved {
+			p.saved = true
+			_, p.seen = p.watchable()
+		}
+	}},
+	{"U5 buy the folder", 12, func(g *game, k *modelKol, p *modelPost) {
+		if p.Kind != post.Paid || p.saved && g.IntN(6) > 0 {
+			g.idle = true
+			return
+		}
+		status := 2
+		if !p.online() || p.saved {
+			status = 4
+		}
+		order := g.ordered(g.fan, p.id)
+		g.pay(order)
+		g.is("the order", g.text(`SELECT status FROM orders WHERE id = ?`, order), status)
+		if status == 2 {
 			p.saved = true
 			_, p.seen = p.watchable()
 		}
@@ -523,8 +584,13 @@ var randomWrites = []struct {
 			return
 		}
 		titles, newest := p.watchable()
+		if p.Kind == post.Paid && !p.online() {
+			g.must(call{method: "GET", path: "/api/v1/purchases/" + p.id + "/videos", token: g.fan.token}, http.StatusNotFound)
+			return
+		}
+		open := map[post.Kind]func(account, string) []map[string]any{post.Resource: g.open, post.Paid: g.openBought}[p.Kind]
 		var opened []any
-		for _, v := range g.open(g.fan, p.id) {
+		for _, v := range open(g.fan, p.id) {
 			opened = append(opened, v["title"])
 		}
 		g.is("the folder he opened", opened, titles)
@@ -537,16 +603,30 @@ var randomWrites = []struct {
 	{"U3 unfollow and follow", 1, func(g *game, k *modelKol, p *modelPost) {
 		g.must(call{host: findHost, method: "DELETE", path: "/api/v1/kols/" + k.id + "/follow", token: g.token}, http.StatusNoContent)
 		g.follow(g.fan, k.kolAccount)
-		k.seen = k.newest()
+		k.seen = time.Time{}
+		for _, p := range k.posts { // all he has, seen or not
+			for _, v := range p.Videos {
+				k.seen = later(k.seen, v.ReadyAt)
+			}
+		}
 	}},
 }
 
-// newPost is K1.
+// newPost is K1, of any kind.
 func (g *game) newPost(k *modelKol) *modelPost {
 	g.t.Helper()
-	made, _ := g.kolPost(k.kolAccount, "folder", "text", 0, 0)
-	return &modelPost{id: made["id"].(string), modelRow: modelRow{Name: "folder",
-		Draft: modelVersion{ID: g.parseUint(made["version"].(string)), Status: 4, Text: "text"}}}
+	p := &modelPost{}
+	switch g.IntN(5) {
+	case 0:
+		p.id, p.Kind = g.plainPost(k.kolAccount, "text"), post.Plain
+	case 1, 2:
+		p.id, p.Kind, p.Name = g.kolFolder(k.kolAccount, "folder"), post.Resource, "folder"
+	default:
+		p.id, p.Kind, p.Name, p.Price = g.paidPost(k.kolAccount, "video", "folder"), post.Paid, "folder", 50
+	}
+	made := g.post(k.kolAccount, p.id)
+	p.Draft = modelVersion{ID: g.parseUint(made["version"].(string)), Status: 4, Text: made["draft"].(map[string]any)["text"].(string)}
+	return p
 }
 
 // objectsOf are the files of a version in the static bucket.
@@ -573,14 +653,14 @@ func (g *game) tables() map[string]modelRow {
 			}
 		}
 	}
-	each(`SELECT p.id, p.folder_name, p.sent_at, COALESCE(p.reason, ''), COALESCE(p.down_reason, ''), p.hidden, COALESCE(p.grade, 0), p.published_at, p.pinned_at,
+	each(`SELECT p.id, p.kind, COALESCE(p.price, 0), COALESCE(p.folder_name, ''), COALESCE(p.shelf, 0), p.sent_at, COALESCE(p.reason, ''), COALESCE(p.down_reason, ''), p.hidden, COALESCE(p.grade, 0), p.published_at, p.pinned_at,
 			COALESCE(l.id, 0), COALESCE(l.status, 0), COALESCE(l.text, ''), COALESCE(l.media->>'$[0].key', ''),
 			COALESCE(d.id, 0), COALESCE(d.status, 0), COALESCE(d.text, ''), COALESCE(d.media->>'$[0].key', '')
 		FROM posts p LEFT JOIN versions l ON l.id = p.live_id LEFT JOIN versions d ON d.id = p.draft_id WHERE p.kol_id IN (?, ?)`, func(scan func(...any) error) error {
 		var id string
 		var p modelRow
 		var sentAt, publishedAt sql.NullTime
-		err := scan(&id, &p.Name, &sentAt, &p.Reason, &p.DownReason, &p.Hidden, &p.Grade, &publishedAt, &p.PinnedAt,
+		err := scan(&id, &p.Kind, &p.Price, &p.Name, &p.Shelf, &sentAt, &p.Reason, &p.DownReason, &p.Hidden, &p.Grade, &publishedAt, &p.PinnedAt,
 			&p.Live.ID, &p.Live.Status, &p.Live.Text, &p.Live.Film, &p.Draft.ID, &p.Draft.Status, &p.Draft.Text, &p.Draft.Film)
 		p.SentAt, p.PublishedAt = sentAt.Time, publishedAt.Time
 		out[id] = p
@@ -640,7 +720,7 @@ func (g *game) check(k *modelKol) {
 	was, rows := g.last, map[string]modelRow{}
 	g.last = g.tables()
 	var queue, page []*modelPost
-	updates, lists := map[string]bool{}, map[string]string{}
+	updates, lists := map[string]string{}, map[string]string{}
 	for _, k := range g.kols {
 		for _, p := range k.posts {
 			rows[p.id] = p.modelRow
@@ -648,7 +728,9 @@ func (g *game) check(k *modelKol) {
 				queue = append(queue, p)
 			}
 			if _, newest := p.watchable(); p.saved && p.online() {
-				updates[p.id] = newest.After(p.seen)
+				updates[p.id] = fmt.Sprint(newest.After(p.seen))
+			} else if p.saved && p.Kind == post.Paid {
+				updates[p.id] = "down"
 			}
 		}
 	}
@@ -664,9 +746,11 @@ func (g *game) check(k *modelKol) {
 		return !mine
 	})
 	g.is("the queue", ids(waiting, "id"), idsOf(queue))
-	marks := map[string]bool{}
-	for _, f := range g.list(g.fan.token, "/api/v1/saves") {
-		marks[f["folder_id"].(string)] = f["has_update"].(bool)
+	marks := map[string]string{}
+	for _, f := range slices.Concat(g.list(g.fan.token, "/api/v1/saves"), g.list(g.fan.token, "/api/v1/purchases")) {
+		if marks[f["folder_id"].(string)] = fmt.Sprint(f["has_update"]); f["down"] == true {
+			marks[f["folder_id"].(string)] = "down"
+		}
 	}
 	g.is("网盘 and 有更新", marks, updates)
 	for _, f := range items(g.must(call{host: findHost, method: "GET", path: "/api/v1/follows", token: g.token}, http.StatusOK)) {
@@ -681,13 +765,18 @@ func (g *game) check(k *modelKol) {
 			page = append(page, p)
 		}
 		folder := call{method: "GET", path: "/api/v1/folders/" + p.id, token: g.fan.token}
-		if !p.shown(k) && !(p.saved && p.online()) {
+		if p.Kind == post.Plain || !p.shown(k) && !(p.saved && p.online()) {
 			g.must(folder, http.StatusNotFound)
 			continue
 		}
 		titles, _ := p.watchable()
+		sheet := g.must(folder, http.StatusOK)
+		g.is("in the folder", sheet["count"], len(titles))
+		if p.Kind == post.Paid {
+			titles = nil
+		}
 		var shown []any
-		for _, v := range g.must(folder, http.StatusOK)["videos"].([]any) {
+		for _, v := range sheet["videos"].([]any) {
 			shown = append(shown, v.(map[string]any)["title"])
 		}
 		g.is("the folder", shown, titles)
@@ -695,7 +784,12 @@ func (g *game) check(k *modelKol) {
 	slices.SortFunc(page, func(a, b *modelPost) int {
 		return cmp.Or(cmp.Compare(b.PinnedAt, a.PinnedAt), b.PublishedAt.Compare(a.PublishedAt))
 	})
-	g.is("the KOL's page", ids(g.kolFeed(k.kolAccount), "id"), idsOf(page))
+	feed := g.feed("&kol_id="+k.id, g.token)
+	g.is("the KOL's page", ids(feed, "id"), idsOf(page))
+	for i, p := range page {
+		g.is("owned", feed[i]["owned"], p.saved)
+	}
+	g.is("付费精品", ids(g.feed("&kind=paid&kol_id="+k.id, ""), "id"), idsOf(k.shelf()))
 	if k.stopped {
 		return
 	}

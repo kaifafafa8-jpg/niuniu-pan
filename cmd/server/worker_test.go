@@ -516,7 +516,11 @@ func TestRule_TranscoderGrants(t *testing.T) {
 	we.kolVideo(k, we.kolFolder(k, "f"), "never uploaded", 1)
 	p, tokens := we.kolPost(k, "f", "", media.PostImages, 1)
 	we.mustUpload(tokens[0], png)
+	album := we.paidPost(k, "picture", "f")
+	picture, up := we.kolVideo(k, album, "p", int64(len(png)))
+	we.mustUpload(up["token"].(string), png)
 	for range 2 { // the second takes the place of the first
+		we.mustUpload(we.frontToken(k, album), png)
 		we.mustUpload(we.avatarToken(k), png)
 		we.mustUpload(we.coverToken(k, jobs[0].id), png)
 	}
@@ -524,7 +528,7 @@ func TestRule_TranscoderGrants(t *testing.T) {
 	we.now = we.now.Add(25 * time.Hour)
 	we.w.ExpireUploads(context.Background())
 	we.w.Cleanup(context.Background())
-	if we.text(`SELECT status FROM versions WHERE id = ?`, p["version"]) != "4" || strings.Contains(logs.String(), "level=ERROR") {
+	if we.text(`SELECT status FROM versions WHERE id = ?`, p["version"]) != "4" || we.videoStatus(picture) != post.VideoFresh || strings.Contains(logs.String(), "level=ERROR") {
 		t.Fatalf("logged %s", logs)
 	}
 }

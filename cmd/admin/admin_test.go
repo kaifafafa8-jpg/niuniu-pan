@@ -184,6 +184,45 @@ func TestRule_AdminSetExpiry(t *testing.T) {
 	}
 }
 
+// See TestRule_GiveAddsPurchase in cmd/server for what it may give.
+func TestRule_AdminGivesFolder(t *testing.T) {
+	id, _, _ := newUser(t, nil)
+	insert := func(query string, args ...any) int64 {
+		t.Helper()
+		res, err := testDB.Exec(query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, _ := res.LastInsertId()
+		return n
+	}
+	folder := func(grade any) string {
+		t.Helper()
+		kol := insert(`INSERT INTO kols (account, name, password_hash, created_at) VALUES (?, 'k', 'x', ?)`, fmt.Sprint("k", time.Now().UnixNano()), now)
+		return fmt.Sprint(insert(`INSERT INTO posts (kol_id, client_key, kind, folder_media, folder_name, price, live_id, grade, created_at)
+			VALUES (?, 'key', 3, 1, 'f', 50, IF(? IS NULL, NULL, 1), ?, ?)`, kol, grade, grade, now))
+	}
+	paid, draft := folder(2), folder(nil)
+	if out := mustAdmin(t, "user", "give", "--id", id, "--post", paid); !strings.Contains(out, "given") {
+		t.Fatalf("it says %q", out)
+	}
+	if out := mustAdmin(t, "user", "give", "--id", id, "--post", paid); !strings.Contains(out, "nothing changed") {
+		t.Fatalf("the second time it says %q", out)
+	}
+	for _, args := range [][]string{{"--post", draft}, {"--post", "999999999"}, {}} {
+		if _, err := admin(t, append([]string{"user", "give", "--id", id}, args...)...); !errors.Is(err, user.ErrNotForSale) {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, err := admin(t, "user", "give", "--id", "999999999", "--post", paid); !errors.Is(err, user.ErrNotFound) {
+		t.Errorf("to nobody: %v", err)
+	}
+	var n int
+	if err := testDB.QueryRow(`SELECT COUNT(*) FROM purchases WHERE user_id = ?`, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("he has %d folders, %v", n, err)
+	}
+}
+
 func TestRule_AdminBanAndUnban(t *testing.T) {
 	id, token, _ := newUser(t, nil)
 	s := &user.Store{DB: testDB}

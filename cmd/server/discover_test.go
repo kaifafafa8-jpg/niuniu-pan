@@ -133,6 +133,50 @@ func TestAC27_FollowChangesFans(t *testing.T) {
 	e.unfollow(u, kolAccount{id: "999999999"})
 }
 
+// AC143: the tabs of a KOL's page are the kinds that he has there now. Paid posts have an order of their own, the others that
+// of the page.
+func TestAC143_TabsOfKolPage(t *testing.T) {
+	e := newEnv(t)
+	k := e.newKol()
+	var free, paid []string
+	for range 3 {
+		e.now = e.now.Add(time.Second)
+		one, _ := e.published(k, "v")
+		two, _ := e.onSale(k, "v")
+		free, paid = append(free, one), append(paid, two)
+	}
+	e.now = e.now.Add(time.Second)
+	plain := e.plainPost(k, "text")
+	e.pass(k, plain)
+	e.pin(k, free[0], true)
+	e.pin(k, paid[0], true)
+	expect := func(when, kinds string, all, ofFree, ofPaid []string) {
+		t.Helper()
+		if got := fmt.Sprint(e.kolPage(account{}, k)["kinds"]); got != kinds {
+			t.Fatalf("%s: the page has %s, want %s", when, got, kinds)
+		}
+		for query, want := range map[string][]string{"": all, "&kind=resource": ofFree, "&kind=paid": ofPaid} {
+			if got := ids(e.feed("&kol_id="+k.id+query, ""), "id"); got != strings.Join(want, ",") {
+				t.Fatalf("%s, %q: %s, want %v", when, query, got, want)
+			}
+		}
+	}
+	shelf := []string{paid[2], paid[1], paid[0]}
+	expect("all kinds", "[resource plain paid]", []string{paid[0], free[0], plain, paid[2], free[2], paid[1], free[1]}, []string{free[0], free[2], free[1]}, shelf)
+	for _, id := range append(free, plain) {
+		e.hide(k, id, true)
+	}
+	expect("only paid ones", "[paid]", []string{paid[0], paid[2], paid[1]}, nil, shelf)
+	for _, id := range paid {
+		e.takeDown(id)
+	}
+	e.hide(k, plain, false)
+	expect("only a plain one", "[plain]", []string{plain}, nil, nil)
+	for _, query := range []string{"?kind=paid", "?kol_id=" + k.id + "&kind=plain", "?kol_id=" + k.id + "&kind=x", "?kol_id=" + k.id + "&kind="} {
+		e.refused(find("/feed"+query, ""), "kind")
+	}
+}
+
 func TestRule_DiscoverTokenScope(t *testing.T) {
 	e := newEnv(t)
 	k, other := e.newKol(), e.createUser()
@@ -167,6 +211,15 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 	if kols, posts := ids(items(e.must(find("/follows", token), http.StatusOK)), "id"), ids(e.feed("&following=1", token), "id"); kols != k.id || posts != mine {
 		t.Fatalf("follows %s and sees %s, want %s and %s", kols, posts, k.id, mine)
 	}
+	e.save(u, mine)
+	owned := func(token string, want bool) {
+		t.Helper()
+		if p := e.feed("&kol_id="+k.id, token)[0]; p["owned"] != want {
+			t.Fatalf("with the token %q it says %v", token, p)
+		}
+	}
+	owned(token, true)
+	owned(e.discoverToken(other), false)
 	// A banned user does nothing with it, and reads a KOL's page as anybody else, like somebody whose token is broken.
 	e.exec(`UPDATE users SET status = 2 WHERE id = ?`, u.id)
 	for _, c := range needs {
@@ -178,6 +231,7 @@ func TestRule_DiscoverTokenScope(t *testing.T) {
 		if p := e.must(find("/kols/"+k.id, token), http.StatusOK); p["followed"] != false || p["fans"] != 8.0 {
 			t.Fatalf("with the token %q the page is %v", token, p)
 		}
+		owned(token, false)
 	}
 }
 
@@ -519,4 +573,17 @@ func TestAC108_FollowDot(t *testing.T) {
 	e.kolPage(u, quiet)
 	e.hide(quiet, other, false)
 	expect("the same, after he has seen a newer one", false, false)
+
+	// A post without a folder has nothing new in it; a paid one has, bought or not, and pictures as well.
+	e.kolPage(u, quiet)
+	plain := e.plainPost(quiet, "text")
+	e.pass(quiet, plain)
+	expect("a plain post", false, false)
+	e.onSale(quiet, "v")
+	expect("a paid one", false, true)
+	e.kolPage(u, quiet)
+	album := e.paidPost(quiet, "picture", "title")
+	e.addVideo(quiet, album, "p", post.VideoFresh)
+	e.pass(quiet, album)
+	expect("a paid one with pictures", false, true)
 }
