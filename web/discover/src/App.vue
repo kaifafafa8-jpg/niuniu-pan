@@ -27,8 +27,7 @@ watch(covering, on => send({ type: 'cover', on }))
   --muted: #73726c;
   --line: #e5e2d9;
   --hover: #f0eee6;
-  --clay: #c6613f;
-  --pay: #4275bd;
+  --accent: #4275bd;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --top: env(safe-area-inset-top, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
@@ -42,7 +41,7 @@ body {
   font: 15px/1.5 -apple-system, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   -webkit-text-size-adjust: 100%;
 }
-:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 p { margin: 0; }
 h1 { margin: 0; font: 600 22px/1.3 var(--serif); letter-spacing: -0.01em; }
 
@@ -79,7 +78,7 @@ button.plain:active { background: none; }
 .viewer .shut svg, .pswp__button--close svg { width: 32px; height: 32px; padding: 5px; border-radius: 50%; background: rgba(0, 0, 0, .4); fill: none; stroke: #fff; stroke-width: 1.9; stroke-linecap: round; }
 /* The button of the post in both viewers: under the picture, over the bar of the video. Its shadow is for a white picture. */
 .get-over, .pswp .pswp__button--get { width: auto; height: 44px; padding: 0 28px; border: none; border-radius: 22px; background: var(--paper); color: var(--ink); font-size: 15px; font-weight: 600; line-height: 44px; box-shadow: 0 2px 16px rgba(0, 0, 0, .35); }
-.get-over[data-look='pay'], .pswp .pswp__button--get[data-look='pay'] { background: var(--pay); color: #fff; }
+.get-over[data-look='pay'], .pswp .pswp__button--get[data-look='pay'] { background: var(--accent); color: #fff; }
 .get-over[data-look='go'], .pswp .pswp__button--get[data-look='go'] { background: rgba(31, 30, 29, .55); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .8); color: #fff; }
 .pswp .pswp__button--get { position: absolute; left: 50%; bottom: max(24px, var(--bottom)); transform: translateX(-50%); }
 /* PhotoSwipe, with its ✕ where the video viewer has it. */

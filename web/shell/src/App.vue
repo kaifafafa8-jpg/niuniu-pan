@@ -82,8 +82,7 @@ boot()
   --muted: #73726c;
   --line: #e5e2d9;
   --hover: #f0eee6;
-  --clay: #c6613f;
-  --pay: #4275bd;
+  --accent: #4275bd;
   --danger: #b53333;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --tabbar: 56px;
@@ -97,7 +96,7 @@ body {
   font: 15px/1.5 -apple-system, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   -webkit-text-size-adjust: 100%;
 }
-:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 p { margin: 0; }
 h1 { margin: 0; font: 600 22px/1.3 var(--serif); letter-spacing: -0.01em; }
 
@@ -109,8 +108,8 @@ button:active { background: var(--hover); }
 button.primary { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 button.primary:active { background: #000; }
 /* Whatever leads to a payment. The same colour under the posts in 发现. */
-button.pay { background: var(--pay); border-color: var(--pay); color: #fff; }
-button.pay:active { background: var(--pay); filter: brightness(.85); }
+button.pay { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.pay:active { background: var(--accent); filter: brightness(.85); }
 button.plain { border: none; background: none; padding: 0; }
 button:disabled { opacity: .4; }
 

@@ -174,12 +174,12 @@ async function remove() {
 .rows li { display: flex; align-items: center; gap: 14px; padding: 0 8px 0 20px; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rows li:active { background: var(--hover); }
 .rows .pinned { background: #f3f0e6; }
-.pin { margin-right: 8px; color: var(--clay); }
+.pin { margin-right: 8px; color: var(--accent); }
 .fresh { margin-left: 8px; color: var(--danger); }
 .fresh::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
 /* 立即查看 and 查看资源 land here, and it fades by itself. */
 .rows li.marked { animation: marked 4s ease-out; }
-@keyframes marked { 0%, 60% { background: #f6e3d8; box-shadow: inset 3px 0 var(--clay); } }
+@keyframes marked { 0%, 60% { background: #e4ecf7; box-shadow: inset 3px 0 var(--accent); } }
 .rows .text { flex: 1; min-width: 0; padding: 10px 0; }
 .rows .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .icon { flex: none; width: 26px; height: 26px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linejoin: round; }

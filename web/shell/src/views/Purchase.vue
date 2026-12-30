@@ -245,14 +245,14 @@ onBeforeUnmount(() => {
 <style>
 .benefit { display: flex; align-items: center; gap: 8px; margin: 14px 20px 0; }
 .sheet > .muted.except { margin: 2px 20px 0 46px; }
-.benefit svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--pay); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.benefit svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 .plans { display: flex; gap: 10px; margin: 30px 20px 0; }
 /* The ring is a shadow: a thicker border would move what is inside. */
 .plans button { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 18px 4px 12px; border-radius: 12px; background: none; }
-.plans button[aria-checked=true] { border-color: var(--ink); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ink); }
+.plans button[aria-checked=true] { border-color: var(--accent); background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); }
 .plans b { margin: 4px 0 2px; font-size: 24px; line-height: 1.3; font-weight: 600; }
-.best { position: absolute; top: -11px; padding: 1px 10px; border-radius: 6px; background: var(--ink); color: var(--paper); font-size: 12px; line-height: 20px; }
+.best { position: absolute; top: -11px; padding: 1px 10px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 12px; line-height: 20px; }
 
 .step { display: flex; align-items: center; margin-top: -10px; }
 .sheet .step h2 { margin: 0 52px 0 0; }
@@ -265,10 +265,10 @@ onBeforeUnmount(() => {
 .method + .method { border-top: 1px solid var(--line); border-radius: 0; }
 .method svg { width: 26px; height: 26px; }
 .dot { width: 20px; height: 20px; margin-left: auto; border: 1px solid var(--muted); border-radius: 50%; }
-.method[aria-checked=true] .dot { border: 6px solid var(--ink); }
+.method[aria-checked=true] .dot { border: 6px solid var(--accent); }
 
 .waiting { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 20px 4px; text-align: center; }
-.waiting .spin { margin-bottom: 12px; border-color: var(--line); border-top-color: var(--ink); }
+.waiting .spin { margin-bottom: 12px; border-color: var(--line); border-top-color: var(--accent); }
 /* Its line is kept free, so the button does not move under the finger. */
 .waiting .muted { min-height: 20px; }
 .sheet > .retry { margin-top: 4px; text-align: center; }
