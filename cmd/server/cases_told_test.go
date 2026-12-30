@@ -110,6 +110,13 @@ var casesTold = map[string]func(s *scene){
 		if cover := s.open(s.saver, id)[1]["cover_url"].(string); !strings.Contains(cover, "newcover") {
 			s.t.Fatalf("cover %s", cover)
 		}
+
+		paid, _ := s.paid("v")
+		s.pass(s.k, paid)
+		s.buy(s.saver, paid)
+		s.look(paid)
+		s.reprice(paid, 60)
+		s.expect(paid, "", "-", "card=text bought=1")
 	},
 	"11.3": func(s *scene) {
 		id, _ := s.amid("a")
@@ -760,6 +767,14 @@ var casesTold = map[string]func(s *scene){
 			s.expect(id, c.without, "-", "no card no folder")
 			s.kolDo(s.k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
 			s.kolDo(s.k, "GET", "/posts/"+id, nil, http.StatusNotFound)
+
+			paid, _ := s.paid("v")
+			if c.list == "rejected" {
+				s.send(s.k, paid)
+				s.judge(paid, 0, nil)
+			}
+			s.reprice(paid, 60)
+			s.is("list", s.post(s.k, paid)["list"].(string), c.list)
 		}
 	},
 	"13.6": func(s *scene) {
@@ -825,6 +840,19 @@ var casesTold = map[string]func(s *scene){
 			s.tryJudge(id, page, 3, nil, http.StatusConflict)
 			s.editText(id, "newer")
 			s.deleteVideo(n, http.StatusNoContent)
+
+			paid, _ := s.paid("v")
+			if c.state != "new" {
+				s.pass(s.k, paid)
+				s.hide(s.k, paid, c.state == "hidden")
+				if c.state == "down" {
+					s.takeDown(paid)
+				}
+				s.editText(paid, "new")
+			}
+			s.send(s.k, paid)
+			s.reprice(paid, 60)
+			s.is("waiting", fmt.Sprint(s.post(s.k, paid)["sent_at"]), at(s.now))
 		}
 	},
 	"13.7": func(s *scene) {
@@ -861,6 +889,11 @@ var casesTold = map[string]func(s *scene){
 			}
 			s.pass(s.k, id)
 			s.expect(id, c.kolAfter, "-", c.usersAfter+" folder=")
+
+			paid, _ := s.paid("v")
+			s.pass(s.k, paid)
+			s.hide(s.k, paid, c.list == "hidden")
+			s.reprice(paid, 60)
 		}
 	},
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func TestCases(t *testing.T) {
 func allCases(t *testing.T) map[string]func(s *scene) {
 	t.Helper()
 	all := map[string]func(s *scene){}
-	for _, chapter := range []map[string]func(s *scene){casesBeforeVerdict, casesFirstVerdict, casesOnline, casesAfter, casesTold} {
+	for _, chapter := range []map[string]func(s *scene){casesBeforeVerdict, casesFirstVerdict, casesOnline, casesAfter, casesTold, casesKinds, casesSold} {
 		for name, play := range chapter {
 			if all[name] != nil {
 				t.Fatalf("case %s has two tests", name)
@@ -30,8 +31,8 @@ func allCases(t *testing.T) map[string]func(s *scene) {
 	return all
 }
 
-// Every number of the list is played here, but for three that are of the desk's page alone: those are in web/backend/e2e. No
-// test has a number that is not in the list.
+// Every number of the list is played here, but for three that are of the desk's page alone: those are in web/backend/e2e; and
+// for those that say themselves that they wait for payment to be connected. No test has a number that is not in the list.
 func TestRule_EveryCaseTested(t *testing.T) {
 	numbers := func(path, pattern string) (out []string) {
 		text, err := os.ReadFile(path)
@@ -44,7 +45,7 @@ func TestRule_EveryCaseTested(t *testing.T) {
 		return out
 	}
 	list := numbers("../../docs/cases.md", `(?m)^\| (\d+\.\d+) \|`)
-	if len(list) != 132 {
+	if len(list) != 175 {
 		t.Fatalf("read %d numbers in the list", len(list))
 	}
 	specs, err := filepath.Glob("../../web/backend/e2e/*.spec.ts")
@@ -55,8 +56,15 @@ func TestRule_EveryCaseTested(t *testing.T) {
 	for _, path := range specs {
 		onPages = append(onPages, numbers(path, "(?m)^\\s*test\\(['\"`](\\d+\\.\\d+) ")...)
 	}
+	unpaid := []string{"15.1", "15.2", "15.3", "15.4", "15.5", "15.6"}
+	if text, err := os.ReadFile("../../docs/cases.md"); err != nil || !strings.Contains(string(text), "15.1 到 15.6 是下单，接通支付时测") {
+		t.Errorf("the list does not say what waits for payment: %v", err)
+	}
 	played := slices.Collect(maps.Keys(allCases(t)))
 	for _, name := range list {
+		if slices.Contains(unpaid, name) {
+			continue
+		}
 		where := played
 		if slices.Contains([]string{"3.6", "3.7", "3.10"}, name) {
 			where = onPages

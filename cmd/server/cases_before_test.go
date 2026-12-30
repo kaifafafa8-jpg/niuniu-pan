@@ -475,6 +475,13 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.is("queue", p.queue(), p.id+","+other)
 		p.tryJudge(p.id, stamp, 3, nil, http.StatusNoContent)
 		if p.live == "" {
+			paid, _ := p.paid("v")
+			p.send(p.k, paid)
+			stamp := p.item(paid)["stamp"].(string)
+			p.reprice(paid, 60)
+			p.is("the reviewer's price", fmt.Sprint(p.item(paid)["price"]), "60")
+			p.tryJudge(paid, stamp, 2, nil, http.StatusNoContent)
+			p.is("the users' price", p.button(p.guest, paid), "paid video 1 ¥60")
 			return
 		}
 		p.editText(p.id, "c")

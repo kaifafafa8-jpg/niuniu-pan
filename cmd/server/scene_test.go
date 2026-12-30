@@ -18,13 +18,14 @@ import (
 type scene struct {
 	*env
 	k kolAccount
-	// saver has saved the folders that the case tells him to save; fan follows the KOL from the start; guest did nothing.
+	// saver has saved or bought the folders that the case tells him to; fan follows the KOL from the start; guest did nothing.
 	saver, fan, guest account
 	before            map[string][5]int // see figures; none of it counts in today
 }
 
-func newScene(t *testing.T) *scene {
-	e := newEnv(t)
+func newScene(t *testing.T) *scene { return sceneIn(newEnv(t)) }
+
+func sceneIn(e *env) *scene {
 	s := &scene{env: e, k: e.newKol(), saver: e.createUser(), fan: e.createUser(), guest: e.createUser()}
 	s.follow(s.fan, s.k)
 	return s
@@ -175,9 +176,9 @@ func (s *scene) deskSees(id string) string {
 }
 
 // usersSee is what the three users have of the post: the card in discover, with its badge ("no card": and nobody who has not
-// saved the folder can look into it); the saver's folder with its videos and "update" for 有更新 ("no folder" when it is not in
-// his 网盘); "dot" when the KOL has a red dot for the fan. E.g. "card=a top folder=v1,v2 update dot". It opens nothing, so
-// looking changes nothing.
+// got the folder can look into it); the saver's folder with its videos and "update" for 有更新 ("no folder" when it is not in
+// his 网盘), or what 已购买 says of that of a paid post, see bought; "dot" when the KOL has a red dot for the fan. E.g. "card=a
+// top folder=v1,v2 update dot". It opens nothing, so looking changes nothing.
 func (s *scene) usersSee(id string) string {
 	s.t.Helper()
 	words := []string{"no card"}
@@ -189,17 +190,23 @@ func (s *scene) usersSee(id string) string {
 			}
 		}
 	}
-	shown, grade := words[0] != "no card", s.text(`SELECT grade FROM posts WHERE id = ?`, id)
+	shown, grade, kind := words[0] != "no card", s.text(`SELECT grade FROM posts WHERE id = ?`, id), s.post(s.k, id)["kind"]
 	if in := s.recommended(id) == id; in != (shown && grade != "3") {
 		s.t.Fatalf("post %s of grade %s is on the KOL's page: %v, in 推荐: %v", id, grade, shown, in)
 	} else {
 		want := http.StatusNotFound
-		if shown {
+		if shown && kind != "plain" {
 			want = http.StatusOK
 		}
-		s.must(call{method: "GET", path: "/api/v1/folders/" + id, token: s.guest.token}, want)
+		sheet := s.preview(s.guest, id, want)
+		if kind == "paid" && shown && (len(sheet["videos"].([]any)) != 0 || sheet["bought"] != false) {
+			s.t.Fatalf("before he has paid: %v", sheet)
+		}
 	}
 	folder := "no folder"
+	if kind == "paid" {
+		folder = s.bought(s.saver, id)
+	}
 	for _, f := range s.list(s.saver.token, "/api/v1/saves?limit=50") {
 		if f["folder_id"] != id {
 			continue
@@ -222,6 +229,31 @@ func (s *scene) usersSee(id string) string {
 		words = append(words, "dot")
 	}
 	return strings.Join(words, " ")
+}
+
+// bought is what 已购买 says of the folder of a paid post: "bought=3 update", "bought, down" or "not bought".
+func (s *scene) bought(u account, id string) string {
+	s.t.Helper()
+	for _, f := range s.list(u.token, "/api/v1/purchases?limit=50") {
+		if f["folder_id"] != id {
+			continue
+		}
+		if f["down"] == true {
+			if f["cover_url"] != nil || f["count"] != 0.0 || f["has_update"] != false {
+				s.t.Fatalf("taken down, and still tells %v", f)
+			}
+			return "bought, down"
+		}
+		if sheet := s.preview(u, id, http.StatusOK); sheet["count"] != f["count"] || sheet["bought"] != true {
+			s.t.Fatalf("the list says %v, the sheet %v", f, sheet)
+		}
+		words := fmt.Sprint("bought=", f["count"])
+		if f["has_update"] == true {
+			words += " update"
+		}
+		return words
+	}
+	return "not bought"
 }
 
 // dot is whether the KOL has a red dot for somebody who follows him.

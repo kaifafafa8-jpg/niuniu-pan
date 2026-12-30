@@ -287,10 +287,13 @@ func (e *env) kolVideo(k kolAccount, id, title string, size int64) (string, map[
 
 // The transcoder, as it writes the tables.
 
-// becomes gives a video another status.
+// becomes gives a video another status. A picture has its file and its small one from then on that it is fresh.
 func (e *env) becomes(video string, status int) {
 	e.t.Helper()
-	if status == post.VideoFresh {
+	picture := e.text(`SELECT p.folder_media FROM posts p JOIN videos v ON v.post_id = p.id WHERE v.id = ?`, video) == "2"
+	if status == post.VideoFresh && picture {
+		e.exec(`UPDATE videos SET picture = ?, cover_key = 'small' WHERE id = ?`, media.File{Key: "large", Width: 1080, Height: 1920}, video)
+	} else if status == post.VideoFresh {
 		sealed, err := media.SealContentKey(testContentKey, e.parseUint(video), testHLSKey)
 		if err != nil {
 			e.t.Fatal(err)
@@ -460,6 +463,12 @@ func (e *env) save(u account, id string) {
 func (e *env) open(u account, id string) []map[string]any {
 	e.t.Helper()
 	return e.list(u.token, "/api/v1/saves/"+id+"/videos")
+}
+
+// openBought is a tap on a bought one.
+func (e *env) openBought(u account, id string) []map[string]any {
+	e.t.Helper()
+	return e.list(u.token, "/api/v1/purchases/"+id+"/videos?limit=50")
 }
 
 func (e *env) discoverToken(u account) string {

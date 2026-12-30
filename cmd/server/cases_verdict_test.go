@@ -316,6 +316,12 @@ var casesFirstVerdict = map[string]func(s *scene){
 		}
 		p.undo(p.id, http.StatusNoContent)
 		p.expect(p.id, kol, desk, p.users)
+
+		paid, _ := p.paid("v")
+		p.send(p.k, paid)
+		p.judge(paid, 0, nil)
+		p.reprice(paid, 60)
+		p.undo(paid, http.StatusNoContent)
 	}),
 	"4.9": func(s *scene) {
 		id, _ := s.sent("v")
