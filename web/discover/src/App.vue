@@ -28,7 +28,7 @@ watch(covering, on => send({ type: 'cover', on }))
   --line: #e5e2d9;
   --hover: #f0eee6;
   --clay: #c6613f;
-  --pay: #b9532f;
+  --pay: #178450;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --top: env(safe-area-inset-top, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);

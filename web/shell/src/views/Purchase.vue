@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
 <style>
 .benefit { display: flex; align-items: center; gap: 8px; margin: 14px 20px 0; }
 .sheet > .muted.except { margin: 2px 20px 0 46px; }
-.benefit svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--clay); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.benefit svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--pay); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 .plans { display: flex; gap: 10px; margin: 30px 20px 0; }
 /* The ring is a shadow: a thicker border would move what is inside. */

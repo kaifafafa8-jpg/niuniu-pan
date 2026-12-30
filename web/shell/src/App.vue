@@ -83,7 +83,7 @@ boot()
   --line: #e5e2d9;
   --hover: #f0eee6;
   --clay: #c6613f;
-  --pay: #b9532f;
+  --pay: #178450;
   --danger: #b53333;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --tabbar: 56px;
