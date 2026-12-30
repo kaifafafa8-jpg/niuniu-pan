@@ -31,6 +31,41 @@ const (
 	VideoRefused    = 6
 )
 
+// Kind is what a post is for (rule 25), Media what its folder holds. Neither ever changes.
+type (
+	Kind  int
+	Media int
+)
+
+const (
+	Resource Kind = 1 // with a folder that users save for free
+	Plain    Kind = 2 // without a folder
+	Paid     Kind = 3 // with a folder that users buy
+
+	NoFolder   Media = 0
+	OfVideos   Media = 1
+	OfPictures Media = 2
+)
+
+// Their names in all requests and answers, by number.
+var (
+	kinds  = []string{"", "resource", "plain", "paid"}
+	medias = []string{"", "video", "picture"}
+)
+
+// ParseKind and ParseMedia are 0 and -1 for what is no name.
+func ParseKind(name string) Kind   { return Kind(max(slices.Index(kinds, name), 0)) }
+func ParseMedia(name string) Media { return Media(slices.Index(medias, name)) }
+
+func (k Kind) MarshalText() ([]byte, error) { return []byte(kinds[k]), nil }
+
+func (m Media) MarshalJSON() ([]byte, error) {
+	if m == NoFolder {
+		return []byte("null"), nil
+	}
+	return json.Marshal(medias[m])
+}
+
 // Version is what a KOL wrote, as saved once.
 type Version struct {
 	ID        uint64
@@ -43,14 +78,16 @@ type Version struct {
 
 // State is what the rules need of a video.
 type State struct {
-	ID     uint64
-	Status int
-	Ready  bool // users could see it once
+	ID       uint64
+	Status   int
+	Ready    bool // users could see it once
+	Position uint32
+	CoverKey *string
 }
 
-// UnmarshalJSON reads what the statement in load makes: [id, status, ready].
+// UnmarshalJSON reads what the statement in Load makes: [id, status, ready, position, cover].
 func (v *State) UnmarshalJSON(b []byte) error {
-	return json.Unmarshal(b, &[]any{&v.ID, &v.Status, &v.Ready})
+	return json.Unmarshal(b, &[]any{&v.ID, &v.Status, &v.Ready, &v.Position, &v.CoverKey})
 }
 
 // Post is a post with its folder, both of its versions and the state of its videos, read in one statement.
@@ -60,7 +97,11 @@ type Post struct {
 	AvatarKey   *string
 	Stopped     bool // its KOL
 	HidePosts   bool // an admin has hidden all posts of the KOL
+	Kind        Kind
+	FolderMedia Media
 	FolderName  string
+	Price       *int     // in yuan, of a paid post
+	FrontKey    *string  // the cover that the KOL has given the folder
 	Live, Draft *Version // what users see, and what the KOL has saved since. At least one of them is there
 	SentAt      *time.Time
 	Reason      *string
@@ -70,7 +111,7 @@ type Post struct {
 	PublishedAt *time.Time
 	PinnedAt    uint64
 	CreatedAt   time.Time
-	Videos      []State
+	Videos      []State // in the KOL's order
 }
 
 // W is the version that the KOL saved last.
@@ -113,6 +154,17 @@ func (p *Post) video(id uint64) *State {
 	return &p.Videos[i]
 }
 
+// First is the video whose cover the folder has as long as the KOL has given it none of its own (rule 33). Before a video has
+// passed it is the first that could: that is how the folder will look. The zero State when there is none.
+func (p *Post) First() State {
+	for _, status := range []int{VideoPassed, VideoFresh} {
+		if i := slices.IndexFunc(p.Videos, func(v State) bool { return v.Status == status }); i >= 0 {
+			return p.Videos[i]
+		}
+	}
+	return State{}
+}
+
 // Submission answers the four questions that decide whether a post can be sent in and whether it can be judged.
 type Submission struct {
 	Uploading  bool // something still is
@@ -129,7 +181,7 @@ func (p *Post) Submission() Submission {
 		Processing: w.Status == Processing || p.Count(VideoProcessing) > 0,
 		Nothing:    p.Draft == nil && p.DownReason == nil && p.Count(VideoProcessing, VideoFresh) == 0,
 	}
-	if p.Live == nil {
+	if p.Live == nil && p.Kind != Plain {
 		s.Nothing = p.Count(VideoProcessing, VideoPassed, VideoFresh) == 0
 	}
 	return s

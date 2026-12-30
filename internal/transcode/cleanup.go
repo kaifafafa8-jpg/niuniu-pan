@@ -116,8 +116,8 @@ func (w *Worker) removeLocalLeftovers(ctx context.Context) error {
 }
 
 // sweepOrphans removes stored objects older than 24h that no database row accounts for: segments of a
-// video that is gone, failed or never uploaded, avatar files that are not the KOL's current one, cover
-// files that are not the video's current one, and files of posts that no version names.
+// video that is gone, failed or never uploaded, pictures that are not the current one of their place, and files of posts that
+// no version names.
 // Guard rails (contract): only objects older than 24h; above maxOrphans objects nothing is deleted and an
 // alert is logged; with DeleteOrphans off it only logs what it would delete.
 func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
@@ -125,22 +125,20 @@ func (w *Worker) sweepOrphans(ctx context.Context, cutoff time.Time) error {
 	if err != nil {
 		return err
 	}
-	avatarKeys, err := w.orphanAvatars(ctx, cutoff)
+	staticKeys, err := w.orphanPosts(ctx, cutoff)
 	if err != nil {
 		return err
 	}
-	coverKeys, err := w.orphanCovers(ctx, cutoff)
-	if err != nil {
-		return err
+	counts := []any{"segments", len(videoKeys), "posts/", len(staticKeys)}
+	for _, p := range []place{avatars, covers, fronts, pictures} {
+		keys, err := w.orphansOf(ctx, p, cutoff)
+		if err != nil {
+			return err
+		}
+		staticKeys, counts = append(staticKeys, keys...), append(counts, p.prefix, len(keys))
 	}
-	postKeys, err := w.orphanPosts(ctx, cutoff)
-	if err != nil {
-		return err
-	}
-	staticKeys := append(append(avatarKeys, coverKeys...), postKeys...)
-	if n := len(videoKeys) + len(staticKeys); n > maxOrphans {
-		slog.Error("ALERT orphan sweep aborted: too many orphan objects, check for a bug before deleting anything",
-			"segments", len(videoKeys), "avatars", len(avatarKeys), "covers", len(coverKeys), "post_media", len(postKeys), "cap", maxOrphans)
+	if len(videoKeys)+len(staticKeys) > maxOrphans {
+		slog.Error("ALERT orphan sweep aborted: too many orphan objects, check for a bug before deleting anything", append(counts, "cap", maxOrphans)...)
 		return nil
 	}
 	for _, key := range append(append([]string{}, videoKeys...), staticKeys...) {
@@ -255,51 +253,24 @@ func hasKey(m map[uint64]bool, k uint64) bool {
 	return ok
 }
 
-// orphanAvatars lists old avatar files that are not their KOL's current avatar.
-func (w *Worker) orphanAvatars(ctx context.Context, cutoff time.Time) ([]string, error) {
-	byKol := map[uint64][]string{}
-	err := w.Static.List(ctx, "kols/", func(o media.Object) error {
-		if id, ok := idAfter(o.Key, "kols/"); ok && o.Modified.Before(cutoff) {
-			byKol[id] = append(byKol[id], o.Key)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	current, err := w.st.avatarKeys(ctx, mapKeys(byKol))
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for id, keys := range byKol {
-		for _, key := range keys {
-			if cur, ok := current[id]; !ok || cur == "" || key != media.AvatarObject(id, cur) {
-				out = append(out, key)
-			}
-		}
-	}
-	return out, nil
-}
-
-// orphanCovers lists old cover files that are not their video's current cover, including every cover of
-// a video that is gone. Keys with no video id are left alone.
-func (w *Worker) orphanCovers(ctx context.Context, cutoff time.Time) ([]string, error) {
-	return orphansByPage(ctx, w.Static, "covers/", cutoff, func(page []media.Object) ([]string, error) {
+// orphansOf lists the old files of a place that their row does not name (any more), including every file of a row that is
+// gone. Keys with no id are left alone.
+func (w *Worker) orphansOf(ctx context.Context, p place, cutoff time.Time) ([]string, error) {
+	return orphansByPage(ctx, w.Static, p.prefix, cutoff, func(page []media.Object) ([]string, error) {
 		var ids []uint64
 		for _, o := range page {
-			if id, ok := idAfter(o.Key, "covers/"); ok {
+			if id, ok := idAfter(o.Key, p.prefix); ok {
 				ids = append(ids, id)
 			}
 		}
-		current, err := w.st.coverKeys(ctx, ids)
+		current, err := w.st.names(ctx, p, ids)
 		if err != nil {
 			return nil, err
 		}
 		var out []string
 		for _, o := range page {
-			id, ok := idAfter(o.Key, "covers/")
-			if cur := current[id]; ok && (cur == "" || o.Key != media.CoverObject(id, cur)) {
+			id, ok := idAfter(o.Key, p.prefix)
+			if key := current[id]; ok && (key == "" || o.Key != p.object(id, key)) {
 				out = append(out, o.Key)
 			}
 		}

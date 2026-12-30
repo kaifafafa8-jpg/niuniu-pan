@@ -50,6 +50,7 @@ REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
 GRANT SELECT, UPDATE ON niuniu.versions TO worker;
 GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
+GRANT SELECT (id, front_key), UPDATE (front_key) ON niuniu.posts TO worker;   -- 只换文件夹的封面，读不到等级、价格和审核原因
 ```
 
 ### 静态桶和 static（阿里云）

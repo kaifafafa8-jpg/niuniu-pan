@@ -6,6 +6,7 @@
 //	admin staff start --account A
 //	admin user extend --id ID --days N
 //	admin user set-expiry --id ID --at 2026-12-31T00:00:00Z
+//	admin user give --id ID --post ID             (the folder of a paid post)
 //	admin user ban --id ID
 //	admin user unban --id ID
 //	admin user reset-recovery --id ID
@@ -60,7 +61,7 @@ func openDB(dsn string) (*sql.DB, error) {
 // maxDays keeps the expiry inside DATETIME; no real grant comes close.
 const maxDays = 36500
 
-var errUsage = errors.New("usage: admin staff create|reset|stop|start, admin user extend|set-expiry|ban|unban|reset-recovery, admin domain show|set (see source header)")
+var errUsage = errors.New("usage: admin staff create|reset|stop|start, admin user extend|set-expiry|give|ban|unban|reset-recovery, admin domain show|set (see source header)")
 
 func run(ctx context.Context, args []string, stdout io.Writer, db *sql.DB, now func() time.Time) error {
 	if len(args) < 2 {
@@ -101,6 +102,16 @@ func run(ctx context.Context, args []string, stdout io.Writer, db *sql.DB, now f
 			return errors.New("--at must be RFC 3339, e.g. 2026-12-31T00:00:00Z")
 		}
 		return report(stdout, (&user.Store{DB: db}).SetExpiry(ctx, *id, t), "expiry set")
+	case "user give":
+		postID := fs.Uint64("post", 0, "")
+		if err := parse(fs, args[2:], id); err != nil {
+			return err
+		}
+		err := (&user.Store{DB: db}).Give(ctx, *id, *postID, now())
+		if errors.Is(err, user.ErrHas) {
+			return report(stdout, nil, "nothing changed: "+err.Error())
+		}
+		return report(stdout, err, "given")
 	case "user ban", "user unban":
 		if err := parse(fs, args[2:], id); err != nil {
 			return err

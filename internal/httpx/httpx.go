@@ -92,8 +92,8 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 }
 
 // DecodeLargeJSON is DecodeJSON for the large bodies (32KB): a new or edited post, whose 2000 characters of text JSON may
-// escape to 12 bytes each (a \uXXXX surrogate pair), the order of a folder's videos, about 10 bytes each, and a verdict
-// with videos refused on their own.
+// escape to 12 bytes each (a \uXXXX surrogate pair), the order of a folder's videos or of paid posts, about 10 bytes each,
+// and a verdict with videos refused on their own.
 func DecodeLargeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return decodeJSON(w, r, v, 32<<10)
 }

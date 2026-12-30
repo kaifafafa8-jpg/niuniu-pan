@@ -33,8 +33,8 @@ const (
 	rowQueued    = 2
 )
 
-// store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos and versions, and two columns of kols
-// (contract "转码机安全" 5), so nothing here inserts or deletes.
+// store is the transcoder's SQL. Its database account may only SELECT and UPDATE videos and versions, and two columns each of
+// kols and posts (contract "转码机安全" 5), so nothing here inserts or deletes.
 type store struct{ db *sql.DB }
 
 // videoStatus is 0 when the video does not exist.
@@ -113,40 +113,57 @@ func (s *store) ids(ctx context.Context, q string, args ...any) ([]uint64, error
 	return out, rows.Err()
 }
 
-// avatarKey reports whether the KOL exists and its current avatar key (nil when none).
-func (s *store) avatarKey(ctx context.Context, kolID uint64) (bool, *string, error) {
-	var key *string
-	err := s.db.QueryRowContext(ctx, `SELECT avatar_key FROM kols WHERE id = ?`, kolID).Scan(&key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil, nil
-	}
-	return err == nil, key, err
+// A place is a column that names one file of its row until another takes its place. Whatever else lies under the prefix, in
+// the static bucket, is an orphan.
+type place struct {
+	prefix        string // the id of the row follows
+	object        func(id uint64, key string) string
+	secret        func(master []byte, id uint64) []byte // the key that seals the file
+	table, column string
+	where         string // when the row takes a new one
 }
 
-func (s *store) setAvatarKey(ctx context.Context, kolID uint64, key string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE kols SET avatar_key = ? WHERE id = ?`, key, kolID)
-	return err
+var (
+	avatars  = place{"kols/", media.AvatarObject, media.AvatarKey, "kols", "avatar_key", ""}
+	covers   = place{"covers/", media.CoverObject, media.CoverKey, "videos", "cover_key", " AND status <> 6"} // videoRefused
+	fronts   = place{"fronts/", media.FrontObject, media.PostKey, "posts", "front_key", ""}
+	pictures = place{"pictures/", media.PictureObject, media.CoverKey, "videos", "picture->>'$.key'", ""} // written once, by finishPicture
+)
+
+// name puts a new file into its place; false means that the row is gone or does not take one any more.
+func (s *store) name(ctx context.Context, p place, id uint64, key string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE `+p.table+` SET `+p.column+` = ? WHERE id = ?`+p.where, key, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
-// switchCover sets a video's cover key and returns the one it replaced; found is false when the video is
-// gone or was refused. The read and the write share a row lock, so the old key returned is the one actually replaced.
-func (s *store) switchCover(ctx context.Context, videoID uint64, key string) (old *string, found bool, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, false, err
+// names returns what each existing row has in this place ("" when nothing); absent ids are missing from the map.
+func (s *store) names(ctx context.Context, p place, ids []uint64) (map[uint64]string, error) {
+	out := map[uint64]string{}
+	for len(ids) > 0 {
+		n := min(len(ids), 500)
+		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(`+p.column+`, '') FROM `+p.table+` WHERE id IN (`+placeholders(n)+`)`, anys(ids[:n])...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id uint64
+			var key string
+			if err := rows.Scan(&id, &key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = key
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
 	}
-	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `SELECT cover_key FROM videos WHERE id = ? AND status <> ? FOR UPDATE`, videoID, videoRefused).Scan(&old)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE videos SET cover_key = ? WHERE id = ?`, key, videoID); err != nil {
-		return nil, false, err
-	}
-	return old, true, tx.Commit()
+	return out, nil
 }
 
 // expireUploads fails videos and versions that began to wait for their files at before or earlier. It reads
@@ -205,11 +222,6 @@ func (s *store) statuses(ctx context.Context, table string, ids []uint64) (map[u
 	return out, nil
 }
 
-// avatarKeys returns the current avatar key of each existing KOL ("" when none).
-func (s *store) avatarKeys(ctx context.Context, ids []uint64) (map[uint64]string, error) {
-	return s.keys(ctx, `SELECT id, COALESCE(avatar_key, '') FROM kols WHERE id IN `, ids)
-}
-
 // postFiles returns the objects that the versions of these posts name.
 func (s *store) postFiles(ctx context.Context, ids []uint64) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -231,37 +243,6 @@ func (s *store) postFiles(ctx context.Context, ids []uint64) (map[string]bool, e
 					out[object] = true
 				}
 			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		ids = ids[n:]
-	}
-	return out, nil
-}
-
-// coverKeys returns the current cover key of each existing video ("" when none).
-func (s *store) coverKeys(ctx context.Context, ids []uint64) (map[uint64]string, error) {
-	return s.keys(ctx, `SELECT id, COALESCE(cover_key, '') FROM videos WHERE id IN `, ids)
-}
-
-// keys runs q, a query of (id, key) ending in "IN ", over ids in batches; absent ids are missing from the map.
-func (s *store) keys(ctx context.Context, q string, ids []uint64) (map[uint64]string, error) {
-	out := map[uint64]string{}
-	for len(ids) > 0 {
-		n := min(len(ids), 500)
-		rows, err := s.db.QueryContext(ctx, q+`(`+placeholders(n)+`)`, anys(ids[:n])...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id uint64
-			var key string
-			if err := rows.Scan(&id, &key); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[id] = key
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err

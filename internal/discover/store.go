@@ -5,10 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 )
 
 // FeedRow is a post that users see, with what its JSON needs of its KOL.
@@ -16,22 +18,27 @@ type FeedRow struct {
 	ID, KolID           uint64
 	KolName, FolderName string
 	AvatarKey           *string
+	Kind                post.Kind
+	FolderMedia         post.Media
+	Price               *int
+	Count               int // of the videos that users can see
 	Text                string
 	MediaType           int
 	Media               media.Files
-	PublishedAt, RankAt time.Time
-	PinnedAt            uint64 // Unix microseconds, 0 when not pinned
+	PublishedAt         time.Time
+	RankAt              *time.Time // nil: not in the feed of everyone
+	PinnedAt, Shelf     uint64     // Unix microseconds; PinnedAt is 0 when not pinned
 	Grade               int
 }
 
 type Store struct{ DB *sql.DB }
 
-// Cursor is the sort key of the last post of the previous page. PinnedAt counts only in one KOL's feed; At is
-// rank_at in the feed of everyone, published_at in the others.
+// Cursor is the sort key of the last post of the previous page. PinnedAt counts only in one KOL's feed, Shelf in that of his
+// paid posts, which has no At; At is rank_at in the feed of everyone, published_at in the others.
 type Cursor struct {
-	PinnedAt uint64
-	At       time.Time
-	ID       uint64
+	PinnedAt, Shelf uint64
+	At              time.Time
+	ID              uint64
 }
 
 // shown is rule 2: a post is in discover and on its KOL's page while it is online, its KOL has not hidden it, and no admin
@@ -45,23 +52,40 @@ const (
 	olderPost = `(p.published_at < ? OR (p.published_at = ? AND p.id < ?))`
 )
 
-// Feed lists the posts that users see: everyone's by rank_at, which is the publish time plus what the grade is worth, one KOL's
-// newest first. That one starts with the KOL's pinned posts, the last pinned on top; pinned or not, they are in one
-// order, which is idx_kol_feed read backwards.
-func (s *Store) Feed(ctx context.Context, kolID uint64, after *Cursor, limit int) ([]FeedRow, error) {
+// Feed lists the posts that users see. Everyone's go by rank_at, which is the publish time plus what the grade is worth, and
+// without one a post is not in it (rule 26). One KOL's, all of them or one kind, go by the publish time, but begin with those
+// he has pinned, the last pinned on top; pinned or not, they are in one order, which is idx_kol_feed read backwards. Only
+// his paid ones by themselves are in an order of his own (rule 32).
+func (s *Store) Feed(ctx context.Context, kolID uint64, kind post.Kind, after *Cursor, limit int) ([]FeedRow, error) {
 	from, args := `posts p WHERE `+shown, []any{}
-	order, older := `p.rank_at DESC, p.id DESC`, `(p.rank_at < ? OR (p.rank_at = ? AND p.id < ?))`
 	if kolID != 0 {
 		from += ` AND p.kol_id = ?`
 		args = append(args, kolID)
-		order, older = `p.pinned_at DESC, `+newest, `(p.pinned_at < ? OR (p.pinned_at = ? AND `+olderPost+`))`
+	} else {
+		from += ` AND p.rank_at IS NOT NULL`
 	}
-	if after != nil {
-		if kolID != 0 {
-			args = append(args, after.PinnedAt, after.PinnedAt)
-		}
+	if kind != 0 {
+		from += ` AND p.kind = ?`
+		args = append(args, kind)
+	}
+	first := after == nil
+	if first {
+		after = &Cursor{}
+	}
+	var order, older string
+	var last []any
+	switch {
+	case kolID == 0:
+		order, older, last = `p.rank_at DESC, p.id DESC`, `(p.rank_at < ? OR (p.rank_at = ? AND p.id < ?))`, []any{after.At, after.At, after.ID}
+	case kind == post.Paid:
+		order, older, last = `p.shelf DESC, p.id DESC`, `(p.shelf < ? OR (p.shelf = ? AND p.id < ?))`, []any{after.Shelf, after.Shelf, after.ID}
+	default:
+		order, older = `p.pinned_at DESC, `+newest, `(p.pinned_at < ? OR (p.pinned_at = ? AND `+olderPost+`))`
+		last = []any{after.PinnedAt, after.PinnedAt, after.At, after.At, after.ID}
+	}
+	if !first {
 		from += ` AND ` + older
-		args = append(args, after.At, after.At, after.ID)
+		args = append(args, last...)
 	}
 	return s.page(ctx, from, order, args, limit)
 }
@@ -81,7 +105,9 @@ func (s *Store) FollowingFeed(ctx context.Context, userID uint64, after *Cursor,
 // page reads one page of a feed. Its ids are picked first, in an index alone. Joined in the same step, MySQL
 // reads and sorts every post when there are few KOLs, or for a user who follows many.
 func (s *Store) page(ctx context.Context, from, order string, args []any, limit int) ([]FeedRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT p.id, p.kol_id, k.name, k.avatar_key, p.folder_name, v.text, v.media_type, v.media, p.published_at, p.rank_at, p.pinned_at, p.grade
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.id, p.kol_id, k.name, k.avatar_key, p.kind, p.folder_media, p.price,
+			(SELECT COUNT(*) FROM videos WHERE post_id = p.id AND status = 3),
+			p.folder_name, v.text, v.media_type, v.media, p.published_at, p.rank_at, p.pinned_at, p.shelf, p.grade
 		FROM posts p JOIN kols k ON k.id = p.kol_id JOIN versions v ON v.id = p.live_id
 		JOIN (SELECT p.id FROM `+from+` ORDER BY `+order+` LIMIT ?) page ON page.id = p.id ORDER BY `+order, append(args, limit)...)
 	if err != nil {
@@ -91,13 +117,33 @@ func (s *Store) page(ctx context.Context, from, order string, args []any, limit 
 	out := []FeedRow{}
 	for rows.Next() {
 		var p FeedRow
-		err := rows.Scan(&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.FolderName, &p.Text, &p.MediaType, &p.Media, &p.PublishedAt, &p.RankAt, &p.PinnedAt, &p.Grade)
+		err := rows.Scan(&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.Kind, &p.FolderMedia, &p.Price, &p.Count,
+			&p.FolderName, &p.Text, &p.MediaType, &p.Media, &p.PublishedAt, &p.RankAt, &p.PinnedAt, &p.Shelf, &p.Grade)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// Owned says which of these posts' folders a user has in 网盘, saved or bought.
+func (s *Store) Owned(ctx context.Context, userID uint64, posts []FeedRow) (map[uint64]bool, error) {
+	owned := map[uint64]bool{}
+	if userID == 0 || len(posts) == 0 {
+		return owned, nil
+	}
+	args := []any{userID}
+	for _, p := range posts {
+		args = append(args, p.ID)
+	}
+	of := ` WHERE user_id = ? AND post_id IN (?` + strings.Repeat(`, ?`, len(posts)-1) + `)`
+	rows, err := post.Each(ctx, s.DB, `SELECT post_id FROM user_saves`+of+` UNION ALL SELECT post_id FROM purchases`+of, append(args, args...),
+		func(rows *sql.Rows, id *uint64) error { return rows.Scan(id) })
+	for _, id := range rows {
+		owned[*id] = true
+	}
+	return owned, err
 }
 
 type followRow struct {
@@ -137,6 +183,7 @@ type kolPage struct {
 	AvatarKey *string
 	Fans      uint64
 	Followed  bool
+	Kinds     []post.Kind // of the posts that users see
 }
 
 // Kol is a KOL's public page. fans = fans_base + live follow count (data rule 1); followed is false for
@@ -149,6 +196,15 @@ func (s *Store) Kol(ctx context.Context, kolID, userID uint64) (*kolPage, error)
 		 FROM kols k WHERE id = ?`, userID, kolID).Scan(&k.ID, &k.Name, &k.Bio, &k.AvatarKey, &k.Fans, &k.Followed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, httpx.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	kinds, err := post.Each(ctx, s.DB, `SELECT DISTINCT p.kind FROM posts p WHERE p.kol_id = ? AND `+shown+` ORDER BY p.kind`, []any{kolID},
+		func(rows *sql.Rows, kind *post.Kind) error { return rows.Scan(kind) })
+	k.Kinds = []post.Kind{}
+	for _, kind := range kinds {
+		k.Kinds = append(k.Kinds, *kind)
 	}
 	return &k, err
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -34,17 +35,18 @@ type Queryer interface {
 
 // Load reads posts, each with all that the rules need, in one statement. where goes on with the order, if there is one.
 func Load(ctx context.Context, q Queryer, where string, args ...any) ([]*Post, error) {
-	return Each(ctx, q, `SELECT p.id, p.kol_id, k.name, k.avatar_key, k.stopped, k.hide_posts, p.folder_name, p.sent_at, p.reason, p.down_reason, p.hidden,
+	return Each(ctx, q, `SELECT p.id, p.kol_id, k.name, k.avatar_key, k.stopped, k.hide_posts, p.kind, p.folder_media, p.folder_name, p.price, p.front_key, p.sent_at, p.reason, p.down_reason, p.hidden,
 			p.grade, p.published_at, p.pinned_at, p.created_at,
-			(SELECT JSON_ARRAYAGG(JSON_ARRAY(v.id, v.status, v.ready_at IS NOT NULL)) FROM videos v WHERE v.post_id = p.id),
+			(SELECT JSON_ARRAYAGG(JSON_ARRAY(v.id, v.status, v.ready_at IS NOT NULL, v.position, v.cover_key)) FROM videos v WHERE v.post_id = p.id),
 			l.id, l.status, l.text, l.media_type, l.media, l.created_at, d.id, d.status, d.text, d.media_type, d.media, d.created_at
 		FROM posts p JOIN kols k ON k.id = p.kol_id LEFT JOIN versions l ON l.id = p.live_id LEFT JOIN versions d ON d.id = p.draft_id
 		WHERE `+where, args, func(rows *sql.Rows, p *Post) error {
 		var live, draft nullVersion
-		fields := []any{&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.Stopped, &p.HidePosts, &p.FolderName, &p.SentAt, &p.Reason, &p.DownReason,
-			&p.Hidden, &p.Grade, &p.PublishedAt, &p.PinnedAt, &p.CreatedAt, fromJSON{&p.Videos}}
+		fields := []any{&p.ID, &p.KolID, &p.KolName, &p.AvatarKey, &p.Stopped, &p.HidePosts, &p.Kind, &p.FolderMedia, &p.FolderName, &p.Price, &p.FrontKey, &p.SentAt, &p.Reason, &p.DownReason,
+			&p.Hidden, &p.Grade, &p.PublishedAt, &p.PinnedAt, &p.CreatedAt, JSON{&p.Videos}}
 		err := rows.Scan(append(append(fields, live.fields()...), draft.fields()...)...)
 		p.Live, p.Draft = live.version(), draft.version()
+		slices.SortFunc(p.Videos, func(a, b State) int { return cmp.Or(cmp.Compare(a.Position, b.Position), cmp.Compare(a.ID, b.ID)) })
 		return err
 	})
 }
@@ -69,14 +71,14 @@ func (n *nullVersion) version() *Version {
 	return &Version{ID: n.id.V, Status: n.status.V, Text: n.text.V, MediaType: n.mediaType.V, Media: n.media, CreatedAt: n.createdAt.Time}
 }
 
-// fromJSON is where Scan puts a JSON column: into a value, which stays as it is when the column is NULL.
-type fromJSON struct{ to any }
+// JSON is where Scan puts a JSON column: into a value, which stays as it is when the column is NULL.
+type JSON struct{ To any }
 
-func (j fromJSON) Scan(src any) error {
+func (j JSON) Scan(src any) error {
 	if src == nil {
 		return nil
 	}
-	return json.Unmarshal(src.([]byte), j.to)
+	return json.Unmarshal(src.([]byte), j.To)
 }
 
 // Each reads the rows of a query, each into a T.
@@ -113,6 +115,28 @@ func One(ctx context.Context, q Queryer, id, kolID uint64) (*Post, error) {
 	return first(Load(ctx, q, `p.id = ? AND ? IN (0, p.kol_id)`, id, kolID))
 }
 
+// OfVideo is the post that a video of this KOL is in, with what the rules need of the video.
+func OfVideo(ctx context.Context, q Queryer, videoID, kolID uint64) (*Post, *State, error) {
+	p, err := first(Load(ctx, q, `p.id = (SELECT post_id FROM videos WHERE id = ?) AND p.kol_id = ?`, videoID, kolID))
+	if err != nil {
+		return nil, nil, err
+	}
+	return p, p.video(videoID), nil
+}
+
+// Newest is the time of the video in a folder that users could see last (rule 4), 1970 when they can see none.
+func Newest(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, id uint64) (time.Time, error) {
+	var t sql.NullTime
+	err := q.QueryRowContext(ctx, `SELECT MAX(v.ready_at) FROM videos v JOIN posts p ON p.id = v.post_id WHERE v.post_id = ? AND v.status = 3 AND p.online = TRUE`,
+		id).Scan(&t)
+	if !t.Valid {
+		t.Time = time.Unix(0, 0).UTC()
+	}
+	return t.Time, err
+}
+
 // Video is a video with all that a back office shows of it.
 type Video struct {
 	ID          uint64
@@ -123,13 +147,14 @@ type Video struct {
 	SizeBytes   uint64
 	DurationSec *uint32
 	CoverKey    *string
+	Picture     *media.File // of a folder of pictures, once it is processed
 	CreatedAt   time.Time
 }
 
 func Videos(ctx context.Context, q Queryer, where string, args ...any) ([]*Video, error) {
-	return Each(ctx, q, `SELECT id, position, title, status, reason, size_bytes, duration_sec, cover_key, created_at FROM videos WHERE `+where, args,
+	return Each(ctx, q, `SELECT id, position, title, status, reason, size_bytes, duration_sec, cover_key, picture, created_at FROM videos WHERE `+where, args,
 		func(rows *sql.Rows, v *Video) error {
-			return rows.Scan(&v.ID, &v.Position, &v.Title, &v.Status, &v.Reason, &v.SizeBytes, &v.DurationSec, &v.CoverKey, &v.CreatedAt)
+			return rows.Scan(&v.ID, &v.Position, &v.Title, &v.Status, &v.Reason, &v.SizeBytes, &v.DurationSec, &v.CoverKey, JSON{&v.Picture}, &v.CreatedAt)
 		})
 }
 
@@ -144,7 +169,7 @@ func Last(ctx context.Context, q Queryer, postID uint64, standing bool) (*Verdic
 		FROM verdicts v JOIN staff s ON s.id = v.staff_id
 		WHERE v.post_id = ? AND v.action = ? AND NOT (? AND v.undone_at IS NOT NULL) ORDER BY v.id DESC LIMIT 1`, []any{postID, ActionJudge, standing},
 		func(rows *sql.Rows, v *Verdict) error {
-			return rows.Scan(&v.ID, &v.By, &v.Grade, &v.Reason, &v.Text, &v.MediaType, fromJSON{&v.Media}, fromJSON{&v.Videos}, &v.SentAt, &v.Stamp, &v.UndoneAt, &v.CreatedAt)
+			return rows.Scan(&v.ID, &v.By, &v.Grade, &v.Reason, &v.Text, &v.MediaType, JSON{&v.Media}, JSON{&v.Videos}, &v.SentAt, &v.Stamp, &v.UndoneAt, &v.CreatedAt)
 		})
 	if err != nil || len(rows) == 0 {
 		return nil, err
@@ -278,6 +303,9 @@ func (s *Store) clean(before, after *Post) {
 			videos = append(videos, v.ID)
 		}
 	}
+	if after == nil && before.FrontKey != nil {
+		objects = append(objects, media.FrontObject(before.ID, *before.FrontKey))
+	}
 	if len(objects)+len(videos) == 0 {
 		return
 	}
@@ -286,7 +314,11 @@ func (s *Store) clean(before, after *Post) {
 		defer cancel()
 		err := media.DeleteKeys(ctx, s.Static, objects)
 		for _, id := range videos {
-			err = errors.Join(err, media.DeletePrefix(ctx, s.Films, media.VideoPrefix(id)), media.DeletePrefix(ctx, s.Static, media.CoverPrefix(id)))
+			own, bucket := media.VideoPrefix(id), s.Films
+			if before.FolderMedia == OfPictures {
+				own, bucket = media.PicturePrefix(id), s.Static
+			}
+			err = errors.Join(err, media.DeletePrefix(ctx, bucket, own), media.DeletePrefix(ctx, s.Static, media.CoverPrefix(id)))
 		}
 		if err != nil {
 			slog.Error("delete files (the daily sweep retries)", "post_id", before.ID, "err", err.Error())
@@ -312,15 +344,24 @@ func (w *writer) saveDraft(postID uint64, c Content) {
 	w.exec(`UPDATE posts SET draft_id = ? WHERE id = ?`, draft, postID)
 }
 
+// New is what a post is besides its content.
+type New struct {
+	Kind        Kind
+	FolderMedia Media
+	FolderName  string
+	Price       *int
+}
+
 // Create is K1. key is the page's: the post that already goes by it is the answer to a request that came twice.
-func (s *Store) Create(ctx context.Context, kolID uint64, key, folderName string, c Content) (*Post, error) {
+func (s *Store) Create(ctx context.Context, kolID uint64, key string, n New, c Content) (*Post, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	w := &writer{Tx: tx, ctx: ctx, now: s.Now().UTC().Truncate(time.Microsecond)}
-	id := w.insert(`INSERT INTO posts (kol_id, client_key, folder_name, created_at) VALUES (?, ?, ?, ?)`, kolID, key, folderName, w.second())
+	id := w.insert(`INSERT INTO posts (kol_id, client_key, kind, folder_media, folder_name, price, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		kolID, key, n.Kind, n.FolderMedia, n.FolderName, n.Price, w.second())
 	var me *mysql.MySQLError
 	if errors.As(w.err, &me) && me.Number == 1062 {
 		tx.Rollback()
@@ -433,18 +474,75 @@ func (s *Store) SetPinned(ctx context.Context, kolID, id uint64, pinned bool) (*
 	})
 }
 
-// Rename is K9, the name of the folder.
-func (s *Store) Rename(ctx context.Context, kolID, id uint64, folderName string) (*Post, error) {
+// Change is K9 and K13, the name of the folder and its price; what is nil stays.
+func (s *Store) Change(ctx context.Context, kolID, id uint64, folderName *string, price *int) (*Post, error) {
 	return s.write(ctx, id, kolID, func(w *writer, p *Post) error {
-		w.exec(`UPDATE posts SET folder_name = ? WHERE id = ?`, folderName, id)
+		if folderName != nil && p.Kind == Plain || price != nil && p.Kind != Paid {
+			return httpx.ErrInvalidState
+		}
+		w.exec(`UPDATE posts SET folder_name = COALESCE(?, folder_name), price = COALESCE(?, price) WHERE id = ?`, folderName, price, id)
 		return nil
 	})
 }
 
+// Shelf are the paid posts of a KOL that he has not hidden, in the order of his page (rule 32).
+func Shelf(ctx context.Context, q Queryer, kolID uint64) ([]*Post, error) {
+	return Load(ctx, q, `p.kol_id = ? AND p.kind = ? AND p.listed = TRUE ORDER BY p.shelf DESC, p.id DESC`, kolID, Paid)
+}
+
+// SetShelf is K14. ids must be exactly the posts of Shelf: else the page is out of date. They trade the places that they
+// have among themselves, so what goes online later is still above all of them.
+func (s *Store) SetShelf(ctx context.Context, kolID uint64, ids []uint64) error {
+	places := func(q Queryer) (places []uint64, err error) {
+		rows, err := Each(ctx, q, `SELECT id, shelf FROM posts WHERE kol_id = ? AND kind = ? AND listed = TRUE ORDER BY shelf DESC, id DESC`, []any{kolID, Paid},
+			func(rows *sql.Rows, r *[2]uint64) error { return rows.Scan(&r[0], &r[1]) })
+		there := []uint64{}
+		for _, r := range rows {
+			there, places = append(there, r[0]), append(places, r[1])
+		}
+		slices.Sort(there)
+		if err == nil && !slices.Equal(there, slices.Sorted(slices.Values(ids))) {
+			err = httpx.ErrInvalidState
+		}
+		return places, err
+	}
+	if _, err := places(s.DB); err != nil || len(ids) == 0 { // before the lock too: it must not take posts of others
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	w := &writer{Tx: tx, ctx: ctx}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	// As in lock; by id, so that two of these cannot wait for each other.
+	if w.exec(`SELECT id FROM posts FORCE INDEX (PRIMARY) WHERE id IN (?`+strings.Repeat(`, ?`, len(ids)-1)+`) ORDER BY id FOR UPDATE`, args...); w.err != nil {
+		return w.err
+	}
+	shelf, err := places(tx)
+	if err != nil {
+		return err
+	}
+	for i, id := range ids {
+		w.exec(`UPDATE posts SET shelf = ? WHERE id = ?`, shelf[i], id)
+	}
+	if w.err != nil {
+		return w.err
+	}
+	return tx.Commit()
+}
+
+// MaxPicture is the size of a picture as uploaded, in a post and in a folder.
+const MaxPicture = 20 << 20
+
 // AddVideo is K10. key is as in Create, and asked for first: the answer to a request that came twice does not depend on
 // what the KOL did in between.
-func (s *Store) AddVideo(ctx context.Context, kolID, id uint64, key, title string, size uint64) (video *Video, err error) {
-	_, err = s.write(ctx, id, kolID, func(w *writer, p *Post) error {
+func (s *Store) AddVideo(ctx context.Context, kolID, id uint64, key, title string, size uint64) (p *Post, video *Video, err error) {
+	p, err = s.write(ctx, id, kolID, func(w *writer, p *Post) error {
 		same, err := Videos(ctx, w, `post_id = ? AND client_key = ?`, id, key)
 		if err != nil {
 			return err
@@ -453,8 +551,11 @@ func (s *Store) AddVideo(ctx context.Context, kolID, id uint64, key, title strin
 			video = same[0]
 			return nil
 		}
-		if p.SentAt != nil {
+		if p.SentAt != nil || p.Kind == Plain {
 			return httpx.ErrInvalidState
+		}
+		if p.FolderMedia == OfPictures && size > MaxPicture {
+			return httpx.InvalidArgument("size_bytes")
 		}
 		var last uint32 // read on its own: inside the INSERT, it would lock what it reads
 		if err := w.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM videos WHERE post_id = ?`, id).Scan(&last); err != nil {
@@ -465,7 +566,7 @@ func (s *Store) AddVideo(ctx context.Context, kolID, id uint64, key, title strin
 			id, p.KolID, key, title, video.Status, size, video.Position, video.CreatedAt)
 		return nil
 	})
-	return video, err
+	return p, video, err
 }
 
 // writeVideo is write for a video, whose post never changes and may be read before the lock; the video may be gone after it.
@@ -582,7 +683,7 @@ func (s *Store) Judge(ctx context.Context, staffID, id uint64, stamp []byte, gra
 			}
 			seen = append(seen, one)
 		}
-		if marked < len(marks) || grade > 0 && p.Live == nil && left == 0 {
+		if marked < len(marks) || grade > 0 && p.Live == nil && p.Kind != Plain && left == 0 {
 			return httpx.ErrInvalidState
 		}
 		if grade > 0 {
@@ -596,7 +697,7 @@ func (s *Store) Judge(ctx context.Context, staffID, id uint64, stamp []byte, gra
 			what += "（" + *reason + "）"
 		}
 		if marked > 0 {
-			what += fmt.Sprintf("，其中 %d 个视频不通过", marked)
+			what += fmt.Sprintf("，其中 %d 个%s不通过", marked, map[Media]string{OfVideos: "视频", OfPictures: "图片"}[p.FolderMedia])
 		}
 		w.log(staffID, what)
 		return nil
@@ -605,14 +706,14 @@ func (s *Store) Judge(ctx context.Context, staffID, id uint64, stamp []byte, gra
 }
 
 // pass puts what the KOL saved last online. The publish time is that of the click that led here, but only new videos move
-// it once there is one (rule 18).
+// it once there is one (rule 18). A paid post begins at the top of its KOL's shelf (rule 32).
 func (w *writer) pass(p *Post, grade int, newVideos bool) {
 	at := p.PublishedAt
 	if at == nil || newVideos {
 		at = p.SentAt
 	}
-	w.exec(`UPDATE posts SET sent_at = NULL, reason = NULL, down_reason = NULL, live_id = ?, draft_id = NULL, grade = ?, published_at = ? WHERE id = ?`,
-		p.W().ID, grade, at, p.ID)
+	w.exec(`UPDATE posts SET sent_at = NULL, reason = NULL, down_reason = NULL, live_id = ?, draft_id = NULL, grade = ?, published_at = ?, shelf = IF(?, ?, shelf) WHERE id = ?`,
+		p.W().ID, grade, at, p.Kind == Paid && p.Live == nil, w.now.UnixMicro(), p.ID)
 	if p.Live != nil && p.Draft != nil {
 		w.exec(`DELETE FROM versions WHERE id = ?`, p.Live.ID)
 	}
@@ -632,12 +733,18 @@ func (w *writer) record(p *Post, staffID uint64, action int, grade *int, reason 
 	} else if p.Live != nil {
 		about = p.Live
 	}
-	w.exec(`INSERT INTO verdicts (post_id, kol_id, staff_id, action, grade, reason, text, videos, media_type, media, sent_at, stamp, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.KolID, staffID, action, grade, reason, about.Text, videos, mediaType, files, sentAt, stamp, w.second())
+	w.exec(`INSERT INTO verdicts (post_id, kol_id, kind, staff_id, action, grade, reason, text, videos, media_type, media, sent_at, stamp, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.KolID, p.Kind, staffID, action, grade, reason, about.Text, videos, mediaType, files, sentAt, stamp, w.second())
 }
 
-// label is the post in the words of the log.
-func (p *Post) label() string { return " " + p.KolName + " 的《" + p.FolderName + "》" }
+// label is the post in the words of the log. One without a folder goes by how its text begins.
+func (p *Post) label() string {
+	if p.Kind != Plain {
+		return " " + p.KolName + " 的《" + p.FolderName + "》"
+	}
+	text := []rune(p.W().Text)
+	return " " + p.KolName + " 的普通帖“" + string(text[:min(len(text), 20)]) + "”"
+}
 
 // Regrade is R2.
 func (s *Store) Regrade(ctx context.Context, staffID, id uint64, grade int) error {
@@ -721,7 +828,7 @@ func (s *Store) Undo(ctx context.Context, staffID, verdictID uint64) error {
 			return httpx.ErrInvalidState
 		}
 		alone, err := Each(ctx, w, `SELECT videos FROM verdicts WHERE post_id = ? AND action = ? AND id > ?`, []any{postID, ActionVideo, verdictID},
-			func(rows *sql.Rows, v *Verdict) error { return rows.Scan(fromJSON{&v.Videos}) })
+			func(rows *sql.Rows, v *Verdict) error { return rows.Scan(JSON{&v.Videos}) })
 		if err != nil {
 			return err
 		}

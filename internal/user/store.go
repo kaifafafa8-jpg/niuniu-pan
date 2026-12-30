@@ -8,6 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 )
 
 const (
@@ -116,41 +120,38 @@ const (
 	orderPending  = 1
 	orderPaid     = 2
 	orderMismatch = 3
+	orderRefund   = 4
 )
 
-// Settle records that paidFen came in for an order. The full price adds the order's days to whoever ordered,
-// banned or not and however late; any other amount adds nothing and is left to an operator. A payment is
-// reported many times and in parallel: the row lock lets one report at a time through, and only the first
-// finds the order pending. An error means "not recorded, as far as known": call again, it cannot add twice.
-// No other code may add the days of an order (contract, concurrency rule 5).
+// Settle records that paidFen came in for an order. The full price gives what was ordered to whoever ordered it, banned or
+// not and however late: the order's days, or the folder of its post. Any other amount gives nothing, and nor does a folder
+// that he must not get (see give): both are left to an operator. A payment is reported many times and in parallel: the row
+// lock lets one report at a time through, and only the first finds the order pending. An error means "not recorded, as far
+// as known": call again, it cannot give twice. No other code may give what an order is for (contract, concurrency rule 5).
 func (s *Store) Settle(ctx context.Context, orderID uint64, paidFen int, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var userID uint64
-	var fen, days, status int
-	if err := tx.QueryRowContext(ctx, `SELECT user_id, fen, days, status FROM orders WHERE id = ? FOR UPDATE`,
-		orderID).Scan(&userID, &fen, &days, &status); err != nil {
+	var userID, postID uint64
+	var fen, status int
+	var days *int // nil: a folder was ordered
+	if err := tx.QueryRowContext(ctx, `SELECT user_id, fen, days, COALESCE(post_id, 0), status FROM orders WHERE id = ? FOR UPDATE`,
+		orderID).Scan(&userID, &fen, &days, &postID, &status); err != nil {
 		return err
 	}
 	if status != orderPending {
 		return nil
 	}
-	status = orderPaid
-	if paidFen != fen {
+	// The alerts come before the commit: after one whose answer is lost, nothing would come back here to say it.
+	now, status = now.UTC().Truncate(time.Second), orderPaid
+	switch {
+	case paidFen != fen:
 		status = orderMismatch
-		// Before the commit: after one whose answer is lost, nothing would come back here to say it.
-		slog.Error("ALERT order paid with a wrong amount, no days added",
-			"user_id", userID, "order_id", orderID, "fen", fen, "paid_fen", paidFen)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE orders SET status = ? WHERE id = ?`, status, orderID); err != nil {
-		return err
-	}
-	if status == orderPaid {
-		now = now.UTC().Truncate(time.Second)
-		res, err := tx.ExecContext(ctx, extendSQL, now, now, days, userID)
+		slog.Error("ALERT order paid with a wrong amount, nothing given", "user_id", userID, "order_id", orderID, "fen", fen, "paid_fen", paidFen)
+	case days != nil:
+		res, err := tx.ExecContext(ctx, extendSQL, now, now, *days, userID)
 		if err != nil {
 			return err
 		}
@@ -159,6 +160,63 @@ func (s *Store) Settle(ctx context.Context, orderID uint64, paidFen int, now tim
 		} else if n != 1 {
 			return fmt.Errorf("order %d: its user %d is gone", orderID, userID)
 		}
+	default:
+		err := give(ctx, tx, userID, postID, now)
+		if errors.Is(err, ErrNotForSale) || errors.Is(err, ErrHas) {
+			status = orderRefund
+			slog.Error("ALERT order to be refunded, nothing given", "user_id", userID, "order_id", orderID, "post_id", postID, "paid_fen", paidFen, "why", err.Error())
+		} else if err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET status = ? WHERE id = ?`, status, orderID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+var (
+	ErrNotForSale = errors.New("no paid post that is online")
+	ErrHas        = errors.New("the user has it already")
+)
+
+// give puts the folder of a paid post into the user's 网盘 (U5), for good. The post stays locked, so that nobody takes it
+// down in between; that its KOL has hidden it does not matter. Whether the user has it already is not asked first: two
+// orders that come in at the same time would both be told that he does not.
+func give(ctx context.Context, tx *sql.Tx, userID, postID uint64, now time.Time) error {
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM posts WHERE id = ? AND kind = ? AND online = TRUE FOR SHARE`, postID, post.Paid).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotForSale
+	}
+	if err != nil {
+		return err
+	}
+	seen, err := post.Newest(ctx, tx, postID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO purchases (user_id, post_id, bought_at, seen_at) VALUES (?, ?, ?, ?)`, userID, postID, now, seen)
+	var me *mysql.MySQLError
+	if errors.As(err, &me) && me.Number == 1062 {
+		return ErrHas
+	}
+	return err
+}
+
+// Give is for an operator: what somebody has paid the wrong amount for, or a trial before payment is connected. It leaves
+// all orders as they are.
+func (s *Store) Give(ctx context.Context, id, postID uint64, now time.Time) error {
+	if _, err := s.ByID(ctx, id); err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := give(ctx, tx, id, postID, now.UTC().Truncate(time.Second)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

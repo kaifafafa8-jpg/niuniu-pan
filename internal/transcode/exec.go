@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,11 @@ var (
 	postSmallThumb = thumb{w: 2048, h: 720}
 	// coverThumb is exactly the drive's 16:9 file card, so the KOL sees in the back office what users see.
 	coverThumb = thumb{w: 960, h: 540, fill: true}
+	// squareThumb is a folder's cover in the drive, and what stands for a picture in a folder of pictures.
+	squareThumb = thumb{w: 540, h: 540, fill: true}
+	// folderPictureThumb: these fill the width of a phone, one below the other, so a long one is bounded by its width. 16383
+	// is as high as a webp can be.
+	folderPictureThumb = thumb{w: 2048, h: 16383}
 )
 
 func (t thumb) args() []string {
@@ -183,6 +189,17 @@ func (s sandbox) transcodeMP4(ctx context.Context, in, dir string) (media.File, 
 	return s.outputSize(ctx, poster)
 }
 
+// frame writes the picture that a video shows at a time (in seconds) to out, cut to fill t like an uploaded cover. It is cut
+// first and scaled then, so that no thin video is ever enlarged as a whole (see tooThin). About sar and RGB see posterScale.
+func (s sandbox) frame(ctx context.Context, in, out string, at float64, t thumb) error {
+	_, err := s.run(ctx, probeTimeout, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+		"-protocol_whitelist", "file", "-ss", strconv.FormatFloat(at, 'f', 3, 64), "-i", in,
+		"-map", "0:v:0", "-frames:v", "1", "-map_metadata", "-1",
+		"-vf", fmt.Sprintf("crop=w='min(iw,ih*%[1]d/%[2]d/sar)':h='min(ih,iw*sar*%[2]d/%[1]d)',scale=%[1]d:%[2]d,setsar=1,format=bgra", t.w, t.h),
+		"-c:v", "libwebp", "-quality", "85", "-f", "webp", out)
+	return err
+}
+
 var errPlaylist = errors.New("unexpected ffmpeg playlist")
 
 // validatePlaylist checks ffmpeg's playlist against what the API's rewrite assumes (see rewritePlaylist in
@@ -282,7 +299,7 @@ func webpName(i int) string { return strconv.Itoa(i) + ".webp" }
 // other sizes are made from the first: decoding a 50-megapixel original takes seconds. dir must already be
 // given to the sandbox user.
 func (s sandbox) imageWebps(ctx context.Context, in, dir string, sizes ...thumb) (media.File, error) {
-	if err := s.checkImage(ctx, in, sizes[0]); err != nil {
+	if err := s.checkImage(ctx, in, sizes); err != nil {
 		return media.File{}, err
 	}
 	first := filepath.Join(dir, webpName(0))
@@ -300,7 +317,7 @@ func (s sandbox) imageWebps(ctx context.Context, in, dir string, sizes ...thumb)
 	return s.outputSize(ctx, first)
 }
 
-func (s sandbox) checkImage(ctx context.Context, in string, t thumb) error {
+func (s sandbox) checkImage(ctx context.Context, in string, sizes []thumb) error {
 	f, err := os.Open(in)
 	if err != nil {
 		return err
@@ -328,7 +345,8 @@ func (s sandbox) checkImage(ctx context.Context, in string, t thumb) error {
 	if !imageLoaders[strings.TrimSpace(string(loader))] { // second layer, should vips ever pick another loader for these magics
 		return errMediaType
 	}
-	if size.Width <= 0 || size.Height <= 0 || size.Width*size.Height > maxPixels || t.tooThin(size.Width, size.Height) {
+	if size.Width <= 0 || size.Height <= 0 || size.Width*size.Height > maxPixels ||
+		slices.ContainsFunc(sizes, func(t thumb) bool { return t.tooThin(size.Width, size.Height) }) {
 		return errMediaInvalid
 	}
 	return nil
