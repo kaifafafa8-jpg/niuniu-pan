@@ -164,7 +164,7 @@ test('Rule_OfflinePageStoresNoApi_接口的应答不经过它_也不存下来', 
   const answers: [string, boolean][] = []
   page.on('response', r => answers.push([new URL(r.url()).pathname, r.fromServiceWorker()]))
   await tab(page, '网盘')
-  await page.locator('.rows .name').click()
+  await page.locator('.albums .name').click()
   await page.locator('.cards .title').click()
   await expect.poll(() => answers.some(([path]) => path.endsWith('.ts'))).toBe(true)
   await page.reload()

@@ -108,15 +108,15 @@ test('Rule_恢复码被重置后只能切换账号_不新建用户', async ({ pa
 test('Rule_使用中被踢下线_重新登录后回到网盘', async ({ page, api }) => {
   api.folders = [folder('古装剧')]
   await openDrive(page)
-  await expect(page.locator('.rows li')).toHaveCount(1)
+  await expect(page.locator('.albums li')).toHaveCount(1)
   api.session = 'taken by another device'
   await tab(page, '发现')
   await tab(page, '网盘')
   await page.getByRole('button', { name: '重新登录' }).click()
-  await expect(page.locator('.rows li')).toHaveCount(1)
+  await expect(page.locator('.albums li')).toHaveCount(1)
 })
 
-// Kicked with two requests out: one 401 shows the screen, the other is held until release.
+// Kicked with two requests out, for the two parts of 网盘: one 401 shows the screen, the other is held until release.
 async function kickedTwice(page: Page, api: Api) {
   await openDrive(page)
   await expect(page.getByText('网盘还是空的')).toBeVisible()
@@ -124,11 +124,8 @@ async function kickedTwice(page: Page, api: Api) {
   const asked = () => api.calls.filter(c => c === 'GET /saves').length
   api.hold = call => (call === 'GET /saves' && asked() === 2 ? late : undefined)
   api.session = 'taken by another device'
-  for (const n of [2, 3]) {
-    await tab(page, '发现')
-    await tab(page, '网盘')
-    await expect.poll(asked).toBe(n)
-  }
+  await tab(page, '发现')
+  await tab(page, '网盘')
   await expect(page.getByText('账号已在其他设备登录')).toBeVisible()
   return async () => {
     const answered = page.waitForResponse(r => r.status() === 401)
@@ -161,17 +158,19 @@ test('Rule_重新登录后_迟到的401不再把人踢出去', async ({ page, ap
 })
 
 test('Rule_地址里不是数字的编号不会变成请求', async ({ page, api }) => {
-  await page.goto('/#/folders/abc')
-  await expect(page.locator('.tabbar')).toBeVisible()
-  await expect(page).toHaveURL(/#\/$/)
-  expect(api.calls).toEqual(['POST /users'])
+  for (const path of ['folders/abc', 'bought/abc', 'bought/1/folders/abc', 'bought/1/pictures/abc', 'save/abc']) {
+    await page.goto(`/#/${path}`)
+    await expect(page.locator('.tabbar')).toBeVisible()
+    await expect(page).toHaveURL(/#\/$/)
+  }
+  expect(api.calls.filter(c => c.includes('abc'))).toEqual([])
 })
 
 test('Rule_KOL写的文字不会变成网页代码', async ({ page, api }) => {
   const evil = '<img src=x onerror="document.title=\'hacked\'">'
   api.folders = [folder(evil, video(evil))]
   await openDrive(page)
-  await page.locator('.rows .name').getByText(evil).click()
+  await page.locator('.albums .name').getByText(evil).click()
   await expect(page.locator('.sub h1')).toHaveText(evil)
   await expect(page.locator('.cards .title')).toHaveText(evil)
   await expect(page.locator('.layer img')).toHaveCount(0)

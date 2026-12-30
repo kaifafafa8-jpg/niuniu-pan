@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { loader } from '../api'
 import { retry } from '../connect'
@@ -14,7 +14,11 @@ const { name = '' } = (history.state ?? {}) as { name?: string }
 const close = () => back(router, `/bought/${props.kid}`)
 const pictures = ref<Picture[] | null>(null)
 const error = ref('')
+// An answer that arrives after this page was left must not move the page the user is on by then.
+let gone = false
+onBeforeUnmount(() => (gone = true))
 const load = loader(`/purchases/${props.fid}/videos`, pictures, error, () => {
+  if (gone) return
   notify('该资源已下架')
   close()
 })

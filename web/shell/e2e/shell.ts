@@ -1,12 +1,17 @@
 import { createCipheriv } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type BrowserContext, type Page, type Request, type Route } from '@playwright/test'
-import { stored } from '../../e2e-picture'
+import { picture as stand, stored } from '../../e2e-picture'
 import { clipDir, segmentCount } from './clip'
 import { signed, vector } from './list'
 
 export type Video = { id: string; title: string; duration_sec: number; cover_url: string | null; ready_at: string }
-export type Folder = { id: string; name: string; videos: Video[]; pinned: boolean; seen_at: string }
+export type Picture = { id: string; url: string; width: number; height: number; ready_at: string }
+export type Kol = { id: string; name: string; avatar_url: string | null; bio: string; fans: number }
+// price: of a paid post. down: taken down.
+export type Folder = {
+  id: string; name: string; videos: (Video | Picture)[]; pinned: boolean; seen_at: string; cover_url: string | null; kol: Kol; price: number | null; down: boolean
+}
 
 // Users can watch a video since READY, a new one since FRESH. The server writes as many digits after the seconds as it
 // needs: FRESH is the later one, but as text it comes before READY.
@@ -16,7 +21,12 @@ let lastId = 0
 export const video = (title: string, more: Partial<Video> = {}): Video =>
   ({ id: String(++lastId), title, duration_sec: 720, cover_url: null, ready_at: READY, ...more })
 export const newVideo = (title: string) => video(title, { ready_at: FRESH })
-export const folder = (name: string, ...videos: Video[]): Folder => ({ id: String(++lastId), name, videos, pinned: false, seen_at: READY })
+export const picture = (width: number, height: number): Picture => ({ id: String(++lastId), url: stand(`picture-${lastId}`, width, height), width, height, ready_at: READY })
+export const kol = (name: string, more: Partial<Kol> = {}): Kol => ({ id: String(++lastId), name, avatar_url: null, bio: '', fans: 0, ...more })
+const cook = kol('山野厨房')
+export const folder = (name: string, ...videos: Video[]): Folder =>
+  ({ id: String(++lastId), name, videos, pinned: false, seen_at: READY, cover_url: null, kol: cook, price: null, down: false })
+export const paid = (kol: Kol, name: string, ...videos: (Video | Picture)[]): Folder => ({ ...folder(name), videos, kol, price: 50 })
 // What the server keeps in seen_at when the user has seen the folder: the time of its newest video, not that of the visit.
 const newest = (f: Folder) => f.videos.map(v => v.ready_at).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? '1970-01-01T00:00:00Z'
 const updated = (f: Folder) => Date.parse(newest(f)) > Date.parse(f.seen_at)
@@ -44,8 +54,13 @@ export class Api {
   // Another account; logging in to it makes it the user, with a drive of its own.
   other = { id: '32', recovery: 'H6ZV-0QJ8-M3SA-7YEG', banned: false }
   folders: Folder[] = [] // newest save first, as GET /saves returns them
-  published: Folder[] = [] // what a post offers, saved or not
-  orders: { id: string; months: number; method: string; status: 'pending' | 'paid' | 'closed' | 'mismatch' }[] = []
+  bought: Folder[] = [] // the latest first, as GET /purchases returns them
+  pins = new Set<string>() // the KOLs that are pinned there
+  published: Folder[] = [] // what a post offers, saved or bought or not
+  orders: {
+    id: string; method: string; status: 'pending' | 'paid' | 'closed' | 'mismatch' | 'refund'
+    months?: number; from?: string | null; folder_id?: string; price?: number
+  }[] = []
   member = true
   usersCreated = 0
   recovery = ''
@@ -102,10 +117,12 @@ export class Api {
     return { ...this.user, is_member: this.member, member_days_left: this.member ? 30 : 0, discover_token: `${this.user.id}.signature` }
   }
 
-  // The money for an order is in: the server adds its days.
+  // The money for an order is in: the server adds its days, or puts the folder into 网盘.
   pay(order = this.orders.at(-1)!) {
     order.status = 'paid'
-    this.member = true
+    if (!order.folder_id) return void (this.member = true)
+    const f = this.published.find(f => f.id === order.folder_id)!
+    this.bought.unshift(Object.assign(f, { seen_at: newest(f) }))
   }
 
   private login() {
@@ -146,6 +163,7 @@ export class Api {
         this.user = user
         this.recovery = recovery
         this.folders = []
+        this.bought = []
       }
       return code === plain(this.recovery) ? ok(this.login()) : err(401, 'UNAUTHENTICATED')
     }
@@ -159,21 +177,41 @@ export class Api {
       return ok({ items: all.slice(from, to), next_cursor: to < all.length ? String(to) : null })
     }
     const [, resource, id, sub] = path.split('/')
-    const f = this.folders.find(f => f.id === id)
+    const f = (resource === 'purchases' ? this.bought : this.folders).find(f => f.id === id)
     if (call === 'GET /me') return ok(this.me)
     if (call === 'POST /orders') {
-      const order = { id: String(++lastId), ...r.request().postDataJSON(), status: 'pending' }
-      this.orders.push(order)
+      const body = r.request().postDataJSON()
+      // A second try at the same resource is the same order, at the price of then.
+      const open = this.orders.find(o => body.folder_id && o.folder_id === body.folder_id && o.status === 'pending')
+      if (body.folder_id) {
+        const offered = this.published.find(f => f.id === body.folder_id && f.price)
+        if (!offered) return err(404, 'NOT_FOUND')
+        if (this.bought.includes(offered)) return err(409, 'INVALID_STATE')
+        if (!offered.videos.length) return err(409, 'FOLDER_EMPTY')
+        if (body.price !== (open?.price ?? offered.price)) return err(409, 'PRICE_CHANGED')
+      }
+      const order = open ?? { id: String(++lastId), ...body, status: 'pending' }
+      if (!open) this.orders.push(order)
       return ok({ id: order.id, pay_url: `https://pay.test/${order.id}` }, 201)
     }
     if (resource === 'orders') return ok({ status: this.orders.find(o => o.id === id)!.status })
     if (call === 'GET /saves')
       return page(this.folders.map(f => ({
-        folder_id: f.id, name: f.name, video_count: f.videos.length, pinned: f.pinned,
+        folder_id: f.id, name: f.name, cover_url: f.cover_url, video_count: f.videos.length, pinned: f.pinned,
         has_update: updated(f), seen_at: f.seen_at,
       })))
+    if (call === 'GET /purchases')
+      return page(this.bought.map(f => ({
+        folder_id: f.id, name: f.name, media: f.videos.some(v => 'url' in v) ? 'picture' : 'video', pinned: f.pinned, seen_at: f.seen_at, down: f.down,
+        cover_url: f.down ? null : f.cover_url, count: f.down ? 0 : f.videos.length, has_update: !f.down && updated(f),
+        kol: { ...f.kol, pinned: this.pins.has(f.kol.id) },
+      })))
+    if (resource === 'purchases' && id === 'kols') {
+      this.pins[r.request().method() === 'PUT' ? 'add' : 'delete'](sub)
+      return empty()
+    }
     if (call === 'POST /saves') {
-      const offered = this.published.find(f => f.id === r.request().postDataJSON().folder_id)
+      const offered = this.published.find(f => f.id === r.request().postDataJSON().folder_id && !f.price)
       if (!offered) return err(404, 'NOT_FOUND')
       if (!this.folders.includes(offered)) offered.seen_at = newest(offered)
       this.folders = [offered, ...this.folders.filter(f => f !== offered)]
@@ -182,14 +220,16 @@ export class Api {
     if (resource === 'folders') {
       const offered = this.published.find(f => f.id === id)
       if (!offered) return err(404, 'NOT_FOUND')
-      return ok({ id, name: offered.name, kol: { id: '1', name: '山野厨房', avatar_url: null }, video_count: offered.videos.length, videos: offered.videos.slice(0, 20) })
+      const { name, kol, price, videos } = offered, open = this.orders.find(o => o.folder_id === id && o.status === 'pending')
+      return ok({ kol, name, count: videos.length, videos: price ? [] : videos.slice(0, 20), price: open?.price ?? price, bought: this.bought.includes(offered) })
     }
-    if (resource === 'saves' && !f) return err(404, 'NOT_FOUND')
-    if (resource === 'saves' && sub === 'videos') {
+    const held = resource === 'saves' || resource === 'purchases'
+    if (held && (!f || (f.down && sub === 'videos'))) return err(404, 'NOT_FOUND')
+    if (held && sub === 'videos') {
       if (!url.searchParams.has('cursor') && updated(f!)) f!.seen_at = newest(f!)
       return page(f!.videos)
     }
-    if (resource === 'saves' && sub === 'pin') {
+    if (held && sub === 'pin') {
       f!.pinned = r.request().method() === 'PUT'
       return empty()
     }
@@ -198,8 +238,9 @@ export class Api {
       return empty()
     }
     if (resource === 'videos' && sub === 'play') {
-      if (!this.folders.some(f => f.videos.some(v => v.id === id))) return err(404, 'NOT_FOUND')
-      if (!this.member) return err(403, 'MEMBER_REQUIRED')
+      const of = [...this.folders, ...this.bought].find(f => f.videos.some(v => v.id === id))
+      if (!of || of.down) return err(404, 'NOT_FOUND')
+      if (!of.price && !this.member) return err(403, 'MEMBER_REQUIRED')
       return ok({ url: `${url.origin}/api/v1/hls/${id}.m3u8?uid=1&sid=0&exp=0&sig=0`, expires_at: '2030-01-01T00:00:00Z' })
     }
     throw new Error(`${call} is not in the contract`)
@@ -262,9 +303,9 @@ export async function openDrive(page: Page) {
 }
 export async function openFolder(page: Page, name: string) {
   await openDrive(page)
-  await page.locator('.rows').getByText(name, { exact: true }).click()
+  await page.locator('.albums').getByText(name, { exact: true }).click()
 }
-export async function openPlayer(page: Page, f: Folder, title = f.videos[0].title) {
+export async function openPlayer(page: Page, f: Folder, title = (f.videos[0] as Video).title) {
   await openFolder(page, f.name)
   await page.locator('.cards').getByText(title, { exact: true }).click()
   await playing(page)

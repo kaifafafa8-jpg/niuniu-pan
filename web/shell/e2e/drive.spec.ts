@@ -12,16 +12,16 @@ test('AC28_新用户看到空白页_去发现切到发现', async ({ page, api: 
   await expect(page.frameLocator('iframe').getByRole('heading', { name: '发现' })).toBeVisible()
 })
 
-test('AC29_每行有图标名字和视频数_数量和点进去一致', async ({ page, api }) => {
+test('AC29_每个有封面名字和视频数_数量和点进去一致', async ({ page, api }) => {
   // More than the 100 of one page: the list has to be read to its end.
   const many = folder('健身入门', ...Array.from({ length: 120 }, (_, i) => video(`第${i + 1}天.mp4`)))
   api.folders = [many, folder('还没上传')]
   await openDrive(page)
-  const row = page.locator('.rows li').first()
-  await expect(row.locator('.icon')).toBeVisible()
+  const row = page.locator('.albums li').first()
+  await expect(row.locator('.front')).toBeVisible()
   await expect(row.locator('.name')).toHaveText('健身入门')
   await expect(row).toContainText('120 个视频')
-  await expect(page.locator('.rows li').nth(1)).toContainText('0 个视频')
+  await expect(page.locator('.albums li').nth(1)).toContainText('0 个视频')
   await row.click()
   await expect(page.locator('.sub .toolbar')).toContainText('120 个视频')
   await expect(page.locator('.cards li')).toHaveCount(120)
@@ -31,7 +31,7 @@ test('AC30_文件夹四种排序_重启后保留', async ({ page, api }) => {
   // By name: digits, Latin, Chinese by pinyin (a, di, zhang), and 第2 before 第10.
   const saved = ['第10季', '张三讲历史', 'Excel 技巧', '第2季', '100 部电影', '阿杰健身']
   api.folders = saved.map(name => folder(name))
-  const names = page.locator('.rows .name')
+  const names = page.locator('.albums .name')
   await openDrive(page)
   await expect(page.getByRole('button', { name: '排序：最近保存' })).toBeVisible()
   await expect(names).toHaveText(saved)
@@ -52,9 +52,9 @@ test('AC30_文件夹四种排序_重启后保留', async ({ page, api }) => {
 test('AC31_删除一个文件夹_取消则不变', async ({ page, api }) => {
   api.folders = ['古装剧', '健身入门', 'Excel 技巧'].map(name => folder(name))
   const [, target] = api.folders
-  const names = page.locator('.rows .name')
+  const names = page.locator('.albums .name')
   const ask = async () => {
-    await page.locator('.rows li').nth(1).getByRole('button', { name: '更多' }).click()
+    await page.locator('.albums li').nth(1).getByRole('button', { name: '更多' }).click()
     await page.locator('.menu').getByText('删除').click()
     await expect(page.getByRole('dialog')).toContainText('删除「健身入门」？')
   }
@@ -123,11 +123,11 @@ test('AC33_文件三种排序_对所有文件夹生效_重启后保留', async (
 test('AC35_文件夹已不在网盘里_提示并刷新列表', async ({ page, api }) => {
   api.folders = [folder('古装剧', video('第1集.mp4')), folder('健身')]
   await openDrive(page)
-  await expect(page.locator('.rows li')).toHaveCount(2)
+  await expect(page.locator('.albums li')).toHaveCount(2)
   api.folders.shift()
-  await page.locator('.rows').getByText('古装剧').click()
+  await page.locator('.albums').getByText('古装剧').click()
   await expect(page.getByRole('status')).toHaveText('该文件夹已不在你的网盘里')
-  await expect(page.locator('.rows .name')).toHaveText(['健身'])
+  await expect(page.locator('.albums .name')).toHaveText(['健身'])
   await expect(page.locator('.sub')).toHaveCount(0)
 })
 
@@ -152,7 +152,7 @@ test('Rule_回到列表时重新取', async ({ page, api }) => {
   await page.goBack()
   await expect(page.locator('.cards .title')).toHaveText(['第1集.mp4', '第2集.mp4'])
   await page.goBack()
-  await expect(page.locator('.rows .name')).toHaveText(['古装剧（全）'])
+  await expect(page.locator('.albums .name')).toHaveText(['古装剧（全）'])
 })
 
 const top = (page: Page, list: string) => page.locator(list).evaluate(e => e.scrollTop)
@@ -162,7 +162,7 @@ test('AC130_离开满30分钟回来_文件夹列表重新加载回到顶部_不�
   api.folders = Array.from({ length: 30 }, (_, i) => folder(`文件夹 ${i}`))
   await page.clock.install()
   await openDrive(page)
-  await expect(page.locator('.rows li')).toHaveCount(30)
+  await expect(page.locator('.albums li')).toHaveCount(30)
   await scroll(page, '.pane:not(.off)', 600)
   api.folders[0].videos.push(newVideo('新的.mp4'))
   api.calls = []
@@ -173,14 +173,14 @@ test('AC130_离开满30分钟回来_文件夹列表重新加载回到顶部_不�
   await away(page, 30)
   await expect(page.locator('.fresh')).toHaveCount(1)
   expect(await top(page, '.pane:not(.off)')).toBe(0)
-  expect(api.calls).toEqual(['GET /saves'])
+  expect(api.calls).toEqual(['GET /purchases', 'GET /saves'])
 })
 
 test('AC130_回来时在别的tab_切到网盘时回到顶部_之后照旧停在原处', async ({ page, api }) => {
   api.folders = Array.from({ length: 30 }, (_, i) => folder(`文件夹 ${i}`))
   await page.clock.install()
   await openDrive(page)
-  await expect(page.locator('.rows li')).toHaveCount(30)
+  await expect(page.locator('.albums li')).toHaveCount(30)
   await scroll(page, '.pane:not(.off)', 600)
   await tab(page, '发现')
   api.calls = []
@@ -247,7 +247,7 @@ test('AC130_回来时开着保存弹窗_停在原来那一步', async ({ page, a
 test('Rule_先发后到的旧列表不覆盖新列表', async ({ page, api }) => {
   api.folders = [folder('旧名字')]
   await openDrive(page)
-  await expect(page.locator('.rows li')).toHaveCount(1)
+  await expect(page.locator('.albums li')).toHaveCount(1)
   const [late, release] = gate()
   api.hold = () => late
   await tab(page, '发现')
@@ -257,12 +257,12 @@ test('Rule_先发后到的旧列表不覆盖新列表', async ({ page, api }) =>
   api.folders[0].name = '新名字'
   await tab(page, '发现')
   await tab(page, '网盘')
-  await expect(page.locator('.rows .name')).toHaveText(['新名字'])
+  await expect(page.locator('.albums .name')).toHaveText(['新名字'])
   const answered = page.waitForResponse(/\/saves\?/)
   release()
   await answered
   await tab(page, '发现') // two frames later the late answer would have been drawn
-  await expect(page.locator('.rows .name')).toHaveText(['新名字'])
+  await expect(page.locator('.albums .name')).toHaveText(['新名字'])
 })
 
 test('Rule_离开的文件夹_迟到的应答不影响现在的页面', async ({ page, api }) => {
@@ -271,12 +271,12 @@ test('Rule_离开的文件夹_迟到的应答不影响现在的页面', async ({
   const [gone] = api.folders
   const [late, release] = gate()
   api.hold = call => (call.includes(gone.id) ? late : undefined)
-  await expect(page.locator('.rows li')).toHaveCount(2)
+  await expect(page.locator('.albums li')).toHaveCount(2)
   api.folders.shift()
-  await page.locator('.rows').getByText('被删的').click()
+  await page.locator('.albums').getByText('被删的').click()
   await expect(page.locator('.sub')).toBeVisible()
   await page.goBack()
-  await page.locator('.rows').getByText('古装剧').click()
+  await page.locator('.albums').getByText('古装剧').click()
   await expect(page.locator('.cards li')).toHaveCount(1)
   const answered = page.waitForResponse(r => r.url().includes(gone.id))
   release()
@@ -299,7 +299,7 @@ test('Rule_等播放应答时_连点只问一次_离开后不被拉回', async (
   expect(plays()).toBe(1)
   // Back in the same folder the address is the same as before, but it is another visit.
   await page.goBack()
-  await page.locator('.rows li').click()
+  await page.locator('.albums li').click()
   await expect(page.locator('.cards li')).toHaveCount(1)
   const answered = page.waitForResponse(/\/play$/)
   release()

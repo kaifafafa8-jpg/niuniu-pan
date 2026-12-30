@@ -26,11 +26,15 @@ const sorts = { recent: '最近购买', name: '名字顺序', name_desc: '名字
 const sort = stored('sort_bought', Object.keys(sorts) as (keyof typeof sorts)[])
 const shown = computed(() => pinnedFirst(sorted(mine.value ?? [], sort.value, b => b.name), b => b.pinned))
 
-// Read anew whenever it comes into view, like the list of saved folders. After 查看资源 the folder is marked, once it is there.
+// Read anew whenever it comes into view, like the list of saved folders, and from the top after a long time away. After
+// 查看资源 the folder is marked, once it is there.
 const pane = ref<HTMLElement>()
 const marked = ref('')
+let known = returns.value
 watch([() => route.fullPath === here, justBought, returns], async ([on, to]) => {
   if (!on) return
+  if (known !== returns.value) pane.value!.scrollTop = 0
+  known = returns.value
   const fid = to?.kid === props.kid ? to.fid : ''
   if (fid) {
     justBought.value = null
