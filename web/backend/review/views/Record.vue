@@ -40,7 +40,7 @@ const verdict = ({ grade, reason }: Verdict) => grade
   : act(() => api('PUT', `/posts/${id}/down`, { reason }), `已下架：${reason}`)
 const restore = () => act(() => api('PUT', `/posts/${id}/down`, { reason: null }), '已恢复')
 const mark = (video: string, reason: string | null) =>
-  act(() => api('PUT', `/videos/${video}/verdict`, { reason }), reason ? `这个视频已判不通过：${reason}` : '这个视频已放回')
+  act(() => api('PUT', `/videos/${video}/verdict`, { reason }), `${item.value?.media === 'picture' ? '这张图片' : '这个视频'}${reason ? `已判不通过：${reason}` : '已放回'}`)
 
 // The refusal that was clicked in 已审记录. Only the last verdict of all can be taken back; what was refused by mistake is
 // then judged again at the desk.

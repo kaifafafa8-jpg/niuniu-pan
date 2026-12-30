@@ -22,7 +22,7 @@ onMounted(() => {
       <h3 id="home-title">我的主页</h3>
       <p v-if="error" class="err">{{ error }}</p>
       <p>用户手机上看到的就是这样：只有已发布的帖子。</p>
-      <p class="muted">这里没登录：没有【关注】；左上角的返回和【获得资源】点了没有反应。</p>
+      <p class="muted">这里没登录：没有【关注】；左上角的返回、【获得资源】和【购买资源】点了没有反应。</p>
       <button @click="dialog!.close()">关闭</button>
     </aside>
   </dialog>

@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { action } from '../action'
 import type { Post } from '../api'
 import { release } from '../autoplay'
-import { getFolder } from '../shell'
 import { clock } from '../ui'
 import { close } from '../viewer'
 
 // Goes on from where the feed was, now with sound: the tap that opened it allows that.
-const props = defineProps<{ post: Post; at: number }>()
+const props = defineProps<{ post: Post; at: number; own?: boolean }>()
 
 const video = ref<HTMLVideoElement>()
 const paused = ref(false)
@@ -58,11 +58,12 @@ function drag(e: PointerEvent) {
 onMounted(start)
 onBeforeUnmount(() => release(video.value!))
 
+const button = computed(() => action(props.post, props.own))
 // It would talk on under the sheet.
 async function get() {
   const playing = !video.value!.paused
   video.value!.pause()
-  await getFolder(props.post.id)
+  await button.value!.go()
   if (playing && video.value) start()
 }
 </script>
@@ -82,7 +83,7 @@ async function get() {
       <span v-else-if="paused" class="disc" aria-hidden="true"><i class="tri" /></span>
     </template>
     <div class="controls" @click.stop>
-      <button class="get-over" @click="get">获得资源</button>
+      <button v-if="button" class="get-over" @click="get">{{ button.text }}</button>
       <template v-if="!failed">
         <!-- Its own click handler is for Chrome on Android, which gives a touch here to the nearest thing that has one. -->
         <div class="bar" @click.stop @pointerdown="drag" @pointermove="drag" @pointerup="drag" @pointercancel="drag">

@@ -21,7 +21,10 @@ export function openKol({ id, name, avatar_url }: Author) {
   router.push({ name: 'kol', params: { id }, state: { name, avatar_url } })
 }
 
-// 立即查看 has taken the user to 网盘. What is open here closes: its entries in the history would swallow the
+// 查看主页 in 网盘. The shell brings this page to the front and goes back there once the page of the KOL has closed.
+receive('kol', ({ id, name, avatar_url }) => openKol({ id, name, avatar_url }))
+
+// 立即查看 or 查看资源 has taken the user to 网盘. What is open here closes: its entries in the history would swallow the
 // next presses of the back key there, with nothing to be seen.
 receive('home', () => {
   const { name, query } = router.currentRoute.value

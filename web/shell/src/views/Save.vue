@@ -5,12 +5,13 @@ import { ApiError, call, errorText, type Video } from '../api'
 import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import Sheet from '../Sheet.vue'
-import { back, justSaved, tab } from '../ui'
+import { toDrive } from '../ui'
 
 // What 获得资源 opens. It belongs to the shell: only this page may save, and only by a tap of the user here.
 const props = defineProps<{ id: string }>()
 const router = useRouter()
-const close = () => back(router, '/')
+// Back to the page below: 发现, or that of a KOL over the folders bought from him.
+const close = () => (history.state?.back ? router.back() : router.replace('/'))
 
 type Folder = { kol: { name: string }; video_count: number; videos: Video[] }
 const folder = ref<Folder>()
@@ -49,8 +50,7 @@ async function save() {
   step.value = 'view'
 }
 function view() {
-  justSaved.value = props.id
-  tab.value = 'drive'
+  toDrive({ saved: props.id })
   close()
 }
 const tap = () => (step.value === 'idle' ? save() : view())

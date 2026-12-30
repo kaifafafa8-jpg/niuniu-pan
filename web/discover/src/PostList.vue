@@ -60,6 +60,11 @@ async function refresh() {
   refreshing.value = false
 }
 defineExpose({ refresh })
+// Another list in the same place. Nothing of the last one may be taken for it.
+watch(() => props.path, () => {
+  posts.value = next.value = null
+  load()
+})
 // Not while a page, a picture or a film lies over it: then as soon as that closes.
 watch([returns, () => props.active], () => props.active && known !== returns.value && refresh())
 
@@ -134,7 +139,7 @@ function release() {
       <slot v-if="!posts.length" name="empty"><p class="tail">还没有帖子</p></slot>
     </template>
     <p v-if="failed" class="load-error">加载失败<button @click="next && posts ? more() : load()">重试</button></p>
-    <div v-else-if="!posts || next" :ref="watchEnd" class="tail"><i class="spin dark" /></div>
+    <div v-else-if="!posts || next" :ref="watchEnd" class="tail" :class="{ first: !posts }"><i class="spin dark" /></div>
     <p v-else-if="posts.length" class="tail">没有更多了</p>
   </div>
 </template>
@@ -143,5 +148,7 @@ function release() {
 .posts { height: 100%; overflow: hidden auto; overscroll-behavior-y: contain; padding-bottom: var(--under); }
 .pull { display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .pull.rest { transition: height .2s; }
+/* As high as the list, so that what stands above it stays where it is until the posts are there. */
+.tail.first { min-height: 100%; }
 .tail { display: flex; justify-content: center; padding: 28px 20px; color: var(--muted); font-size: 13px; }
 </style>

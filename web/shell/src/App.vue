@@ -40,7 +40,7 @@ watch(state, async s => {
 // An order is asked about until there is an answer, whether or not its sheet is still open, and the sheet
 // comes up again for the answer. Not over another sheet or a film, though (.covered: one in 发现): then not even
 // the question is asked, because an answer that is not shown yet is lost when the app is stopped.
-const free = () => route.name !== 'player' && !document.querySelector('[aria-modal], .covered')
+const free = () => !route.params.vid && !document.querySelector('[aria-modal], .covered')
 async function look() {
   if (state.value !== 'ready' || document.visibilityState !== 'visible') return
   if (!result.value && (free() || route.query.sheet === 'buy')) await ask().catch(() => {})

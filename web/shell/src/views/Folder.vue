@@ -7,7 +7,10 @@ import Cover from '../Cover.vue'
 import SortMenu from '../SortMenu.vue'
 import { back, notify, openSheet, returns, sorted, stored, tab } from '../ui'
 
-const props = defineProps<{ fid: string }>()
+// kid: it was bought, and lies under the page of this KOL and not under 网盘 itself.
+const props = defineProps<{ fid: string; kid?: string }>()
+const parent = props.kid ? `/bought/${props.kid}` : '/'
+const here = `${props.kid ? parent : ''}/folders/${props.fid}`
 const router = useRouter()
 const route = useRoute()
 // A folder lies over 网盘, also after a reload, when the shell would start with 发现.
@@ -21,14 +24,15 @@ const fresh = (v: Video) => Date.parse(v.ready_at) > Date.parse(seen)
 
 const videos = ref<Video[] | null>(null)
 const error = ref('')
-const close = () => back(router, '/')
+const close = () => back(router, parent)
 // An answer that arrives after this page was left must not move the page the user is on by then.
 let gone = false
 onBeforeUnmount(() => (gone = true))
-// NOT_FOUND: this user has deleted the save, and came back with the browser's forward or a link (AC 35).
-const load = loader(`/saves/${props.fid}/videos`, videos, error, () => {
+// NOT_FOUND: this user has deleted the save, and came back with the browser's forward or a link (AC 35). What was bought
+// stays, but it may just have been taken down.
+const load = loader(`/${props.kid ? 'purchases' : 'saves'}/${props.fid}/videos`, videos, error, () => {
   if (gone) return
-  notify('该文件夹已不在你的网盘里')
+  notify(props.kid ? '该资源已下架' : '该文件夹已不在你的网盘里')
   close()
 })
 load()
@@ -44,8 +48,8 @@ const shown = computed(() => sorted(videos.value ?? [], sort.value, v => v.title
 // be wrong right after it was bought or ran out (AC 15). The player opens only once there is a link.
 const link = ref<{ vid: string; url: string } | null>(null)
 const pending = ref('')
-const player = (vid: string) => `/folders/${props.fid}/videos/${vid}`
-const closePlayer = () => back(router, `/folders/${props.fid}`)
+const player = (vid: string) => `${here}/videos/${vid}`
+const closePlayer = () => back(router, here)
 
 async function play(vid: string) {
   if (pending.value) return
@@ -65,7 +69,7 @@ async function play(vid: string) {
   if (url) {
     link.value = { vid, url }
     // Another video takes the player's place in the history, so 返回 always leads to the folder.
-    if (route.name === 'folder') router.push({ path: player(vid), state: { name, seen } })
+    if (!route.params.vid) router.push({ path: player(vid), state: { name, seen } })
     else if (route.params.vid !== vid) router.replace({ path: player(vid), state: { name, seen } })
     return
   }
@@ -74,7 +78,7 @@ async function play(vid: string) {
   const dead = route.params.vid === vid && (code === 'MEMBER_REQUIRED' || code === 'NOT_FOUND' || link.value?.vid !== vid)
   if (code === 'MEMBER_REQUIRED') {
     // Buying lies over the page the user is on, and a player with nothing to show gives its place to it.
-    if (dead) return void router.replace({ path: `/folders/${props.fid}`, query: { sheet: 'buy', vid }, state: { name, seen } })
+    if (dead) return void router.replace({ path: here, query: { sheet: 'buy', vid }, state: { name, seen } })
     openSheet(router, { sheet: 'buy', vid })
   } else notify(code === 'NOT_FOUND' ? '视频已下架' : errorText(failure, '播放失败，请重试'))
   if (dead) return closePlayer()
@@ -85,8 +89,8 @@ async function play(vid: string) {
 // Back on top: reload, like the folder list, and drop the link, so that a player reached by the browser's
 // forward asks the server again. The same when the user is back after a long time, but the list keeps its place: it is in
 // the KOL's order, and what is new is at its end.
-watch([() => route.name, returns], ([page]) => {
-  if (page !== 'folder') return
+watch([() => route.path === here, returns], ([on]) => {
+  if (!on) return
   link.value = null
   load()
 })

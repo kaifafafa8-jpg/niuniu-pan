@@ -7,7 +7,7 @@ import { openKol } from './router'
 <template>
   <nav v-if="followed?.length" class="following" aria-label="已关注">
     <button v-for="k in followed" :key="k.id" class="plain" @click="openKol(k)">
-      <Avatar :kol="k" /><i v-if="k.has_new" class="dot" role="img" aria-label="有新视频" /><span>{{ k.name }}</span>
+      <Avatar :kol="k" /><i v-if="k.has_new" class="dot" role="img" aria-label="有新资源" /><span>{{ k.name }}</span>
     </button>
   </nav>
 </template>

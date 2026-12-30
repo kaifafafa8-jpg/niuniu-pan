@@ -2,6 +2,8 @@ import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
 import Home from './views/Home.vue'
+import BoughtKol from './views/BoughtKol.vue'
+import Pictures from './views/Pictures.vue'
 import Folder from './views/Folder.vue'
 import Player from './views/Player.vue'
 import Save from './views/Save.vue'
@@ -24,10 +26,19 @@ const router = createRouter({
         { path: 'save/:id(\\d+)', name: 'save', component: Save, props: true },
         {
           path: 'folders/:fid(\\d+)',
-          name: 'folder',
           component: Folder,
           props: true,
-          children: [{ path: 'videos/:vid(\\d+)', name: 'player', component: Player }],
+          children: [{ path: 'videos/:vid(\\d+)', component: Player }],
+        },
+        // What was bought from one KOL, and in it the folders, of films or of pictures.
+        {
+          path: 'bought/:kid(\\d+)',
+          component: BoughtKol,
+          props: true,
+          children: [
+            { path: 'folders/:fid(\\d+)', component: Folder, props: true, children: [{ path: 'videos/:vid(\\d+)', component: Player }] },
+            { path: 'pictures/:fid(\\d+)', component: Pictures, props: true },
+          ],
         },
       ],
     },

@@ -1,6 +1,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { sure } from '../shared/Ask.vue'
 import { ApiError, api, errorText, remove as del } from '../shared/client'
+import { some } from '../shared/kinds'
 import { cancel as stop } from '../shared/upload'
 import type { KolPost } from './types'
 
@@ -33,7 +34,8 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
   const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
   async function remove(p: KolPost, after?: () => unknown) {
     const n = Object.values(p.videos).reduce((sum, n) => sum + n)
-    if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
+    const with_it = p.media ? `文件夹“${p.folder_name}”${n ? `和里面的 ${some(n, p.media)}` : ''}会一起删除，` : ''
+    if (!(await sure('删除这条帖子？', `${with_it}不能恢复。`, '删除', true))) return
     await act(() => {
       stop(`post:${p.version}:`) // first: the answer to the delete may get lost
       stop(`video:${p.id}:`)

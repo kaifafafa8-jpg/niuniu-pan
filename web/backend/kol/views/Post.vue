@@ -4,24 +4,29 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, errorText, newest, newKey, pager, poll, remove as del, unanswered, type Upload } from '../../shared/client'
 import { rename as askName, sure } from '../../shared/Ask.vue'
 import { bytes, duration, time } from '../../shared/format'
+import { thing } from '../../shared/kinds'
 import { active, cancel as stop, send, uploads } from '../../shared/upload'
 import { actions } from '../actions'
 import { dragSort } from '../dragsort'
 import { moving, ofPost, online, tabOf, tones, why } from '../state'
-import { tabs, type KolPost, type KolVideo, type Tab } from '../types'
+import { isPrice, PRICE_RULE, tabs, type KolPost, type KolVideo, type Tab } from '../types'
 import Cover from './Cover.vue'
 import Look, { type Seen } from './Look.vue'
 import PostActions from './PostActions.vue'
 import PostCard from './PostCard.vue'
 import PostForm from './PostForm.vue'
 
-// A post by its folder: above what the KOL wrote, below the videos.
+// A post by its folder: above what the KOL wrote, below the files, that is videos or pictures. A plain post ends above.
 const props = defineProps<{ id: string }>()
 const post = ref<KolPost>()
 const videos = ref<KolVideo[]>([])
 const MAX = 4 * 1024 ** 3
-const MAX_COVER = 20 * 1024 ** 2
+const MAX_PICTURE = 20 * 1024 ** 2
+const IMAGES = 'image/jpeg,image/png,image/webp,image/heic,.heic'
 const LOCKED = '待审核中，先取消送审。'
+const paid = computed(() => post.value?.kind === 'paid')
+const pictures = computed(() => post.value?.media === 'picture')
+const what = computed(() => thing(post.value?.media ?? null))
 const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
 
@@ -47,11 +52,10 @@ const inTab = (t?: Tab) => videos.value.filter(v => post.value && tabOf(v, post.
 const shown = computed(() => inTab(tab.value))
 const here = () => route.params.id === props.id // the KOL may have left while something was on its way
 watchEffect(() => {
-  if (!read.value || tab.value || !here()) return
+  if (!read.value || !post.value!.media || tab.value || !here()) return
   router.replace({ query: { tab: (['todo', 'waiting', 'live', 'refused', 'failed'] as const).find(t => inTab(t).length) ?? 'todo' } })
 })
 const go = (t: Tab) => void (here() && inTab(t).length && router.replace({ query: { tab: t } }))
-const none = { live: '还没有已通过的视频。', todo: '没有待提交的视频。', waiting: '没有待审核的视频。', refused: '没有未通过的视频。', failed: '没有处理失败的视频。' }
 
 // What the list says of it; the list has a column for the time.
 const state = computed(() => {
@@ -60,8 +64,9 @@ const state = computed(() => {
 })
 const hint = computed(() =>
   sorting.value ? (saving.value ? '保存中…' : '按住左侧把手拖动，松手即保存。用户看到的默认顺序就是这个顺序。')
-    : post.value?.sent_at ? '审核期间不能改正文、不能加视频、不能删还没审的视频。要改，先取消送审。'
-      : 'mp4、mov、mkv、webm，单个不超过 4GB，可多选。上传时不要关这个页面。')
+    : post.value?.sent_at ? `审核期间不能改正文、不能加${what.value}、不能删还没审的${what.value}。要改，先取消送审。`
+      : pictures.value ? 'jpg、png、webp、heic，单张不超过 20MB，可多选。用户从上往下一张接一张地看大图。上传时不要关这个页面。'
+        : 'mp4、mov、mkv、webm，单个不超过 4GB，可多选。上传时不要关这个页面。')
 const editing = ref<KolPost>() // as it was when the KOL opened the form: this page reads it again behind the form
 function saved(text: string) {
   editing.value = undefined
@@ -69,8 +74,13 @@ function saved(text: string) {
 }
 
 async function renameFolder() {
-  const name = await askName('改文件夹名字', '文件夹名字', post.value!.folder_name, 64)
+  const title = paid.value ? '标题' : '文件夹名字'
+  const name = await askName(`改${title}`, title, post.value!.folder_name, 64)
   if (name) act(() => api('PATCH', `/posts/${props.id}`, { folder_name: name }))
+}
+async function changePrice() {
+  const price = await askName('改金额', '金额（元）', String(post.value!.price), 4, { text: '马上生效，不用审核。只影响新订单，已经下的订单还是原来的价格。', pattern: '\\s*[1-9][0-9]{0,3}\\s*', rule: PRICE_RULE })
+  if (price && isPrice(price)) act(() => api('PATCH', `/posts/${props.id}`, { price: +price }), `金额已改为 ¥${+price}。`)
 }
 
 // A finished upload leaves its video transcoding; show that at once rather than "上传未完成" until the reload lands.
@@ -99,8 +109,8 @@ async function add(files: Picked[]) {
   said.value = error.value = ''
   const queued: [string, File, Upload][] = []
   for (const { file, key: k } of files) {
-    if (file.size > MAX) {
-      error.value = `「${file.name}」超过 4GB，未上传`
+    if (file.size > (pictures.value ? MAX_PICTURE : MAX)) {
+      error.value = `「${file.name}」超过 ${pictures.value ? '20MB' : '4GB'}，未上传`
       continue
     }
     try {
@@ -132,7 +142,7 @@ async function resume(v: KolVideo, ev: Event) {
   if (!file) return
   said.value = error.value = ''
   // A different file would otherwise start over under this video's token.
-  if (file.size !== v.size_bytes) error.value = `「${file.name}」不是这个视频原来的文件`
+  if (file.size !== v.size_bytes) error.value = `「${file.name}」不是原来的文件`
   else if (await send(key(v.id), file, null, true)) uploaded(v.id)
 }
 
@@ -142,7 +152,8 @@ async function rename(v: KolVideo) {
 }
 
 async function remove(v: KolVideo) {
-  if (!(await sure(`删除视频「${v.title}」？`, `${v.status === 3 ? '保存过这个文件夹的用户也将看不到。' : ''}删了不能恢复。`, '删除', true))) return
+  const lose = v.status !== 3 ? '' : paid.value ? '花钱买过的用户也将看不到。' : '保存过这个文件夹的用户也将看不到。'
+  if (!(await sure(`删除${what.value}「${v.title}」？`, `${lose}删了不能恢复。`, '删除', true))) return
   act(() => {
     stop(key(v.id)) // first: the answer to the delete may get lost
     stop(coverKey(v.id))
@@ -157,7 +168,7 @@ async function pickCover(v: KolVideo, ev: Event) {
   input.value = ''
   if (!file) return
   said.value = error.value = ''
-  if (file.size > MAX_COVER) {
+  if (file.size > MAX_PICTURE) {
     error.value = `「${file.name}」超过 20MB，未上传`
     return
   }
@@ -202,7 +213,7 @@ async function saveOrder() {
   try {
     await api('PUT', `/posts/${props.id}/video-order`, { video_ids: whole.map(v => (fixed(v) ? v : moved.next().value!).id) })
   } catch (e) {
-    error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '文件夹里的视频有变化，已刷新，请重新调整' : errorText(e)
+    error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '文件夹里的内容有变化，已刷新，请重新调整' : errorText(e)
     await all()
     copy()
   } finally {
@@ -216,7 +227,12 @@ function stopSorting() {
 }
 
 const look = ref<{ items: Seen[]; at: number }>() // in a dialog, whatever happens to the page behind it
-const play = (v: KolVideo) => (look.value = { items: [{ film: `/api/v1/kol/hls/${v.id}.m3u8`, poster: v.cover_url, name: v.title }], at: 0 })
+// A picture opens with the others of its tab beside it.
+function view(v: KolVideo) {
+  const all = shown.value.filter(v => v.picture_url)
+  look.value = v.picture_url ? { items: all.map(v => ({ picture: v.picture_url!, name: v.title })), at: all.indexOf(v) }
+    : { items: [{ film: `/api/v1/kol/hls/${v.id}.m3u8`, poster: v.cover_url, name: v.title }], at: 0 }
+}
 const gone = () => here() && router.replace({ path: '/posts', query: { list: post.value!.list } }) // deleted, with its folder
 </script>
 
@@ -234,20 +250,24 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
     </p>
     <template v-if="post">
       <PostCard :post="post" :lines="state" :note="why(post)" @look="(items, at) => (look = { items, at })" />
-      <div class="row folder">
-        <span class="muted">文件夹</span><h3>{{ post.folder_name }}</h3>
-        <button @click="renameFolder">改文件夹名字</button>
+      <p v-if="!post.media" class="muted">普通帖没有文件夹。用户点帖子上的【进入主页】，到你的主页。</p>
+      <div v-else class="row folder">
+        <template v-if="paid">
+          <span class="muted">标题</span><h3>{{ post.folder_name }}</h3><button @click="renameFolder">改标题</button>
+          <span class="muted">售价</span><h3>¥{{ post.price }}</h3><button @click="changePrice">改金额</button>
+        </template>
+        <template v-else><span class="muted">文件夹</span><h3>{{ post.folder_name }}</h3><button @click="renameFolder">改文件夹名字</button></template>
         <span class="row end">
           <button v-if="sorting" class="primary" :disabled="saving || dragging !== null" @click="stopSorting">完成</button>
           <template v-else>
             <button v-if="movable.length > 1" @click="startSorting">调整顺序</button>
             <label class="btn" :class="{ off: post.sent_at }">
-              上传视频<input type="file" :disabled="!!post.sent_at" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov" multiple @change="pick" />
+              上传{{ what }}<input type="file" :disabled="!!post.sent_at" :accept="pictures ? IMAGES : 'video/mp4,video/quicktime,video/x-matroska,video/webm,.mkv,.mov'" multiple @change="pick" />
             </label>
           </template>
         </span>
       </div>
-      <p class="muted">{{ hint }}</p>
+      <p v-if="post.media" class="muted">{{ hint }}</p>
     </template>
     <ol v-if="sorting" ref="listEl" class="sortlist" :class="{ dragging: dragging !== null }">
       <li v-for="v in order" :key="v.id" :data-id="v.id" :class="{ lifted: v.id === dragging }">
@@ -261,17 +281,17 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
         <span class="muted">{{ tabs[tabOf(v, post!)] }}</span>
       </li>
     </ol>
-    <template v-else-if="read && tab">
+    <template v-else-if="read && post?.media && tab">
       <div class="tabs">
         <RouterLink v-for="t in names" :key="t" :to="{ query: { tab: t } }" :class="{ on: t === tab }">
           {{ tabs[t] }}<b v-if="inTab(t).length" :class="{ err: t === 'refused' || t === 'failed' }">{{ inTab(t).length }}</b>
         </RouterLink>
       </div>
-      <p v-if="tab === 'refused'" class="muted">未通过的视频用户看不到，也不会再次送审，不影响提交。只能播放和删除；要再发，重新上传。</p>
-      <p v-if="tab === 'failed'" class="muted">这些视频没有处理成功（超过 24 小时没传完的也在这里），不会送审，用户看不到。重新上传一个，再把这里的删掉。</p>
+      <p v-if="tab === 'refused'" class="muted">未通过的{{ what }}用户看不到，也不会再次送审，不影响提交。只能查看和删除；要再发，重新上传。</p>
+      <p v-if="tab === 'failed'" class="muted">这些{{ what }}没有处理成功（超过 24 小时没传完的也在这里），不会送审，用户看不到。重新上传一个，再把这里的删掉。</p>
       <p v-if="tab === 'failed' && post?.sent_at" class="muted">审核期间不能上传：等出结论后再传，或者先取消送审（再提交要重新排队）。</p>
       <div v-if="shown.length" class="scroll"><table>
-        <tr><th>封面</th><th>标题</th><th v-if="tab !== 'live'">{{ tab === 'refused' ? '原因' : '状态' }}</th><th>时长</th><th>大小</th><th>上传时间</th><th></th></tr>
+        <tr><th>{{ pictures ? '图片' : '封面' }}</th><th>{{ pictures ? '文件名' : '标题' }}</th><th v-if="tab !== 'live'">{{ tab === 'refused' ? '原因' : '状态' }}</th><th v-if="!pictures">时长</th><th>大小</th><th>上传时间</th><th></th></tr>
         <tr v-for="v in shown" :key="v.id">
           <td>
             <Cover :url="v.cover_url" />
@@ -291,18 +311,18 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
               <div class="muted note">续传不了就删除后重新上传</div>
             </template>
           </td>
-          <td>{{ duration(v.duration_sec) }}</td>
+          <td v-if="!pictures">{{ duration(v.duration_sec) }}</td>
           <td>{{ bytes(v.size_bytes) }}</td>
           <td class="muted narrow">{{ time(v.created_at) }}</td>
           <td class="actions many">
-            <button v-if="[3, 5, 6].includes(v.status)" @click="play(v)">播放</button>
-            <label v-if="tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" @change="pickCover(v, $event)" /></label>
-            <button v-if="tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
+            <button v-if="[3, 5, 6].includes(v.status)" @click="view(v)">{{ pictures ? '看大图' : '播放' }}</button>
+            <label v-if="!pictures && tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" :accept="IMAGES" @change="pickCover(v, $event)" /></label>
+            <button v-if="!pictures && tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
             <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>
           </td>
         </tr>
       </table></div>
-      <p v-else class="empty">{{ videos.length ? none[tab] : '文件夹里还没有视频。' }}</p>
+      <p v-else class="empty">{{ videos.length ? `没有${tabs[tab]}的${what}。` : `文件夹里还没有${what}。` }}</p>
     </template>
   </section>
 
@@ -313,5 +333,6 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
 <style>
 .folder { margin-bottom: 6px; }
 .folder h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.folder button + .muted { margin-left: 14px; }
 .folder + .muted { margin: 0; }
 </style>

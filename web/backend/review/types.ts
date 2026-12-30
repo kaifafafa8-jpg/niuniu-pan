@@ -1,6 +1,11 @@
+import type { Kind, Media } from '../shared/kinds'
+
 // A post and its folder, as a reviewer sees them. Both have the one id.
 export type Item = {
   id: string
+  kind: Kind; media: Media
+  price: number | null // whole yuan, of a paid post
+  day: Day
   kol: { id: string; name: string; avatar_url: string | null }
   folder: string
   online: boolean
@@ -8,7 +13,7 @@ export type Item = {
   published_at: string | null
   down_reason: string | null
   hidden: 'kol' | 'stopped' | null // by the KOL himself, or because he was stopped with all his posts
-  saves: number // users who have the folder in their drive
+  saves: number // users who have the folder in their drive: saved, or bought
   waiting_since: string | null // sent in then, and waits for a verdict
   text: string
   pictures: Picture[]
@@ -26,6 +31,9 @@ export type Item = {
   // be taken back.
   refusal: (Refusal & { id: string; undo: 'yes' | keyof typeof noUndo }) | null
 }
+// What the KOL has posted on the day of this post, by the publish time. rows: all kinds together, then each kind, and of each
+// how many posts, in 推荐, 顶级, 人上人, 不通过.
+export type Day = { date: string; rows: number[][] }
 type Refusal = { reason: string; at: string; by: string }
 type Change = 'new' | 'same' | null // null: there is nothing to compare it with
 export type Picture = { small_url: string | null; url: string | null; change: Change }
@@ -34,6 +42,7 @@ export type Video = {
   id: string; title: string
   status: 3 | 5 | 6 // passed, not judged yet, refused
   duration_sec: number; cover_url: string | null; change: Change
+  picture_url: string | null // it is a picture, and no video
   reason: string | null // refused, and why
 }
 

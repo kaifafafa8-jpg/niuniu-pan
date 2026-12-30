@@ -1,13 +1,20 @@
 import { ref, watch } from 'vue'
-import { token } from './shell'
+import { receive, token } from './shell'
 import { notify } from './ui'
 
 export type Kol = { id: string; name: string; avatar_url: string | null }
-export type KolPage = Kol & { bio: string; fans: number; followed: boolean }
+export type Kind = 'resource' | 'plain' | 'paid' // a folder to save, none at all, a folder to buy
+export type KolPage = Kol & { bio: string; fans: number; followed: boolean; kinds: Kind[] } // kinds: of the posts that are there
 export type Size = { width: number; height: number }
 export type Post = {
   id: string // also that of its folder, for the shell
   kol: Kol
+  kind: Kind
+  // Of its folder: what is in it and how many, and of a paid post the price in yuan and whether this user has paid it.
+  media: 'video' | 'picture' | null
+  count: number
+  price: number | null
+  bought: boolean
   text: string
   media_type: 0 | 1 | 2 // text only, images, one video
   image_urls: string[] // for the whole screen
@@ -21,6 +28,9 @@ export type Post = {
   pinned: boolean // only the KOL's own page puts these first
   badge: 'top' | 'hang' | null // what the platform says of it. The server sends no 'hang' yet.
 }
+// Bought since the lists were loaded. The shell says so.
+export const bought = ref<ReadonlySet<string>>(new Set())
+receive('bought', data => (bought.value = new Set([...bought.value, String(data.folder_id)])))
 export type Page<T> = { items: T[]; next_cursor: string | null }
 
 export async function request<T>(method: string, path: string): Promise<T> {

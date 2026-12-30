@@ -1,4 +1,4 @@
-import { ref, watch, type Ref } from 'vue'
+import { ref, shallowRef, watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { onReturn } from '../../away'
 
@@ -7,8 +7,23 @@ import { onReturn } from '../../away'
 export type Tab = 'discover' | 'drive' | 'me'
 export const tab = ref<Tab>('discover')
 
+// The two parts of 网盘. There is only the first one until something has been bought.
+export const part = ref<'saved' | 'bought'>('saved')
+
 // The folder 立即查看 leads to: the next look at the list starts at the top, newest first, and marks it.
 export const justSaved = ref('')
+// The same for 查看资源: the folder, in the list of what was bought from this KOL.
+export const justBought = ref<{ kid: string; fid: string } | null>(null)
+// 立即查看 and 查看资源 lead to 网盘 from wherever 发现 was open. Home.vue goes there.
+export function toDrive(to: { saved: string } | { kid: string; fid: string }) {
+  if ('saved' in to) justSaved.value = to.saved
+  else justBought.value = to
+  tab.value = 'drive'
+  visit.value = null
+}
+
+// 查看主页: the page of this KOL in 发现, which lies over the folders until it closes.
+export const visit = shallowRef<{ id: string; name: string; avatar_url: string | null } | null>(null)
 
 export const folderIcon =
   'M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2h8.8A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11Z'
@@ -57,6 +72,13 @@ const names = [
 ]
 export const nameOf = (id: string) => `${names[Number(id) % names.length]}牛牛`
 
+// 9999, 1.2万, 23万: cut, never rounded up. The same as in 发现.
+export function count(n: number): string {
+  if (n < 10000) return String(n)
+  const w = Math.floor(n / 1000) / 10
+  return `${w < 10 ? w : Math.floor(w)}万`
+}
+
 export function duration(sec: number): string {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60
   const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0')
@@ -73,7 +95,7 @@ export function back(router: Router, parent: string) {
 // The sheets that may lie over any page: buy, account, switch. The address says which one is open (?sheet=…),
 // so each is one history entry of the page below it, and the phone's back key closes it. name and seen
 // belong to that page (Folder.vue) and must be on this entry too, for a reload.
-export function openSheet(router: Router, query: { sheet: string; vid?: string }) {
+export function openSheet(router: Router, query: { sheet: string; vid?: string; fid?: string }) {
   const { name, seen } = history.state ?? {}
   router.push({ path: router.currentRoute.value.path, query, state: { name, seen } })
 }

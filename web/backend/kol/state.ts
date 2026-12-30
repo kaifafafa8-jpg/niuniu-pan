@@ -1,3 +1,5 @@
+import { gradeName } from '../shared/grades'
+import { some, thing } from '../shared/kinds'
 import { uploads } from '../shared/upload'
 import { latest, lists, tabs, type KolPost, type KolVideo, type Tab } from './types'
 
@@ -10,6 +12,8 @@ export const online = (p: KolPost) => p.list === 'published' || p.list === 'hidd
 // Sent in, and no reviewer has it: something is still being processed, or nothing is left to judge and the system is about to
 // take the post back.
 const underway = (p: KolPost) => !!p.sent_at && (p.processing || p.own_failed || p.nothing)
+// 顶级 and so on, for as long as it means anything.
+export const gradeOf = (p: KolPost) => (online(p) && p.grade ? gradeName(p.grade) : '')
 const own = (p: KolPost) => (latest(p).media_type === 2 ? '短片' : '图片')
 
 // The column 状态 speaks of the post alone.
@@ -23,7 +27,7 @@ export function ofPost(p: KolPost): Line[] {
   return out
 }
 
-// The column 文件夹 speaks of the videos alone. tab: where on the page of the post they are.
+// The column 文件夹 speaks of the files alone. tab: where on the page of the post they are.
 export const tones: Record<Tab, Tone | undefined> = { live: undefined, todo: 'todo', waiting: 'wait', refused: 'err', failed: 'err' }
 export function ofVideos(p: KolPost): (Line & { tab: Tab })[] {
   const { uploading, processing, fresh, live, refused, failed } = p.videos
@@ -48,8 +52,8 @@ export function lacks(p: KolPost): string {
     const lost = own(p) === '短片' ? '短片' : `${image_small_urls.filter(url => !url).length} 张图片`
     return `${error ? `${error}。` : ''}${lost}没传${status === 1 ? '完' : '好'}，点“编辑”重新选。`
   }
-  if (p.uploading) return '有视频还没传完：传完它，或者删掉它，才能提交。'
-  return p.nothing ? '至少要有 1 个视频（红色的不算）。' : ''
+  if (p.uploading) return `有${thing(p.media)}还没传完：传完它，或者删掉它，才能提交。`
+  return p.nothing ? `至少要有 ${some(1, p.media)}（红色的不算）。` : ''
 }
 // There is something that he may send in, now or once nothing is missing. A post that was online once needs a change for it.
 export const unsent = (p: KolPost) => !p.sent_at && (!p.live || !p.nothing || p.uploading)

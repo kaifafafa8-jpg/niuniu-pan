@@ -66,7 +66,7 @@ watch([() => post.version, live, () => c.value.text], () => {
 .post .choices button { padding: 3px 12px; font-size: 13px; }
 /* The line: above it we speak, below it stands what the KOL wrote. */
 .post .body { display: flex; gap: 20px; align-items: flex-start; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-/* Five pictures in a row, so nine make two rows and the videos below stay on the first screen. */
+/* Five pictures in a row, so nine make two rows and the folder below stay on the first screen. */
 .shots { flex: none; display: flex; flex-wrap: wrap; gap: 8px; max-width: 392px; }
 .shots > * { position: relative; width: 72px; height: 72px; padding: 0; overflow: hidden; border-radius: 6px; background: #f0eee6; }
 .shots button { cursor: zoom-in; }

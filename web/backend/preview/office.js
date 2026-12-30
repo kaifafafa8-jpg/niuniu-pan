@@ -3,6 +3,7 @@
 (function () {
   const W = (window.__WORLD__ = parent.__WORLD__)
   const FIND = (window.__DEMO_FIND__ = parent.__DEMO_FIND__)
+  parent.__DEMO_HISTORY__().join(window)
 
   // Its own, and kept by the page around it: a file opened from disk shares one localStorage with every other such file.
   const store = parent.__STORES__[OFFICE]

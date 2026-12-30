@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, ask, call, errorText, me, order, refreshMe, result, state, type Order } from '../api'
+import { ApiError, ask, call, errorText, me, order, refreshMe, result, state, type Resource } from '../api'
+import { retry } from '../connect'
 import Credential from '../Credential.vue'
 import Sheet from '../Sheet.vue'
-import { back, closeSheet, notify } from '../ui'
+import { back, closeSheet, notify, toDrive } from '../ui'
 
-// Buying a membership, in one sheet over the page the user is on. Whether it was paid is only ever the
-// server's word (ask), never a guess from here.
+// Buying a membership, or a resource (?fid=…), in one sheet over the page the user is on. Whether it was paid is only ever
+// the server's word (ask), never a guess from here.
 const router = useRouter()
 const route = useRoute()
 
 // The player of another film below this sheet. Leaving for elsewhere takes its place in the history too, or the
-// back key would lead to it from there. route.name says whether that film may still be watched: after a restart
+// back key would lead to it from there. The address says whether that film may still be watched: after a restart
 // it is asked for anew, and once it is refused, Folder.vue puts this sheet over the folder instead.
 const filmBelow = () => /\/videos\/\d+$/.test(history.state.back)
 function dropFilm(then: () => void) {
@@ -20,8 +21,8 @@ function dropFilm(then: () => void) {
   router.back()
 }
 function close() {
-  const { name, path } = route
-  if (name === 'player' || !filmBelow()) closeSheet(router)
+  const { params, path } = route
+  if (params.vid || !filmBelow()) closeSheet(router)
   else dropFilm(() => back(router, path))
 }
 
@@ -32,15 +33,39 @@ const methods = { wechat: '微信支付', alipay: '支付宝' }
 
 // The app was stopped, or logged out, in the middle of this payment. One whose sheet the user has closed is
 // followed in the background only; here the user starts anew.
-const resumed = order.value?.left ? null : order.value
-const step = ref<'plan' | 'pay' | 'wait'>(resumed ? 'wait' : 'plan')
-const view = computed(() => (result.value ? (result.value.paid ? 'paid' : 'mismatch') : step.value))
+const resumed = order.value?.left ? undefined : order.value?.all.at(-1)
+const fid = resumed ? resumed.resource?.fid : (route.query.fid as string | undefined)
+const resource = shallowRef(resumed?.resource)
+const step = ref<'plan' | 'pay' | 'wait'>(resumed ? 'wait' : fid ? 'pay' : 'plan')
+const view = computed(() => result.value?.status ?? step.value)
 const plan = shallowRef(plans.find(p => p.months === resumed?.months) ?? plans[0])
 const method = ref<keyof typeof methods>('wechat')
 // The video that led here, with what its folder page needs: that page may be gone by the time it is paid.
 const { name = '', seen = '' } = (history.state ?? {}) as { name?: string; seen?: string }
-const to: Order['to'] = resumed ? resumed.to
+const to = resumed ? resumed.to
   : route.query.vid ? { path: `/folders/${route.params.fid}/videos/${route.query.vid}`, name, seen } : undefined
+
+// What a resource costs is the server's word too, and whether it can be bought.
+const failed = ref('') // it could not be read, or it is gone
+const missing = ref(false)
+async function loadResource() {
+  failed.value = ''
+  try {
+    const { bought, ...r } = await call<Omit<Resource, 'fid'> & { bought: boolean }>('GET', `/folders/${fid}`)
+    if (gone || result.value) return
+    if (!bought) return void (resource.value = { ...r, fid: fid! })
+    notify('这个资源你已经买过了')
+    see({ ...r, fid: fid! })
+  } catch (e) {
+    missing.value = e instanceof ApiError && e.code === 'NOT_FOUND'
+    failed.value = missing.value ? '内容已下架，无法购买' : errorText(e, '加载失败')
+  }
+}
+// 查看资源: to the folders of this KOL in 网盘.
+function see({ kol, fid }: Resource) {
+  toDrive({ kid: kol.id, fid })
+  close()
+}
 
 // The page behind may show a membership from before a payment that came in late: buying again then has to
 // say 续费 and how many days there are.
@@ -61,13 +86,21 @@ async function pay() {
     // The money for an earlier order may have come in just now. Then a second payment must not start.
     await ask()
     if (gone || view.value !== 'pay') return
-    const { id, pay_url } = await call<{ id: string; pay_url: string }>('POST', '/orders', { months: plan.value.months, method: method.value })
+    const what = resource.value ? { folder_id: resource.value.fid, price: resource.value.price } : { months: plan.value.months }
+    const { id, pay_url } = await call<{ id: string; pay_url: string }>('POST', '/orders', { ...what, method: method.value })
     if (gone || view.value !== 'pay') return
-    order.value = { ids: [...(order.value?.ids ?? []), id], months: plan.value.months, to }
+    // A resource has one order, however often the user tries: so nobody can pay for it twice.
+    const before = (order.value?.all ?? []).filter(o => o.id !== id)
+    order.value = { all: [...before, resource.value ? { id, resource: resource.value } : { id, months: plan.value.months, to }] }
     step.value = 'wait'
     answer.value = ''
     location.href = pay_url
   } catch (e) {
+    // Bought on another phone meanwhile, or taken down.
+    if (resource.value && e instanceof ApiError && ['INVALID_STATE', 'NOT_FOUND', 'PRICE_CHANGED'].includes(e.code)) {
+      if (e.code === 'PRICE_CHANGED') error.value = '价格刚有变化，请看过再付'
+      return void loadResource()
+    }
     // The server has no orders until the payment company is connected (contract M6).
     error.value = e instanceof ApiError && e.code === 'NOT_FOUND' ? '支付还没有开放，请联系管理员开通'
       : errorText(e, '下单失败，请重试或换一种支付方式')
@@ -97,16 +130,21 @@ watch(order, o => {
   close()
 })
 
+// The resource that the answer is about.
+const bought = computed(() => result.value?.order.resource)
+
 // On to the video, in the place of this sheet: its page asks /play by itself.
 function finish() {
   if (gone) return // a second tap
-  const to = result.value!.to
+  const { to } = result.value!.order
   if (!to) return close()
   const go = () => router.replace({ path: to.path, state: { name: to.name, seen: to.seen } })
   if (filmBelow()) dropFilm(go)
   else go()
 }
 
+// Also for 重新支付: the order may have run out, and a new one is made at the price of now.
+watch(step, s => s === 'pay' && fid && loadResource(), { immediate: true })
 onBeforeUnmount(() => {
   gone = true
   if (state.value !== 'ready') return // thrown out by a login elsewhere: the sheet comes back after the next one
@@ -116,12 +154,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Sheet @close="view === 'paid' ? finish() : close()">
+  <Sheet @close="view === 'paid' && !bought ? finish() : close()">
     <template v-if="view === 'plan'">
       <h2>{{ me!.is_member ? '续费大会员' : '开通大会员' }}</h2>
       <p v-if="me!.is_member" class="muted">剩余的 {{ me!.member_days_left }} 天会保留，新买的天数接在后面</p>
       <p v-if="order" class="muted">上一笔付款还没有结果。付过款就不用再付</p>
-      <p class="benefit"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>完整观看网盘里的全部视频</p>
+      <p class="benefit"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>完整观看保存到网盘的全部视频</p>
+      <p class="muted except">付费资源要单独购买，不包含在内</p>
       <div class="plans" role="radiogroup" aria-label="时长">
         <button v-for="p in plans" :key="p.months" role="radio" :aria-checked="p === plan" @click="plan = p">
           <span v-if="p === plans[0]" class="best">最划算</span>
@@ -132,13 +171,21 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else-if="view === 'pay'">
-      <header class="step">
+      <h2 v-if="fid">请选择支付方式</h2>
+      <header v-else class="step">
         <button class="plain back" aria-label="返回" @click="busy || (step = 'plan')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg></button>
         <h2>请选择支付方式</h2>
       </header>
       <div class="box bill">
-        <div><p>网盘大会员</p><p class="muted">{{ plan.months }} 个月（{{ plan.months * 30 }} 天）</p></div>
-        <b>¥{{ plan.price }}</b>
+        <p v-if="failed" class="err">{{ failed }}<button v-if="!missing" class="plain" @click="retry(loadResource)">重试</button></p>
+        <template v-else-if="fid">
+          <div><p>{{ resource?.name ?? '加载中…' }}</p><p class="muted">{{ resource?.kol.name }}&nbsp;</p></div>
+          <b v-if="resource">¥{{ resource.price }}</b>
+        </template>
+        <template v-else>
+          <div><p>网盘大会员</p><p class="muted">{{ plan.months }} 个月（{{ plan.months * 30 }} 天）</p></div>
+          <b>¥{{ plan.price }}</b>
+        </template>
       </div>
       <div class="box" role="radiogroup" aria-label="支付方式">
         <button v-for="(text, key) in methods" :key="key" class="plain method" role="radio" :aria-checked="key === method" @click="busy || (method = key)">
@@ -148,14 +195,14 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <p v-if="error" class="err" role="alert">{{ error }}</p>
-      <button class="primary go" :disabled="busy" @click="pay">{{ busy ? '正在下单…' : '确认支付' }}</button>
+      <button class="primary go" :disabled="busy || (!!fid && !resource)" @click="pay">{{ busy ? '正在下单…' : '确认支付' }}</button>
     </template>
 
     <template v-else-if="view === 'wait'">
       <h2>等待支付结果</h2>
       <div class="waiting">
         <i class="spin" />
-        <p>付过款就不用再付，到账后自动开通</p>
+        <p>付过款就不用再付，到账后自动{{ resource ? '放进网盘' : '开通' }}</p>
         <p class="muted" role="status">{{ answer }}</p>
       </div>
       <button class="go" :disabled="asking" @click="refresh">{{ asking ? '查询中…' : '刷新支付结果' }}</button>
@@ -164,15 +211,27 @@ onBeforeUnmount(() => {
 
     <template v-else-if="view === 'paid'">
       <h2>支付成功</h2>
-      <p class="total">大会员剩余 {{ me!.member_days_left }} 天</p>
+      <p class="total">{{ bought ? `${bought.kol.name}，${bought.name}` : `大会员剩余 ${me!.member_days_left} 天` }}</p>
       <Credential />
-      <p class="muted keep">请截屏保存。换手机或重装后，用恢复码或这张二维码找回账号和会员。</p>
-      <button class="primary go" @click="finish">我知道了</button>
+      <template v-if="bought">
+        <p class="muted keep">资源购买永久有效，请截图保存用户凭证。换手机或重装 App 后，用恢复码或这张二维码找回账号和已购资源。</p>
+        <button class="primary go" @click="gone || see(bought)">查看资源</button>
+      </template>
+      <template v-else>
+        <p class="muted keep">请截屏保存。换手机或重装后，用恢复码或这张二维码找回账号和会员。</p>
+        <button class="primary go" @click="finish">我知道了</button>
+      </template>
+    </template>
+
+    <template v-else-if="view === 'refund'">
+      <h2>没有买到</h2>
+      <p class="wrong">付款的时候，「{{ bought!.name }}」刚好被下架了，所以没有放进网盘。钱会退给你：请联系管理员，报上用户 ID {{ me!.id }}。</p>
+      <button class="primary go" @click="close">我知道了</button>
     </template>
 
     <template v-else>
-      <h2>没有开通</h2>
-      <p class="wrong">收到的金额和订单不符，所以没有开通大会员。请不要再次付款，联系管理员处理，报上用户 ID {{ me!.id }}。</p>
+      <h2>{{ bought ? '没有买到' : '没有开通' }}</h2>
+      <p class="wrong">收到的金额和订单不符，所以{{ bought ? `「${bought.name}」没有放进网盘` : '没有开通大会员' }}。请不要再次付款，联系管理员处理，报上用户 ID {{ me!.id }}。</p>
       <button class="primary go" @click="close">我知道了</button>
     </template>
   </Sheet>
@@ -180,6 +239,7 @@ onBeforeUnmount(() => {
 
 <style>
 .benefit { display: flex; align-items: center; gap: 8px; margin: 14px 20px 0; }
+.sheet > .muted.except { margin: 2px 20px 0 46px; }
 .benefit svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--clay); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 .plans { display: flex; gap: 10px; margin: 30px 20px 0; }
@@ -193,7 +253,9 @@ onBeforeUnmount(() => {
 .sheet .step h2 { margin: 0 52px 0 0; }
 .box { margin: 14px 20px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .bill { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
-.bill b { font-size: 22px; font-weight: 600; }
+.bill > div { min-width: 0; margin-right: 12px; overflow-wrap: anywhere; }
+.bill .err button { margin-left: 10px; color: inherit; text-decoration: underline; }
+.bill b { flex: none; font-size: 22px; font-weight: 600; }
 .box .method { display: flex; align-items: center; gap: 12px; width: 100%; height: 56px; padding: 0 16px; }
 .method + .method { border-top: 1px solid var(--line); border-radius: 0; }
 .method svg { width: 26px; height: 26px; }
