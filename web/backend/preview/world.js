@@ -9,8 +9,9 @@ window.__WORLD__ = (function () {
   const midnight = ms => new Date(ms).setHours(0, 0, 0, 0)
   const { photos, clips } = window.__DEMO_MEDIA__
   const { out: ready, fresh, changed, back, more } = window.__SAMPLES__
-  const films = Object.fromEntries(Object.entries(window.__DEMO_FILMS__).map(([key, [sec, data]]) =>
-    [key, { sec, url: URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'video/mp4' })) }]))
+  const blob = (data, type) => URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type }))
+  const films = Object.fromEntries(Object.entries(window.__DEMO_FILMS__).map(([key, [sec, data, still]]) =>
+    [key, { sec, url: blob(data, 'video/mp4'), still: blob(still, 'image/webp') }]))
   let next = 20000
   const id = () => String(++next)
   // The same numbers every time the page is opened.
@@ -194,13 +195,18 @@ window.__WORLD__ = (function () {
     // Every folder starts with another one.
     const cover = photos[kol.covers[(posts.filter(o => o.kol === kol).length + p.videos.length) % kol.covers.length]]
     if (p.media === 'picture') {
-      p.videos.push({ id: id(), post: p, title, duration_sec: null, url: cover.url, size: cover.size, cover_url: cover.url, status: 5, reason: null, ready_at: null, size_bytes: 3e6 + random(90) * 1e5, created_at: time(), ...more })
+      p.videos.push({ id: id(), post: p, title, duration_sec: null, url: cover.url, size: cover.size, still: cover.url, status: 5, reason: null, ready_at: null, size_bytes: 3e6 + random(90) * 1e5, created_at: time(), ...more })
       return p.videos.at(-1)
     }
     // status: 1 uploading, 2 being transcoded, 3 passed, 4 failed, 5 not reviewed, 6 turned down.
-    p.videos.push({ id: id(), post: p, title, duration_sec: film.sec, url: film.url, cover_url: covered ? cover.url : null, status: 5, reason: null, ready_at: null, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: time(), ...more })
+    p.videos.push({ id: id(), post: p, title, duration_sec: film.sec, url: film.url, own: covered ? cover.url : null, still: film.still, status: 5, reason: null, ready_at: null, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: time(), ...more })
     return p.videos.at(-1)
   }
+  // Covers. Of a video: the KOL's own, else a frame from its middle, taken when it was processed. Of a folder: the KOL's own,
+  // else that of its first file, as users see the folder; before anything has passed, the first that will. null: there is
+  // none, and the page shows the same picture everywhere.
+  const cover = v => v?.own ?? (v && [3, 5, 6].includes(v.status) ? v.still : null) ?? null
+  const front = p => p.own ?? cover(p.videos.find(v => v.status === 3) ?? p.videos.find(v => v.status === 5))
   function deleteVideo(v) { // K11
     demand(!(v.post.sent && [2, 5].includes(v.status)))
     v.post.videos.splice(v.post.videos.indexOf(v), 1)
@@ -307,11 +313,11 @@ window.__WORLD__ = (function () {
     const change = same => (was ? (same ? 'same' : 'new') : null)
     const [first] = v.files, film = v.type === 2
     return {
-      id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, price: p.price, day: dayOf(p), folder: p.folder_name, online: online(p), grade: p.grade, published_at: p.published && iso(p.published), down_reason: p.down_reason,
+      id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, price: p.price, day: dayOf(p), folder: p.folder_name, cover_url: front(p), online: online(p), grade: p.grade, published_at: p.published && iso(p.published), down_reason: p.down_reason,
       hidden: p.hidden ? 'kol' : p.kol.hide_posts ? 'stopped' : null, saves: p.kind === 'paid' ? buyers(p) : p.saves, waiting_since: p.sent && iso(p.sent), text: v.text,
       pictures: film ? [] : v.files.map(f => ({ small_url: f?.small ?? null, url: f?.url ?? null, change: change(was?.media.includes(f?.key)) })),
       film: film && first ? { url: first.url, poster_url: first.poster, change: change(was?.media.includes(first.key)) } : null,
-      videos: p.videos.filter(v => [3, 5, 6].includes(v.status)).map(v => ({ id: v.id, title: v.title, status: v.status, duration_sec: v.duration_sec, cover_url: v.cover_url, picture_url: p.media === 'picture' ? v.url : null, change: change(was?.videos.some(w => w.id === v.id)), reason: v.reason })),
+      videos: p.videos.filter(v => [3, 5, 6].includes(v.status)).map(v => ({ id: v.id, title: v.title, status: v.status, duration_sec: v.duration_sec, cover_url: cover(v), picture_url: p.media === 'picture' ? v.url : null, change: change(was?.videos.some(w => w.id === v.id)), reason: v.reason })),
       stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, films_gone: 0, videos_gone: [], refusal: null,
     }
   }
@@ -400,7 +406,7 @@ window.__WORLD__ = (function () {
     return p
   }
   // pictures: what a folder of pictures holds.
-  const addPictures = (p, keys) => keys.split(' ').forEach(key => addVideo(p, `IMG_${4100 + p.videos.length * 3}.jpg`, true, { url: photos[key].url, cover_url: photos[key].url, size: photos[key].size }))
+  const addPictures = (p, keys) => keys.split(' ').forEach(key => addVideo(p, `IMG_${4100 + p.videos.length * 3}.jpg`, true, { url: photos[key].url, still: photos[key].url, size: photos[key].size }))
   const fromSample = (s, hours) => ago(hours, () => {
     const p = write(s.kol, s.folder ?? '', () => words(s.text, s.images, s.clip), s.titles ?? [], s.covers ?? 99, { kind: s.kind, price: s.price, media: s.pictures ? 'picture' : 'video' })
     if (s.pictures) addPictures(p, s.pictures)
@@ -450,7 +456,7 @@ window.__WORLD__ = (function () {
 
   // The KOL whose back office the demo opens: every list has something in it, and every state stands somewhere.
   const sea = byKey.sea
-  const mine = (hours, folder, titles, text, images) => fromSample({ kol: 'sea', folder, titles, covers: titles.length, text, images }, hours)
+  const mine = (hours, folder, titles, text, images) => fromSample({ kol: 'sea', folder, titles, covers: 1, text, images }, hours)
   mine(0.3, '海獭的一天', [], '海獭睡觉的时候会牵着手，怕漂散了。')
   // Sent in while its second video is still being processed: that takes until 20 seconds after the demo was opened.
   const night = mine(0.6, '夜潜', ['夜潜（上）', '夜潜（下）'], '晚上的海和白天是两个地方。', 'jelly13 jelly16')
@@ -477,7 +483,8 @@ window.__WORLD__ = (function () {
   plankton.draft.status = 3
   ago(5.5, () => write('sea', '沉船内部 360 度', () => words('第一次有人把相机带进去。', 'jelly5'), [], 0, { kind: 'paid', price: 35, media: 'picture' }))
   ago(0.2, () => write('sea', '', () => words('船修好了，周五出海。'), [], 0, { kind: 'plain' }))
-  mine(26, '潮间带', ['退潮之后', '石头底下'], '退潮以后的四个小时，石头底下比海里还热闹。', 'reef10 turtle17')
+  // No frame could be taken out of the second one.
+  mine(26, '潮间带', ['退潮之后', '石头底下'], '退潮以后的四个小时，石头底下比海里还热闹。', 'reef10 turtle17').videos[1].still = null
   const hike = mine(31, '高原徒步全记录', ['徒步 Day1', '徒步 Day2'], '海拔 4700 米的垭口，风大到站不住。\n想一起走的，加群 88231907。', 'snow9 mountain7')
   ago(30, () => send(hike))
   ago(27, () => judge(hike, 0, me, '有广告或联系方式'))
@@ -643,7 +650,7 @@ window.__WORLD__ = (function () {
 
   // ---- the back office of a KOL
 
-  const kolVideo = v => ({ id: v.id, picture_url: v.post.media === 'picture' ? v.url : null, title: v.title, duration_sec: [3, 5, 6].includes(v.status) ? v.duration_sec : null, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
+  const kolVideo = v => ({ id: v.id, picture_url: v.post.media === 'picture' ? v.url : null, title: v.title, duration_sec: [3, 5, 6].includes(v.status) ? v.duration_sec : null, cover_url: cover(v), status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   const content = v => v && {
     status: v.status, text: v.text, media_type: v.type, image_urls: v.type === 1 ? v.files.map(f => f?.url ?? null) : [], image_small_urls: v.type === 1 ? v.files.map(f => f?.small ?? null) : [],
     video_url: v.type === 2 ? v.files[0]?.url ?? null : null,
@@ -651,7 +658,7 @@ window.__WORLD__ = (function () {
   function kolPost(p) {
     const time = at => (at ? iso(at) : null)
     return {
-      id: p.id, kind: p.kind, media: p.media, price: p.price, grade: p.live && p.grade, folder_name: p.folder_name, list: listOf(p), version: W(p).id, live: content(p.live), draft: content(p.draft), reason: p.reason, down_reason: p.down_reason,
+      id: p.id, kind: p.kind, media: p.media, price: p.price, grade: p.live && p.grade, folder_name: p.folder_name, cover_url: front(p), list: listOf(p), version: W(p).id, live: content(p.live), draft: content(p.draft), reason: p.reason, down_reason: p.down_reason,
       sent_at: time(p.sent), ...submission(p), hidden: p.hidden, pinned: !!p.pinned, saved_at: time(W(p).at), published_at: time(p.published),
       videos: { uploading: count(p, 1), processing: count(p, 2), failed: count(p, 4), fresh: count(p, 5), live: count(p, 3), refused: count(p, 6) },
     }
@@ -662,6 +669,7 @@ window.__WORLD__ = (function () {
     if (files.length < [0, 1, 1][media_type] || files.length > [0, 9, 1][media_type]) fail(400, 'INVALID_ARGUMENT', 'media_count')
     return version(trim(text), media_type, files)
   }
+  const demandFolder = p => (demand(p.media), p)
   const withUploads = p => ({ post: kolPost(p), uploads: W(p).files.map((file, n) => (file ? null : upload('post', { p, v: W(p), n }, (W(p).type === 2 ? 50 : 20) * MB))) })
   const priced = yuan => (Number.isInteger(yuan) && yuan >= 1 && yuan <= 9999 ? yuan : fail(400, 'INVALID_ARGUMENT', 'price'))
   const shelf = list => list.filter(p => p.kind === 'paid' && online(p)).sort((a, b) => b.shelf - a.shelf)
@@ -708,6 +716,7 @@ window.__WORLD__ = (function () {
           demand(p.live)
           p.hidden = body.hidden
           return kolPost(settle(p))
+        case 'cover-upload': return { upload: upload('front', demandFolder(p), 20 * MB) }
         case 'pinned':
           p.pinned = body.pinned ? p.pinned || Date.now() : 0
           return kolPost(settle(p))
@@ -750,14 +759,19 @@ window.__WORLD__ = (function () {
     return s.startsWith('\xff\xd8\xff') || s.startsWith('\x89PNG') || (s.startsWith('RIFF') && s.slice(8, 12) === 'WEBP')
   }
   // A film that was uploaded, as this browser plays it. Nothing if it cannot: then one of the samples is there instead.
-  async function filmed(blob) {
+  async function filmed(blob, middle) {
     const film = Object.assign(document.createElement('video'), { src: URL.createObjectURL(blob), preload: 'auto' })
     await new Promise(done => (film.onloadeddata = film.onerror = done))
     const { src: url, videoWidth: width, videoHeight: height } = film
     if (!width) return
+    if (middle) {
+      film.currentTime = film.duration / 2
+      await new Promise(done => (film.onseeked = done))
+    }
     const canvas = Object.assign(document.createElement('canvas'), { width, height })
     canvas.getContext('2d').drawImage(film, 0, 0)
-    return { url, duration_sec: Math.ceil(film.duration), poster: canvas.toDataURL('image/jpeg'), size: [width, height] }
+    const frame = canvas.toDataURL('image/jpeg')
+    return { url, duration_sec: Math.ceil(film.duration), [middle ? 'still' : 'poster']: frame, size: [width, height] }
   }
   async function arrived(token, blob) {
     const { kind, target } = uploads[token]
@@ -766,11 +780,11 @@ window.__WORLD__ = (function () {
       const bitmap = (await isImage(blob)) && (await createImageBitmap(blob).catch(() => null))
       const url = URL.createObjectURL(blob)
       target.status = 2
-      return void setTimeout(() => Object.assign(target, bitmap && !bad ? { url, cover_url: url, size: [bitmap.width, bitmap.height], status: 5 } : { status: 4 }), 2000)
+      return void setTimeout(() => Object.assign(target, bitmap && !bad ? { url, still: url, size: [bitmap.width, bitmap.height], status: 5 } : { status: 4 }), 2000)
     }
     if (kind === 'video') {
       target.status = 2
-      filmed(blob).then(own => Object.assign(target, own))
+      filmed(blob, true).then(own => Object.assign(target, own))
       return void setTimeout(() => (target.status = bad ? 4 : 5), 8000)
     }
     const picture = kind !== 'post' || target.v.type === 1
@@ -784,7 +798,7 @@ window.__WORLD__ = (function () {
       target.k.avatar_url = url
       return void (target.by && note(target.by, `上传 KOL ${target.k.name} 的新头像`))
     }
-    if (kind === 'cover') return void (target.cover_url = url)
+    if (kind === 'cover' || kind === 'front') return void (target.own = url)
     const { p, v, n } = target
     // A newer version has taken its place, or it is gone. A broken picture does not keep the others out.
     if (![p.live, p.draft].includes(v) || !posts.includes(p) || v.files[n] || !(v.status === 1 || (v.status === 3 && picture))) return 404
@@ -818,6 +832,9 @@ window.__WORLD__ = (function () {
   const kept = (p, days) => ({ p, at: now - days * DAY, seen: newestFile(p), pinned: false })
   regular.saves = [['从雪山到沙漠 30 天', 0.2], ['唐朝诡事录 第一季', 1], ['30 天在家练肩背', 3], ['Excel 实战技巧', 6], ['胶片入门 10 课', 9], ['海龟的一生', 14]].map(([name, days]) => kept(named(name), days))
   regular.saves[2].pinned = true
+  // One folder with a cover of its own, and one whose first video has none at all.
+  named('海龟的一生').own = photos.reef10.url
+  Object.assign(named('胶片入门 10 课').videos[0], { own: null, still: null })
   novice.saves = [kept(named('馆长的猫 第一年'), 0.1)]
   regular.bought = [['街头胶片原片', 0.1], ['水母高清壁纸', 1.2], ['深海 4K 原片 第一辑', 6], ['面馆二十年：全部配方', 9], ['潜水入门 12 课', 20], ['自驾路线图 带坐标', 31]].map(([name, days]) => kept(named(name), days))
   const buyers = p => (p.sold ?? 0) + users.filter(u => u.bought.some(b => b.p === p)).length
@@ -893,9 +910,9 @@ window.__WORLD__ = (function () {
       return { id: u.id, is_member: left > 0, member_expires_at: left ? iso(u.until) : null, member_days_left: Math.ceil(left / DAY), discover_token: `find-${u.id}` }
     }
     const items = list => ({ items: list, next_cursor: null })
-    const video = v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: v.cover_url, ready_at: iso(v.ready_at) })
+    const video = v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: cover(v), ready_at: iso(v.ready_at) })
     const passed = p => p.videos.filter(v => v.status === 3)
-    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, cover_url: (online(p) && passed(p).find(v => v.cover_url)?.cover_url) || null, video_count: count(p, 3), pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
+    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, cover_url: online(p) ? p.own ?? cover(passed(p)[0]) : null, video_count: count(p, 3), pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
     const held = (list, pid) => need(list.find(s => s.p.id === pid))
     let x
     if (path === '/me') return account(u)
@@ -1018,7 +1035,7 @@ window.__WORLD__ = (function () {
       p.media === 'picture' ? addPictures(p, 'milky7 desert5') : addVideo(p, '刚上新的一集', true)
       send(p)
       judge(p, p.grade, me)
-      return `「${p.folder_name}」加了新内容并通过审核。【已购买】里，${p.kol.name} 和这个文件夹都有红点。`
+      return `「${p.folder_name}」加了新内容并通过审核。【已购买】里，${p.kol.name} 和这个文件夹都写着【有更新】。`
     },
     down(u) {
       const p = theirs(u)

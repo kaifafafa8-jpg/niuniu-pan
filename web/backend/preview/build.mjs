@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { build } from 'vite'
 import plainPictures from '../../preview-picture.mjs'
 import { media, photos } from '../../shell/preview/media.mjs'
-import { film, films } from './films.mjs'
+import { film, films, still } from './films.mjs'
 
 const [out, alone] = process.argv.slice(2)
 if (!out) throw new Error('usage: node preview/build.mjs <out.html> [<phone.html>]')
@@ -60,7 +60,7 @@ const drive = await page(shell, join(shell, 'vite.config.ts'), 'shell', text('ph
 const pictures = await media()
 const b64 = file => readFileSync(file).toString('base64')
 const reels = {}
-for (const name of Object.keys(films)) reels[name] = [films[name][0], b64(await film(name))]
+for (const name of Object.keys(films)) reels[name] = [films[name][0], b64(await film(name)), b64(await still(name))]
 const authors = [...new Set(Object.values(photos).map(p => p[2]))].join('、')
 // As data inside a script: no "<" may stand in it, or the page around it would end there.
 const data = value => JSON.stringify(value).replaceAll('<', '\\u003c')

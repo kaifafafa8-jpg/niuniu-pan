@@ -8,6 +8,7 @@ export type Item = {
   day: { date: string; n: Tally } // what the KOL has posted on the day of this post, by the publish time
   kol: { id: string; name: string; avatar_url: string | null }
   folder: string
+  cover_url: string | null // of the folder, in 网盘
   online: boolean
   grade: number | null // null: was never online
   published_at: string | null

@@ -25,9 +25,9 @@ export type Version = {
   status: number; text: string; media_type: number
   image_urls: (string | null)[]; image_small_urls: (string | null)[]; video_url: string | null
 }
-// A post with its folder. folder_name: '' for a plain post. price: whole yuan, of a paid post.
+// A post with its folder. folder_name: '' for a plain post. cover_url: what stands for the folder in 网盘 now, whoever chose it. price: whole yuan, of a paid post.
 export type KolPost = {
-  id: string; kind: Kind; media: Media; folder_name: string; price: number | null; list: List
+  id: string; kind: Kind; media: Media; folder_name: string; cover_url: string | null; price: number | null; list: List
   grade: number | null // null: never online
   live: Version | null // null: never online
   draft: Version | null // saved since, or the first one

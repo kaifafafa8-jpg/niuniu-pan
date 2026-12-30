@@ -36,7 +36,7 @@ window.__DEMO_PHONE__ = function (frame, acts, say, pushed) {
       restart(user())
       return user().until ? '现在是大会员。' : '现在不是大会员：打开【已保存】的视频要开通，【已购买】的直接能看。'
     }],
-    [() => '给买过的一个资源加新内容', () => '看 KOL 和文件夹上的红点', () => W.shop.grow(user())],
+    [() => '给买过的一个资源加新内容', () => '看作者和文件夹上的【有更新】', () => W.shop.grow(user())],
     [() => '违规下架买过的一个资源', () => '看封面上的【已下架】和点开后的提示', () => W.shop.down(user())],
     [() => (W.shop.emptied() ? 'KOL 给它补了内容，审核通过' : 'KOL 删空一个没买过的付费文件夹'), () => (W.shop.emptied() ? '又可以买了' : '看点【购买资源】后的提示'), () => W.shop.empty(user())],
     [() => `断网：${W.phone.offline ? '开' : '关'}，点一下切换`, () => '看加载失败和重试', () => ((W.phone.offline = !W.phone.offline) ? '断网了。' : '网络恢复了。')],

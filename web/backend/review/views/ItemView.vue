@@ -204,7 +204,7 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 
     <section class="files">
       <div class="day" :title="`按发布时间算，${day}`"><Tally :title="day" :n="item.day.n" :here="item.kind" /></div>
-      <header v-if="item.media"><b>{{ item.folder }}</b><span class="muted">{{ some(item.videos.length, item.media) }}</span></header>
+      <header v-if="item.media"><img v-if="item.cover_url" v-picture="item.cover_url" alt="文件夹封面" title="文件夹在用户网盘里的封面" /><b>{{ item.folder }}</b><span class="muted">{{ some(item.videos.length, item.media) }}</span></header>
       <p v-else class="muted without">普通帖没有文件夹。</p>
       <ol>
         <!-- In the order of the arrow keys. The number is the place in the folder. -->
@@ -292,8 +292,9 @@ const last = computed(() => item.rejected ?? item.refusal) // the refusal before
 /* What the KOL has posted that day: small, the folder below needs the room. */
 .item .day { flex: none; margin: 0 16px 10px; }
 .item .files .without { padding: 10px 16px; border-top: 1px solid var(--line); }
-.item .files header { display: flex; gap: 8px; justify-content: space-between; padding: 10px 16px 8px; border: solid var(--line); border-width: 1px 0; }
-.item .files header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .files header { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 16px 8px; border: solid var(--line); border-width: 1px 0; }
+.item .files header img { width: 48px; height: 48px; flex: none; border-radius: 6px; object-fit: cover; }
+.item .files header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .files header .muted { flex: none; }
 .item ol { flex: 1; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .item li button { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 16px 0 8px; border: none; border-radius: 0; background: none; font-size: 13px; text-align: left; }

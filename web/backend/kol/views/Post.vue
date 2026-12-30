@@ -29,6 +29,7 @@ const pictures = computed(() => post.value?.media === 'picture')
 const what = computed(() => thing(post.value?.media ?? null))
 const key = (videoID: string) => `video:${props.id}:${videoID}`
 const coverKey = (videoID: string) => `cover:${videoID}`
+const frontKey = `front:${props.id}` // the cover of the folder
 
 const on = actions(() => load(), () => post.value?.sent_at)
 const { said, error, act } = on
@@ -162,7 +163,7 @@ async function remove(v: KolVideo) {
 }
 
 // The worker converts the cover before answering the last chunk, so success means it is live.
-async function pickCover(v: KolVideo, ev: Event) {
+async function pickCover(of: string, key: string, ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -173,8 +174,8 @@ async function pickCover(v: KolVideo, ev: Event) {
     return
   }
   try {
-    const { upload } = await api<{ upload: Upload }>('POST', `/videos/${v.id}/cover-upload`)
-    await send(coverKey(v.id), file, upload)
+    const { upload } = await api<{ upload: Upload }>('POST', `${of}/cover-upload`)
+    await send(key, file, upload)
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '没有换封面：这个视频刚有变化。' : errorText(e)
   }
@@ -252,11 +253,14 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
       <PostCard :post="post" :lines="state" :note="why(post)" @look="(items, at) => (look = { items, at })" />
       <p v-if="!post.media" class="muted">普通帖没有文件夹。用户点帖子上的【进入主页】，到你的主页。</p>
       <div v-else class="row folder">
+        <Cover :url="post.cover_url" shape="square" />
         <template v-if="paid">
           <span class="muted">标题</span><h3>{{ post.folder_name }}</h3><button @click="renameFolder">改标题</button>
           <span class="muted">售价</span><h3>¥{{ post.price }}</h3><button @click="changePrice">改金额</button>
         </template>
         <template v-else><span class="muted">文件夹</span><h3>{{ post.folder_name }}</h3><button @click="renameFolder">改文件夹名字</button></template>
+        <label class="btn">换封面<input type="file" :accept="IMAGES" @change="pickCover(`/posts/${post.id}`, frontKey, $event)" /></label>
+        <span v-if="uploads.get(frontKey)" class="muted" :class="{ err: uploads.get(frontKey)!.error }">{{ uploads.get(frontKey)!.error ?? `上传中 ${uploads.get(frontKey)!.percent}%` }}</span>
         <span class="row end">
           <button v-if="sorting" class="primary" :disabled="saving || dragging !== null" @click="stopSorting">完成</button>
           <template v-else>
@@ -267,7 +271,10 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
           </template>
         </span>
       </div>
-      <p v-if="post.media" class="muted">{{ hint }}</p>
+      <template v-if="post.media">
+        <p class="muted">{{ hint }}</p>
+        <p class="muted">{{ pictures ? '' : '视频没有上传封面的，自动截取正中间的画面。' }}文件夹没有上传封面的，用第一{{ pictures ? '张图片' : '个视频的封面' }}，在用户的网盘里显示成正方形。</p>
+      </template>
     </template>
     <ol v-if="sorting" ref="listEl" class="sortlist" :class="{ dragging: dragging !== null }">
       <li v-for="v in order" :key="v.id" :data-id="v.id" :class="{ lifted: v.id === dragging }">
@@ -276,7 +283,7 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
             <circle v-for="(c, i) in [[2, 3], [8, 3], [2, 8], [8, 8], [2, 13], [8, 13]]" :key="i" :cx="c[0]" :cy="c[1]" r="1.4" fill="currentColor" />
           </svg>
         </span>
-        <Cover :url="v.cover_url" small />
+        <Cover :url="v.cover_url" shape="small" />
         <span class="title">{{ v.title }}</span>
         <span class="muted">{{ tabs[tabOf(v, post!)] }}</span>
       </li>
@@ -316,7 +323,7 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
           <td class="muted narrow">{{ time(v.created_at) }}</td>
           <td class="actions many">
             <button v-if="[3, 5, 6].includes(v.status)" @click="view(v)">{{ pictures ? '看大图' : '播放' }}</button>
-            <label v-if="!pictures && tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" :accept="IMAGES" @change="pickCover(v, $event)" /></label>
+            <label v-if="!pictures && tab !== 'refused' && tab !== 'failed'" class="btn">封面<input type="file" :accept="IMAGES" @change="pickCover(`/videos/${v.id}`, coverKey(v.id), $event)" /></label>
             <button v-if="!pictures && tab !== 'refused' && tab !== 'failed'" @click="rename(v)">改名</button>
             <button v-if="tab !== 'waiting'" @click="remove(v)">删除</button>
           </td>
@@ -334,5 +341,5 @@ const gone = () => here() && router.replace({ path: '/posts', query: { list: pos
 .folder { margin-bottom: 6px; }
 .folder h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .folder button + .muted { margin-left: 14px; }
-.folder + .muted { margin: 0; }
+.folder ~ .muted { margin: 0; }
 </style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { folderIcon } from './ui'
+import Blank from './Blank.vue'
 
-// The cover of a folder: the one of the first file that has one. down: taken down since, and nothing of it may be shown.
+// The cover of a folder: the KOL's own, else that of its first file. down: taken down since, and nothing of it may be shown.
 defineProps<{ cover: string | null; down?: boolean }>()
 </script>
 
@@ -9,7 +9,7 @@ defineProps<{ cover: string | null; down?: boolean }>()
   <div class="front">
     <img v-if="cover" v-picture="cover" alt="" />
     <span v-else-if="down">已下架</span>
-    <svg v-else class="icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="folderIcon" /></svg>
+    <Blank v-else />
   </div>
 </template>
 
