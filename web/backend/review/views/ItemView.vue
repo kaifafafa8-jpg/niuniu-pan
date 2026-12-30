@@ -152,7 +152,7 @@ const no = computed(() => {
   return item.down_reason ? '帖子仍然下架' : '用户看不到，KOL 看到原因'
 })
 const day = computed(() => {
-  const [, d] = when(`${item.day!.date}T00:00+08:00`).match(/^(\S+) /)!
+  const [, d] = when(`${item.day!.date}T00:00`).match(/^(\S+) /)!
   return `${d}发的帖`
 })
 const state = computed(() => (item.online ? { kol: 'KOL 自己隐藏了', stopped: 'KOL 已停用，帖子一起隐藏', no: '用户看得到' }[item.hidden ?? 'no']

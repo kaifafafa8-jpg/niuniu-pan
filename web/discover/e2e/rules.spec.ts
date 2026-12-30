@@ -82,7 +82,7 @@ for (const [name, origins] of [['没有这个属性', undefined], ['是空的', 
       expect(body).toContain('location.ancestorOrigins')
       return r.fulfill({ contentType: 'text/javascript', body: body.replaceAll('location.ancestorOrigins', 'location.given') })
     })
-    await open(page)
+    await page.goto('https://shell.test/') // not open: it never learns who the user is
     await expect(texts(app)).toHaveText(['饺子'])
     await tell(page, { type: 'auth', discover_token: '1.signature' })
     const frame = page.frames().find(f => f.url().startsWith(APP))!
