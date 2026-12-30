@@ -106,10 +106,10 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .offer span::before { content: ''; display: inline-block; width: 1px; height: 13px; margin: 0 10px 0 6px; background: #b8b5aa; vertical-align: -1px; }
 .offer b { font-size: 17px; }
 .offer + .get { margin-top: 8px; }
-/* Black gives, orange costs money, and an outline only leads to another page. The same in the viewers (App.vue). */
+/* Black gives, --pay costs money, and an outline only leads to another page. The same in the viewers (App.vue). */
 .get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; border-color: var(--ink); }
 .get[data-look='get'] { background: var(--ink); color: var(--paper); }
 .get[data-look='get']:active { background: #000; }
 .get[data-look='pay'] { background: var(--pay); border-color: var(--pay); color: #fff; }
-.get[data-look='pay']:active { background: #9c4424; }
+.get[data-look='pay']:active { filter: brightness(.85); }
 </style>

@@ -40,6 +40,7 @@
         this.contentWindow.__DEMO_SHELL__ = ['https://drive.demo']
         d.write(parent.__DEMO_FIND__)
         d.close()
+        parent.__PHONE__.paint()
       }, { once: true })
     },
   })

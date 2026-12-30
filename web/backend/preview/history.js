@@ -9,8 +9,9 @@ window.__DEMO_HISTORY__ = function (pushed) {
   const current = (win, end = at) => entries.slice(0, end + 1).findLast(e => e.win === win)
   function go(n) {
     const to = at + n
-    if (to < 0 || to >= entries.length) return
     const wins = new Set(entries.map(e => e.win))
+    // Not below the first entries, one of each page.
+    if (to < wins.size - 1 || to >= entries.length) return
     const before = new Map([...wins].map(w => [w, current(w)]))
     at = to
     for (const win of wins) {

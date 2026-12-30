@@ -83,7 +83,7 @@ boot()
   --line: #e5e2d9;
   --hover: #f0eee6;
   --clay: #c6613f;
-  --pay: #178450;
+  --pay: #4275bd;
   --danger: #b53333;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --tabbar: 56px;
@@ -110,7 +110,7 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
 button.primary:active { background: #000; }
 /* Whatever leads to a payment. The same colour under the posts in 发现. */
 button.pay { background: var(--pay); border-color: var(--pay); color: #fff; }
-button.pay:active { background: #9c4424; }
+button.pay:active { background: var(--pay); filter: brightness(.85); }
 button.plain { border: none; background: none; padding: 0; }
 button:disabled { opacity: .4; }
 
