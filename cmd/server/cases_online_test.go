@@ -95,17 +95,14 @@ var casesOnline = map[string]func(s *scene){
 		sent := at(s.now)
 		s.wait()
 		s.desk("PUT", "/queue/"+id, map[string]any{"stamp": s.item(id)["stamp"], "videos": map[string]any{}}, http.StatusBadRequest) // no grade
-		s.judge(id, 2, nil)
-		s.expect(id, "published nothing live=text a:passed b:passed c:passed d:passed e:passed", "-", "card=text folder=a,b,c,d,e update dot")
+		s.judge(id, 1, nil)
+		s.expect(id, "published nothing live=text a:passed b:passed c:passed d:passed e:passed", "-", "card=text top folder=a,b,c,d,e update dot")
 		s.is("published at", s.publishedAt(id), sent)
 		s.stand(id, other)
-		s.is("grade", s.grade(id), "2")
-		if grade, told := s.post(s.k, id)["grade"]; told {
-			s.t.Fatalf("the KOL is told the grade: %v", grade)
-		}
-		s.is("records", s.records(), "judge=2, judge=2, judge=2")
-		s.is("today", s.today(), "0 0 1 0")
-		s.now = s.now.Add(5 * time.Hour) // less than the 6 that 人上人 is worth
+		s.is("grade", fmt.Sprint(s.grade(id), " ", s.post(s.k, id)["grade"]), "1 1")
+		s.is("records", s.records(), "judge=2, judge=2, judge=1")
+		s.is("today", s.today(), "0 1 0 0")
+		s.now = s.now.Add(11 * time.Hour) // less than the 12 that 顶级 is worth
 		newest, _ := s.published(s.k, "n")
 		s.stand(newest, id, other)
 		s.is("推荐", s.recommended(id, other, newest), id+","+newest+","+other)
@@ -273,7 +270,7 @@ var casesOnline = map[string]func(s *scene){
 		s.expect(id, "published red nothing live=text a:passed b:refused(模糊) c:refused(有水印)", "-", "card=text folder=a")
 		s.is("published at", s.publishedAt(id), published)
 		s.stand(other, id)
-		s.is("grade", s.grade(id), "3")
+		s.is("grade", s.grade(id), "2")
 		s.is("records", s.records(), "judge=2, judge=2, judge=0(画质差)")
 		s.is("today", s.today(), "1 0 0 0")
 	},
@@ -814,6 +811,7 @@ var casesOnline = map[string]func(s *scene){
 		id, other, _ := s.aired("a")
 		s.save(s.saver, other)
 		s.must(call{method: "PUT", path: "/api/v1/saves/" + id + "/pin", token: s.saver.token}, http.StatusNoContent)
+		s.regrade(id, 3, http.StatusNoContent)
 		saves := func() string { return fmt.Sprint(s.list(s.saver.token, "/api/v1/saves")) }
 		before := saves()
 		s.hide(s.k, id, true)

@@ -516,7 +516,8 @@ var casesBeforeVerdict = map[string]func(s *scene){
 			s.is(made, got[1], got[0])
 			return got[0]
 		}
-		id := twice("/posts", map[string]any{"key": newKey(), "folder_name": "f", "text": "text", "media_type": 0, "media_count": 0}, "post")
+		id := twice("/posts", map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": "f",
+			"text": "text", "media_type": 0, "media_count": 0}, "post")
 		s.is("drafts", ids(s.list(s.k.token, "/api/v1/kol/posts?list=draft"), "id"), id)
 		v := twice("/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "v", "size_bytes": 1}, "video")
 		s.expect(id, "draft uploading nothing draft=text v:uploading", "-", "no card no folder")

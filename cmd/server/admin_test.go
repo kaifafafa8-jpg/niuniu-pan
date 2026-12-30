@@ -254,7 +254,7 @@ func TestAC107_LogWithWrite(t *testing.T) {
 	desk("POST", refusal+"/undo", nil, 204, "撤回 "+kol+" 的《《书》》的不通过，放回队列")
 	desk("POST", refusal+"/undo", nil, 409, "")
 	desk("PUT", "/queue/"+f, body{"stamp": e.item(f)["stamp"], "grade": 1, "videos": body{bad: "花屏"}}, 204, "审核 "+kol+" 的《《书》》：顶级，其中 1 个视频不通过")
-	desk("PUT", "/posts/"+online+"/grade", body{"grade": 2}, 204, "改等级 "+kol+" 的《folder》：人上人")
+	desk("PUT", "/posts/"+online+"/grade", body{"grade": 3}, 204, "改等级 "+kol+" 的《folder》：NPC")
 	desk("PUT", "/posts/"+online+"/grade", body{"grade": 4}, 400, "")
 	desk("PUT", "/videos/"+videos[0]+"/verdict", body{"reason": "花屏"}, 204, "把 "+kol+" 的《folder》里的《片子》判为不通过：花屏")
 	desk("PUT", "/videos/"+videos[0]+"/verdict", body{"reason": "花屏"}, 409, "")

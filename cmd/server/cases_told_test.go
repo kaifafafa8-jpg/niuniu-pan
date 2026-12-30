@@ -585,9 +585,7 @@ var casesTold = map[string]func(s *scene){
 		s.pass(s.k, id)
 		s.regrade(id, 1, http.StatusNoContent)
 		kol("published nothing live=a b:passed")
-		if p := fmt.Sprint(s.post(s.k, id)); strings.Contains(p, "grade") || strings.Contains(p, "top") {
-			s.t.Fatalf("the KOL gets the grade: %s", p)
-		}
+		s.is("grade", fmt.Sprint(s.post(s.k, id)["grade"]), "1") // on a line of its own
 
 		s.editText(id, "new")
 		kol("published live=a draft=new b:passed") // 有未提交的修改

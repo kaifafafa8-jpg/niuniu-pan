@@ -51,7 +51,7 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	id, _ := e.published(k, "v")
 	e.save(u, id)
 	kol := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}
-	want := map[string]any{"folder_id": id, "name": "folder", "kol": kol, "saved_at": at(e.now), "video_count": 1.0,
+	want := map[string]any{"folder_id": id, "name": "folder", "cover_url": nil, "kol": kol, "saved_at": at(e.now), "video_count": 1.0,
 		"pinned": false, "has_update": false, "seen_at": at(e.now)}
 	if s := e.saved(u, id); fmt.Sprint(s) != fmt.Sprint(want) {
 		t.Fatalf("saved %v, want %v", s, want)
@@ -207,7 +207,7 @@ func TestAC51_FolderShownBeforeSaving(t *testing.T) {
 	notReady := e.addVideo(k, id, "in the works", post.VideoProcessing)
 	e.kolDo(k, "PUT", "/posts/"+id+"/video-order", map[string]any{"video_ids": append([]string{notReady}, order...)}, http.StatusNoContent)
 	sheet := e.preview(u, id, http.StatusOK)
-	if kol := sheet["kol"].(map[string]any); kol["id"] != k.id || kol["name"] != "KOL "+k.account || sheet["video_count"] != 21.0 {
+	if kol := sheet["kol"].(map[string]any); kol["id"] != k.id || kol["name"] != "KOL "+k.account || sheet["price"] != nil || sheet["bought"] != false || sheet["count"] != 21.0 {
 		t.Fatalf("sheet = %v", sheet)
 	}
 	var shown []string
@@ -251,7 +251,7 @@ func TestRule_FolderPreview(t *testing.T) {
 
 	e.hide(k, id, true)
 	never(other, id)
-	if sheet := e.preview(saver, id, http.StatusOK); sheet["video_count"] != 2.0 {
+	if sheet := e.preview(saver, id, http.StatusOK); sheet["count"] != 2.0 {
 		t.Fatalf("a saver of a hidden post sees %v", sheet)
 	}
 	if s := e.saved(saver, id); s["has_update"] != true || s["seen_at"] != at(e.now.Add(-time.Minute)) {
@@ -266,7 +266,7 @@ func TestRule_FolderPreview(t *testing.T) {
 	// A folder that lost its videos is still there.
 	empty, videos := e.published(k, "v")
 	e.kolDo(k, "DELETE", "/videos/"+videos[0], nil, http.StatusNoContent)
-	if sheet := e.preview(other, empty, http.StatusOK); sheet["video_count"] != 0.0 || len(sheet["videos"].([]any)) != 0 {
+	if sheet := e.preview(other, empty, http.StatusOK); sheet["count"] != 0.0 || len(sheet["videos"].([]any)) != 0 {
 		t.Fatalf("empty folder = %v", sheet)
 	}
 	e.save(other, empty)

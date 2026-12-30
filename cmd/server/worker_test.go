@@ -497,9 +497,10 @@ func TestRule_NeverJudgedWhileTranscoding(t *testing.T) {
 func TestRule_TranscoderGrants(t *testing.T) {
 	we := newWorkerEnv(t)
 	for _, q := range []string{
-		"SELECT id FROM posts", "SELECT password_hash FROM kols", "SELECT totp_secret FROM kols", "SELECT token_hash FROM kols", "UPDATE kols SET name = 'x'",
+		"SELECT kol_id FROM posts", "UPDATE posts SET online = 1", "DELETE FROM posts WHERE id = 0", "SELECT password_hash FROM kols", "SELECT totp_secret FROM kols", "SELECT token_hash FROM kols", "UPDATE kols SET name = 'x'",
 		"SELECT id FROM staff", "SELECT id FROM verdicts", "SELECT id FROM logs", "SELECT id FROM users",
 		"DELETE FROM versions WHERE id = 0", "DELETE FROM videos WHERE id = 0", "INSERT INTO versions (id) VALUES (1)", "INSERT INTO videos (id) VALUES (1)",
+		"SELECT id FROM orders", "SELECT id FROM purchases",
 	} {
 		_, err := we.db.Exec(q)
 		var refused *mysql.MySQLError

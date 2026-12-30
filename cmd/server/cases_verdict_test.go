@@ -42,9 +42,7 @@ var casesFirstVerdict = map[string]func(s *scene){
 			s.is("published", s.publishedAt(id), sent)
 			s.is("today", s.today(), c.today)
 			s.is("records", s.records(), fmt.Sprint("judge=", c.grade))
-			if p := s.post(s.k, id); p["grade"] != nil || p["badge"] != nil {
-				s.t.Fatalf("the KOL sees the grade: %v", p)
-			}
+			s.is("the KOL's grade", fmt.Sprint(s.post(s.k, id)["grade"]), fmt.Sprint(c.grade))
 		}
 	},
 	"3.2": func(s *scene) {
@@ -98,8 +96,8 @@ var casesFirstVerdict = map[string]func(s *scene){
 			first, second              int
 			kol, users, today, records string
 		}{
-			{3, 0, "published nothing live=text v:passed", "card=text no folder dot", "0 0 0 1", "judge=2"},
-			{0, 3, "rejected red draft=text reason=画质差 v:fresh", "no card no folder", "1 0 0 0", "judge=0(画质差)"},
+			{2, 0, "published nothing live=text v:passed", "card=text no folder dot", "0 0 1 0", "judge=2"},
+			{0, 2, "rejected red draft=text reason=画质差 v:fresh", "no card no folder", "1 0 0 0", "judge=0(画质差)"},
 		} {
 			s := newScene(s.t)
 			id, _ := s.sent("v")
@@ -123,7 +121,9 @@ var casesFirstVerdict = map[string]func(s *scene){
 			judge(b, stamp, c.second, http.StatusConflict)
 			s.is("by", lookedAtBy(b), "not in the queue")
 			s.expect(id, c.kol, "-", c.users)
-			s.is("today", s.today(), c.today)
+			for who, want := range map[staffAccount]string{a: c.today, b: "0 0 0 0"} {
+				s.is("today", inKinds(byKind(s.staffDo("review", who, "GET", "/queue", nil, http.StatusOK)["today"])), want)
+			}
 			s.is("records", s.records(), c.records)
 		}
 	},

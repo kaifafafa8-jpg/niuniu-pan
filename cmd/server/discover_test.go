@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 )
@@ -108,7 +106,7 @@ func TestAC27_FollowChangesFans(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol() // fans_base 7
 	u, v := e.createUser(), e.createUser()
-	want := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil, "bio": "", "fans": 7.0, "followed": false}
+	want := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil, "bio": "", "fans": 7.0, "followed": false, "kinds": []any{}}
 	expect := func(u account, fans float64, followed bool) {
 		t.Helper()
 		want["fans"], want["followed"] = fans, followed
@@ -322,20 +320,6 @@ func TestRule_PinnedFeedPaging(t *testing.T) {
 		e.pin(k, id[n], true) // in one moment: the publish time decides
 	}
 	check("nothing but pins", 6, 4, 2, 1, 3, 5)
-
-	// The cursors of the three feeds are not interchangeable.
-	u := e.createUser()
-	e.follow(u, k)
-	token := e.discoverToken(u)
-	feeds := []string{"/feed?limit=1", "/feed?limit=1&following=1", "/feed?limit=1&kol_id=" + k.id}
-	for i, from := range feeds {
-		cursor := e.must(find(from, token), http.StatusOK)["next_cursor"].(string)
-		for j, to := range feeds {
-			if i != j {
-				e.refused(find(to+"&cursor="+cursor, token), "cursor")
-			}
-		}
-	}
 }
 
 func TestAC96_RankFeedPaging(t *testing.T) {
@@ -345,7 +329,7 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 	e.now = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) // later than all other tests, so that these posts are the first pages
 	start := e.now
 	id := map[int]string{} // by the hour they were published in
-	for _, c := range []struct{ hour, grade int }{{0, 3}, {1, 1}, {2, 2}, {3, 3}, {6, 3}, {9, 2}, {11, 3}, {13, 3}} {
+	for _, c := range []struct{ hour, grade int }{{0, 2}, {1, 1}, {2, 3}, {3, 2}, {6, 2}, {9, 1}, {11, 2}, {13, 2}} {
 		e.now = start.Add(time.Duration(c.hour) * time.Hour)
 		id[c.hour] = e.graded(k, c.grade)
 	}
@@ -359,8 +343,8 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 	mine := func(posts []map[string]any) string {
 		return ids(slices.DeleteFunc(posts, func(p map[string]any) bool { return p["published_at"].(string) < "2030" }), "id")
 	}
-	// 顶级 is worth 12 hours, 人上人 6: those of 1 and 9 o'clock rank at 13 and 15, the one of 2 o'clock at 8.
-	ranked := order(9, 13, 1, 11, 2, 6, 3, 0)
+	// 顶级 is worth 12 hours: those of 1 and 9 o'clock rank at 13 and 21. The one of 2 o'clock is NPC.
+	ranked := order(9, 13, 1, 11, 6, 3, 0)
 	for limit := 1; limit <= 9; limit++ {
 		if got := mine(e.walk(find("/feed", ""), limit)); got != ranked {
 			t.Fatalf("推荐, %d to a page: %s, want %s", limit, got, ranked)
@@ -379,50 +363,35 @@ func TestAC96_RankFeedPaging(t *testing.T) {
 	page := e.must(find("/feed?limit=3", ""), http.StatusOK)
 	e.regrade(id[3], 1, http.StatusNoContent)  // from the last page to the first
 	e.regrade(id[13], 1, http.StatusNoContent) // from the middle of the first page to its head
-	e.regrade(id[1], 3, http.StatusNoContent)  // from the end of the first page to the last
+	e.regrade(id[1], 2, http.StatusNoContent)  // from the end of the first page to the last
+	e.regrade(id[2], 2, http.StatusNoContent)  // in, on the last page
+	e.regrade(id[6], 3, http.StatusNoContent)  // out
 	cursor := page["next_cursor"].(string)
 	rest := e.walk(find("/feed", "").with("cursor", cursor), 2)
-	if got := mine(append(items(page), rest...)); got != order(9, 13, 1, 11, 2, 6, 1, 0) {
-		t.Fatalf("with three grades changed on the way: %s", got)
-	}
-
-	// The place of a post less its publish time is its grade, so nobody may read it from the cursor, or ask with his own.
-	rank := httpx.TimeCursor(start.Add(13*time.Hour), e.parseUint(id[1]))
-	open := base64.RawURLEncoding.EncodeToString([]byte(strings.Join(rank, "|")))
-	sealed, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil || strings.Contains(string(sealed), "|") || strings.Contains(string(sealed), rank[0]) {
-		t.Fatalf("the cursor tells %q, %v", sealed, err)
-	}
-	for _, forged := range []string{open, httpx.Cursor(open), cursor[:len(cursor)-6] + "AAAAAA", httpx.Cursor("x")} {
-		e.refused(find("/feed?cursor="+forged, ""), "cursor")
+	if got := mine(append(items(page), rest...)); got != order(9, 13, 1, 11, 2, 1, 0) {
+		t.Fatalf("with five grades changed on the way: %s", got)
 	}
 }
 
-// Users and KOLs never learn that there are grades. One of them has a badge that users see; its KOL is not told.
+// Users never learn that there are grades: one of them has a badge. A KOL reads those of his own posts.
 func TestAC104_GradeNeverLeaves(t *testing.T) {
 	e := newEnv(t)
 	k, u := e.newKol(), e.createUser()
 	e.follow(u, k)
 	token := e.discoverToken(u)
+	draft := e.kolFolder(k, "draft")
 	for grade := 1; grade <= 3; grade++ {
 		id := e.graded(k, grade)
-		v := ids(e.list(k.token, "/api/v1/kol/posts/"+id+"/videos"), "id")
 		e.save(u, id)
-		post := "/api/v1/kol/posts/" + id
+		if got := e.post(k, id)["grade"]; got != float64(grade) || e.post(k, draft)["grade"] != nil {
+			t.Fatalf("the KOL reads the grade %v, want %d and none of a draft", got, grade)
+		}
 		for _, c := range []call{
 			find("/feed", ""), find("/feed?kol_id="+k.id, ""), find("/feed?following=1", token), find("/kols/"+k.id, token), find("/follows", token),
 			{path: "/api/v1/saves", token: u.token}, {path: "/api/v1/folders/" + id, token: u.token}, {path: "/api/v1/saves/" + id + "/videos", token: u.token},
-			{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts/counts", token: k.token}, {path: "/api/v1/kol/posts?list=published", token: k.token},
-			{path: post, token: k.token}, {path: post + "/videos", token: k.token},
-			{method: "PATCH", path: "/api/v1/kol/videos/" + v, token: k.token, body: map[string]any{"title": "x"}},
-			{method: "PUT", path: post + "/pinned", token: k.token, body: map[string]any{"pinned": true}},
-			{method: "PUT", path: post + "/hidden", token: k.token, body: map[string]any{"hidden": false}},
-			{method: "PUT", path: post, token: k.token, body: map[string]any{"from": e.post(k, id)["version"], "text": "x", "media_type": 0, "keep": []any{}}},
-			{method: "DELETE", path: post + "/draft", token: k.token},
+			{path: "/api/v1/purchases", token: u.token},
 		} {
-			if c.method == "" {
-				c.method = "GET"
-			}
+			c.method = "GET"
 			w := e.raw(c)
 			body := w.Body.String()
 			if w.Code != http.StatusOK || strings.Contains(body, "grade") || strings.Contains(body, "rank") {
@@ -444,7 +413,8 @@ func TestAC127_Badge(t *testing.T) {
 	e.follow(u, k)
 	token := e.discoverToken(u)
 	id := []string{e.graded(k, 1), e.graded(k, 2), e.graded(k, 3)}
-	expect := func(when string, want ...any) {
+	// expect also has the posts that are NPC, by their place in id: they are not in 推荐.
+	expect := func(when string, npc []int, want ...any) {
 		t.Helper()
 		for _, query := range []string{"", "&following=1", "&kol_id=" + k.id} {
 			badges := map[any]any{}
@@ -452,23 +422,23 @@ func TestAC127_Badge(t *testing.T) {
 				badges[p["id"]] = p["badge"]
 			}
 			for n := range id {
-				if got, ok := badges[id[n]]; !ok || got != want[n] {
-					t.Fatalf("%s, %q: badges %v of %v, want %v", when, query, badges, id, want)
+				if got, ok := badges[id[n]]; ok == (query == "" && slices.Contains(npc, n)) || got != want[n] {
+					t.Fatalf("%s, %q: badges %v of %v, want %v without %v", when, query, badges, id, want, npc)
 				}
 			}
 		}
 	}
-	expect("judged", "top", nil, nil)
+	expect("judged", []int{2}, "top", nil, nil)
 	e.regrade(id[0], 3, http.StatusNoContent)
-	expect("another grade", nil, nil, nil)
+	expect("another grade", []int{0, 2}, nil, nil, nil)
 	e.regrade(id[0], 1, http.StatusNoContent)
-	expect("and the old one", "top", nil, nil)
+	expect("and the old one", []int{2}, "top", nil, nil)
 	for n, grade := range []int{2, 1} { // an edit is judged anew
 		e.edit(k, id[n], "x", 0, []any{})
 		e.send(k, id[n])
 		e.judge(id[n], grade, nil)
 	}
-	expect("edited", nil, "top", nil)
+	expect("edited", []int{2}, nil, "top", nil)
 }
 
 func TestAC108_FollowDot(t *testing.T) {

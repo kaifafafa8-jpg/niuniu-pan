@@ -123,15 +123,17 @@ func (s *scene) restore() {
 var casesAfter = map[string]func(s *scene){
 	"9.1": func(s *scene) {
 		a, _ := s.online("a")
+		s.regrade(a, 3, http.StatusNoContent)
 		s.online("b")
 		s.look(a)
-		s.is("orders", s.orders(), "b,a | b,a | b,a")
-		kol := fmt.Sprint(s.post(s.k, a))
+		s.is("orders", s.orders(), "b | b,a | b,a")
+		kol := s.post(s.k, a)
 		s.regrade(a, 1, http.StatusNoContent)
 		s.expect(a, "published nothing live=a a:passed", "-", "card=a top folder=a")
-		s.is("the KOL's answer", fmt.Sprint(s.post(s.k, a)), kol)
+		kol["grade"] = 1
+		s.is("the KOL's answer", fmt.Sprint(s.post(s.k, a)), fmt.Sprint(kol))
 		s.is("orders", s.orders(), "a,b | b,a | b,a")
-		s.is("records", s.records(), "judge=2, judge=2, grade=1")
+		s.is("records", s.records(), "judge=2, grade=3, judge=2, grade=1")
 		last := s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=1&q="+s.k.account)[0]
 		s.is("record", fmt.Sprint(last["by"], last["at"]), s.reviewer.name+at(s.now))
 		s.is("today", s.today(), "0 0 2 0")
@@ -140,10 +142,10 @@ var casesAfter = map[string]func(s *scene){
 		s.send(s.k, a)
 		s.regrade(a, 2, http.StatusNoContent)
 		s.expect(a, "published waiting live=a draft=new a:passed", "change new was=a a:passed", "card=a folder=a")
-		s.is("orders", s.orders(), "a,b | b,a | b,a")
-		s.judge(a, 2, nil)
-		s.expect(a, "published nothing live=new a:passed", "-", "card=new folder=a")
 		s.is("orders", s.orders(), "b,a | b,a | b,a")
+		s.judge(a, 3, nil)
+		s.expect(a, "published nothing live=new a:passed", "-", "card=new folder=a")
+		s.is("orders", s.orders(), "b | b,a | b,a")
 	},
 	"9.2": func(s *scene) {
 		hidden, _ := s.online("hidden")
@@ -155,7 +157,7 @@ var casesAfter = map[string]func(s *scene){
 		for _, id := range []string{hidden, down} {
 			s.regrade(id, 1, http.StatusNoContent)
 			s.regrade(id, 1, http.StatusConflict) // it has this one
-			s.is("grade", fmt.Sprint(s.desk("GET", "/posts/"+id, nil, http.StatusOK)["grade"]), "1")
+			s.is("grade", fmt.Sprint(s.grade(id), " ", s.post(s.k, id)["grade"]), "1 1")
 		}
 		s.expect(hidden, "hidden nothing hidden live=hidden hidden:passed", "-", "no card folder=hidden")
 		s.expect(down, "rejected red live=down down=侵权 down:passed", "-", "no card no folder")
@@ -234,7 +236,7 @@ var casesAfter = map[string]func(s *scene){
 		s.judgeVideo(v[0], nil, http.StatusNoContent)
 		s.expect(id, "published waiting live=text draft=new a:passed b:passed", "change new was=text a:passed b:passed", "card=text folder=a,b")
 		s.judgeVideo(v[0], "模糊", http.StatusNoContent)
-		s.tryJudge(id, page, 3, nil, http.StatusNoContent)
+		s.tryJudge(id, page, 2, nil, http.StatusNoContent)
 		s.expect(id, "published red nothing live=new a:refused(模糊) b:passed", "-", "card=new folder=b")
 		s.is("records", s.records(), "judge=2, refuse a(模糊), allow a, refuse a(模糊), judge=2")
 	},
@@ -636,7 +638,7 @@ var casesAfter = map[string]func(s *scene){
 		s.is("orders", s.orders(), "folder,c | c,folder | c,folder")
 		s.staffDo("review", second, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 1}, http.StatusConflict)
 		s.staffDo("review", second, "PUT", "/posts/"+id+"/grade", map[string]any{"grade": 3}, http.StatusNoContent)
-		s.is("orders", s.orders(), "c,folder | c,folder | c,folder")
+		s.is("orders", s.orders(), "c | c,folder | c,folder")
 		s.is("records", s.records(), "judge=2, judge=2, down(侵权), back, refuse a(模糊), allow a, down(侵权), refuse a(模糊), back, grade=1, grade=3")
 	},
 	"9.20": func(s *scene) {
@@ -720,7 +722,7 @@ var casesAfter = map[string]func(s *scene){
 		s.expect(d, "published nothing live=d d:passed", "-", "card=d no folder dot")
 		s.is("publish time", s.publishedAt(d), "2026-12-23T14:00:00Z")
 		verdicts := s.list(s.reviewer.token, "/api/v1/review/verdicts?limit=3&q="+s.k.account)
-		for n, want := range []string{"2026-12-23T18:00:00Z 3 <nil>", "2026-12-23T13:00:00Z 0 画质差", "2026-12-23T11:00:00Z 0 画质差"} {
+		for n, want := range []string{"2026-12-23T18:00:00Z 2 <nil>", "2026-12-23T13:00:00Z 0 画质差", "2026-12-23T11:00:00Z 0 画质差"} {
 			v := verdicts[n]
 			s.is("verdict", fmt.Sprintf("%s %v %v by %s", v["at"], v["grade"], v["reason"], v["by"]), want+" by "+s.reviewer.name)
 		}
@@ -729,13 +731,13 @@ var casesAfter = map[string]func(s *scene){
 		for _, p := range []struct {
 			name        string
 			hour, grade int
-		}{{"top8", 8, 1}, {"good12", 12, 2}, {"17", 17, 3}, {"19", 19, 3}, {"21", 21, 3}} {
+		}{{"top8", 8, 1}, {"12", 12, 2}, {"npc17", 17, 3}, {"19", 19, 2}, {"21", 21, 2}} {
 			s.clock(24, p.hour)
 			id, _ := s.draft(p.name)
 			s.send(s.k, id)
 			s.judge(id, p.grade, nil)
 		}
-		s.is("orders", s.orders(), "21,top8,19,good12,17 | 21,19,17,good12,top8 | 21,19,17,good12,top8")
+		s.is("orders", s.orders(), "21,top8,19,12 | 21,19,npc17,12,top8 | 21,19,npc17,12,top8")
 	},
 	"10.2": func(s *scene) {
 		id, v := s.amid("a", "b")
@@ -785,23 +787,23 @@ var casesAfter = map[string]func(s *scene){
 		s.clock(21, 10)
 		s.send(s.k, a)
 		s.clock(21, 18)
-		s.judge(a, 2, map[string]string{w: "模糊"})
-		s.expect(a, "published red nothing live=a a:passed v:passed w:refused(模糊)", "-", "card=a folder=a,v update dot")
+		s.judge(a, 1, map[string]string{w: "模糊"})
+		s.expect(a, "published red nothing live=a a:passed v:passed w:refused(模糊)", "-", "card=a top folder=a,v update dot")
 		s.is("publish time", s.publishedAt(a), "2026-12-21T10:00:00Z")
 		s.is("orders", s.orders(), "a,b | a,b | a,b")
-		for _, hour := range []int{14, 16} { // around 10 and the 6 hours of the new grade
+		for _, hour := range []int{21, 23} { // around 10 and the 12 hours of the grade
 			s.clock(21, hour)
-			s.online(fmt.Sprint(hour + 1))
+			s.online(fmt.Sprint(hour))
 		}
-		s.is("orders", s.orders(), "17,a,15,b | 17,15,a,b | 17,15,a,b")
+		s.is("orders", s.orders(), "23,a,21,b | 23,21,a,b | 23,21,a,b")
 
 		s.look(a)
 		was := s.places(a)
 		s.clock(22, 0)
 		x, y := s.addVideo(s.k, a, "x", post.VideoFresh), s.addVideo(s.k, a, "y", post.VideoFresh)
 		s.send(s.k, a)
-		s.judge(a, 2, map[string]string{x: "模糊", y: "模糊"})
-		s.expect(a, "published red nothing live=a a:passed v:passed w:refused(模糊) x:refused(模糊) y:refused(模糊)", "-", "card=a folder=a,v")
+		s.judge(a, 1, map[string]string{x: "模糊", y: "模糊"})
+		s.expect(a, "published red nothing live=a a:passed v:passed w:refused(模糊) x:refused(模糊) y:refused(模糊)", "-", "card=a top folder=a,v")
 		s.is("places", s.places(a), was)
 		for _, video := range []string{w, x, y} {
 			s.deleteVideo(video, http.StatusNoContent)
@@ -810,8 +812,8 @@ var casesAfter = map[string]func(s *scene){
 		s.addVideo(s.k, a, "y", post.VideoFailed)
 		s.editText(a, "new")
 		s.send(s.k, a)
-		s.judge(a, 2, nil)
-		s.expect(a, "published red nothing live=new a:passed v:passed x:failed y:failed", "-", "card=new folder=a,v")
+		s.judge(a, 1, nil)
+		s.expect(a, "published red nothing live=new a:passed v:passed x:failed y:failed", "-", "card=new top folder=a,v")
 		s.is("places", s.places(a), was)
 	},
 	"10.4": func(s *scene) {
@@ -869,14 +871,14 @@ var casesAfter = map[string]func(s *scene){
 		a, _ := s.online("a")
 		s.online("b")
 		s.look(a)
-		kol, published := fmt.Sprint(s.post(s.k, a)), s.publishedAt(a)
+		kol, published := s.post(s.k, a), s.publishedAt(a)
 		for _, c := range []struct {
 			grade         int
 			users, orders string
 		}{
 			{1, "card=a top folder=a", "a,b | b,a | b,a"},
-			{2, "card=a folder=a", "a,b | b,a | b,a"},
-			{3, "card=a folder=a", "b,a | b,a | b,a"},
+			{2, "card=a folder=a", "b,a | b,a | b,a"},
+			{3, "card=a folder=a", "b | b,a | b,a"},
 			{1, "card=a top folder=a", "a,b | b,a | b,a"},
 		} {
 			s.now = s.now.Add(30 * 24 * time.Hour)
@@ -884,7 +886,8 @@ var casesAfter = map[string]func(s *scene){
 			s.expect(a, "published nothing live=a a:passed", "-", c.users)
 			s.is("orders", s.orders(), c.orders)
 			s.is("publish time", s.publishedAt(a), published)
-			s.is("the KOL's answer", fmt.Sprint(s.post(s.k, a)), kol)
+			kol["grade"] = c.grade
+			s.is("the KOL's answer", fmt.Sprint(s.post(s.k, a)), fmt.Sprint(kol))
 		}
 		s.now = s.now.Add(365 * 24 * time.Hour)
 		s.hide(s.k, a, true)

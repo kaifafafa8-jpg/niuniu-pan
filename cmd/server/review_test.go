@@ -184,9 +184,11 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	a, b := e.addVideo(k, id, "a", post.VideoFresh), e.addVideo(k, id, "b", post.VideoFresh)
 	e.send(k, id)
 	video := func(id, title string, status int, change any) map[string]any {
-		return map[string]any{"id": id, "title": title, "status": status, "duration_sec": 4, "cover_url": nil, "change": change, "reason": nil}
+		return map[string]any{"id": id, "title": title, "status": status, "duration_sec": 4, "cover_url": nil, "picture_url": nil, "change": change, "reason": nil}
 	}
-	want := map[string]any{"id": id, "kol": map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}, "folder": "f", "online": false, "grade": nil,
+	n := map[string]any{"resource": []any{1, 0, 0, 0, 0}, "plain": []any{0, 0, 0, 0, 0}, "paid": []any{0, 0, 0, 0, 0}}
+	want := map[string]any{"id": id, "kind": "resource", "media": "video", "price": nil, "cover_url": nil, "day": map[string]any{"date": "2026-12-20", "n": n},
+		"kol": map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}, "folder": "f", "online": false, "grade": nil,
 		"published_at": nil, "down_reason": nil, "hidden": nil, "saves": 0, "waiting_since": at(e.now), "text": "text", "pictures": []any{}, "film": nil,
 		"videos": []any{video(a, "a", 5, nil), video(b, "b", 5, nil)}, "stamp": e.item(id)["stamp"], "label": "new", "rejected": nil, "text_before": nil,
 		"pictures_gone": 0, "films_gone": 0, "videos_gone": []any{}, "refusal": nil}
@@ -216,6 +218,7 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	// In the record it is what users see, with nothing to compare it to.
 	want["published_at"], want["online"], want["grade"], want["saves"] = at(e.now), true, 3, 1
 	e.judge(id, 3, nil)
+	n["resource"] = []any{1, 0, 0, 0, 1}
 	e.save(u, id)
 	want["waiting_since"], want["stamp"], want["label"], want["text_before"], want["rejected"] = nil, nil, nil, nil, nil
 	want["videos"], want["videos_gone"] = []any{video(a, "a", 3, nil), video(c, "c", 3, nil)}, []any{}
@@ -233,6 +236,7 @@ func TestAC101_ItemShowsChanges(t *testing.T) {
 	expect("the edit refused", record())
 	e.takeDown(id)
 	want["online"], want["down_reason"] = false, "侵权"
+	n["resource"] = []any{1, 1, 0, 0, 0}
 	want["refusal"].(map[string]any)["undo"] = "changed"
 	expect("taken down", record())
 	e.hide(k, id, false)
@@ -322,7 +326,7 @@ func TestAC102_History(t *testing.T) {
 	reviewer := e.anyReviewer()
 	want := []map[string]any{} // the last first
 	row := func(action int, text string, more map[string]any) {
-		r := map[string]any{"id": nil, "post_id": id, "at": at(e.now), "by": reviewer.name, "kol": "KOL " + k.account, "text": text, "folder": "folder " + word,
+		r := map[string]any{"id": nil, "post_id": id, "kind": "resource", "at": at(e.now), "by": reviewer.name, "kol": "KOL " + k.account, "text": text, "folder": "folder " + word,
 			"action": action, "label": nil, "video": nil, "grade": nil, "reason": nil, "undone": nil}
 		for key, value := range more {
 			r[key] = value
@@ -415,13 +419,13 @@ func TestRule_LiveRows(t *testing.T) {
 	e := newEnv(t)
 	k := e.newKol()
 	id := e.graded(k, 2)
-	bare := e.graded(k, 3)
+	bare := e.graded(k, 1)
 	for range 2 {
 		e.save(e.createUser(), id)
 	}
 	want := map[string]map[string]any{}
-	for post, c := range map[string][2]int{id: {2, 2}, bare: {3, 0}} {
-		want[post] = map[string]any{"id": post, "kol": "KOL " + k.account, "text": "text", "folder": "f", "published_at": at(e.now), "grade": c[0], "saves": c[1]}
+	for post, c := range map[string][2]int{id: {2, 2}, bare: {1, 0}} {
+		want[post] = map[string]any{"id": post, "kind": "resource", "price": nil, "kol": "KOL " + k.account, "text": "text", "folder": "f", "published_at": at(e.now), "grade": c[0], "saves": c[1]}
 	}
 	for _, row := range e.walk(call{path: "/api/v1/review/live", token: e.anyReviewer().token}, 50) {
 		if w := want[row["id"].(string)]; w != nil {

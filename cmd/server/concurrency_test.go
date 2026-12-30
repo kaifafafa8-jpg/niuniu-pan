@@ -219,7 +219,7 @@ func TestRule_NoDeadlock(t *testing.T) {
 	}
 	writes := map[string]func(p *post.Post) error{
 		"K1 post": func(p *post.Post) error {
-			if rand.IntN(3) > 0 { // or the posts would not live long enough for the rest
+			if rand.IntN(12) > 0 { // or the posts would not live long enough for the rest
 				return httpx.ErrInvalidState
 			}
 			kinds := []post.New{{Kind: post.Resource, FolderMedia: post.OfVideos, FolderName: "f"}, {Kind: post.Plain},
@@ -292,8 +292,10 @@ func TestRule_NoDeadlock(t *testing.T) {
 		},
 		"U5 give": func(p *post.Post) error {
 			err := users.Give(ctx, fan, p.ID, e.now)
-			if errors.Is(err, user.ErrNotForSale) || errors.Is(err, user.ErrHas) {
-				err = httpx.ErrInvalidState
+			if errors.Is(err, user.ErrNotForSale) {
+				return httpx.ErrInvalidState
+			} else if errors.Is(err, user.ErrHas) { // it has tried to write the row, which is what counts here
+				return nil
 			}
 			return err
 		},
@@ -330,7 +332,11 @@ func TestRule_NoDeadlock(t *testing.T) {
 		}
 	}
 
-	e.kolFolder(k, "f")
+	for range 2 { // for K14, which needs two that are online
+		id := e.paidPost(k, "video", "p")
+		e.addVideo(k, id, "v", post.VideoFresh)
+		e.pass(k, id)
+	}
 	var mu sync.Mutex
 	done, deadline := map[string]int{}, time.Now().Add(2*time.Minute)
 	enough := func() bool {
