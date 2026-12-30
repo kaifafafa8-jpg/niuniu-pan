@@ -196,6 +196,9 @@ func TestRule_NoDeadlock(t *testing.T) {
 	ctx, s, why := context.Background(), e.posts, "x"
 	users, drives, discovers := &user.Store{DB: testDB}, &drive.Store{DB: testDB}, &discover.Store{DB: testDB}
 	price, name := 9, "g"
+	kinds := []post.New{{Kind: post.Resource, FolderMedia: post.OfVideos, FolderName: "f"}, {Kind: post.Paid, FolderMedia: post.OfVideos, FolderName: "f", Price: &price},
+		{Kind: post.Plain}, {Kind: post.Paid, FolderMedia: post.OfPictures, FolderName: "f", Price: &price}}
+	var turn atomic.Uint32 // the kinds take turns, so that the last four posts are one of each
 	// by is a call as the user makes it; 404 is a refusal.
 	by := func(method, path string) error {
 		if w := e.raw(call{method: method, path: "/api/v1/" + path, token: buyer.token}); w.Code == http.StatusNotFound {
@@ -223,9 +226,7 @@ func TestRule_NoDeadlock(t *testing.T) {
 			if rand.IntN(12) > 0 { // or the posts would not live long enough for the rest
 				return httpx.ErrInvalidState
 			}
-			kinds := []post.New{{Kind: post.Resource, FolderMedia: post.OfVideos, FolderName: "f"}, {Kind: post.Plain},
-				{Kind: post.Paid, FolderMedia: post.OfVideos, FolderName: "f", Price: &price}, {Kind: post.Paid, FolderMedia: post.OfPictures, FolderName: "f", Price: &price}}
-			return errOf(s.Create(ctx, kol, newKey(), kinds[rand.IntN(len(kinds))], post.Content{Text: "x"}))
+			return errOf(s.Create(ctx, kol, newKey(), kinds[turn.Add(1)%4], post.Content{Text: "x"}))
 		},
 		"K2 save a text":  func(p *post.Post) error { return errOf(s.Save(ctx, kol, p.ID, p.W().ID, "x", 0, nil)) },
 		"K2 save a film":  func(p *post.Post) error { return errOf(s.Save(ctx, kol, p.ID, p.W().ID, "", 2, []*int{nil})) },
@@ -333,11 +334,9 @@ func TestRule_NoDeadlock(t *testing.T) {
 		}
 	}
 
-	for range 2 { // for K14, which needs two that are online
-		id := e.paidPost(k, "video", "p")
-		e.addVideo(k, id, "v", post.VideoFresh)
-		e.pass(k, id)
-	}
+	e.published(k, "v")
+	e.onSale(k, "v") // K14 needs two that are online
+	e.onSale(k, "v")
 	var mu sync.Mutex
 	done, deadline := map[string]int{}, time.Now().Add(2*time.Minute)
 	enough := func() bool {
@@ -351,7 +350,7 @@ func TestRule_NoDeadlock(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for !enough() {
-				posts, err := post.Load(ctx, testDB, `p.kol_id = ? ORDER BY p.id DESC LIMIT 3`, kol)
+				posts, err := post.Load(ctx, testDB, `p.kol_id = ? ORDER BY p.id DESC LIMIT 4`, kol)
 				name := names[rand.IntN(len(names))]
 				if len(posts) == 0 {
 					name, posts = "K1 post", []*post.Post{nil}
