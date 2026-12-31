@@ -107,7 +107,7 @@ export class Page {
     const at = await this.run<[number, number] | null>(`(() => {
       for (const e of document.querySelectorAll(${JSON.stringify(selector)})) {
         const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
-        if (e.innerText.includes(${JSON.stringify(text)}) && r.width && e.contains(document.elementFromPoint(x, y))) return [x * devicePixelRatio, y * devicePixelRatio]
+        if ((e.innerText ?? '').includes(${JSON.stringify(text)}) && r.width && e.contains(document.elementFromPoint(x, y))) return [x * devicePixelRatio, y * devicePixelRatio]
       }
       return null
     })()`)
