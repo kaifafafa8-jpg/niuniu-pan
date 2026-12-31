@@ -763,6 +763,25 @@ test('AC131_图片文件夹_只收图片_说的都是图片_一张张的没有�
   expect(api.asked).toMatchObject([{ what: 'POST /posts/1/videos', body: { title: 'b.png', size_bytes: 1 } }])
 })
 
+test('14.6 图片传完就是待提交_没有处理中_能看大图', async ({ page, api }) => {
+  api.set({ ...paid, media: 'picture', videos: {} })
+  await open(page)
+  const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': '*', 'Tus-Resumable': '1.0.0' }
+  await page.route('https://upload.test/**', route => {
+    if (route.request().method() === 'POST') return route.fulfill({ status: 201, headers: { ...headers, Location: 'https://upload.test/files/1' } })
+    api.offline = true // the page has to know by itself
+    api.posts[0].videos = { 20: 5 }
+    return route.fulfill({ status: 204, headers: { ...headers, 'Upload-Offset': '1' } })
+  })
+  await page.locator('input[type=file][multiple]').setInputFiles(png)
+  await expect(page.locator('td.narrow').first()).toHaveText('待提交')
+  await expect(page.locator('td.actions > *')).toHaveText(['删除'])
+  api.offline = false
+  await page.reload()
+  await expect(page.locator('td.narrow').first()).toHaveText('待提交')
+  await expect(page.locator('td.actions > *')).toHaveText(['看大图', '删除'])
+})
+
 for (const [media, file, resumable] of [['video', oneFilm, 1], ['picture', png, 0]] as const)
   test(`14.6 传到一半关掉页面：${media === 'video' ? '视频留着续传的记录' : '图片不续传，不留记录'}`, async ({ page, api }) => {
     api.set({ ...paid, media })

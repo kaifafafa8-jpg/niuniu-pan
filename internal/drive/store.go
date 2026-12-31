@@ -137,7 +137,8 @@ type folderRow struct {
 // Folders lists newest first by (t.at, post_id); pinned folders keep their place, the page sorts them. The name is joined
 // live, so a rename shows at once. The videos are read live too, once per folder and in the same statement, through the
 // folder's index: no counter column (data rule 1), no query per folder. Of a post that is not online there are none, and a
-// saved one is left out with its row untouched, so it comes back to its place. after is nil on the first page.
+// saved one is left out with its row untouched, so it comes back to its place. The cover is found by (post_id, position, id),
+// although there is one post_id: without it in the order MySQL sorts the whole folder. after is nil on the first page.
 func (s *Store) Folders(ctx context.Context, t table, userID uint64, after *folderRow, limit int) ([]*folderRow, error) {
 	q := `SELECT p.id, p.folder_name, p.folder_media, p.online, IF(p.online, p.front_key, NULL), k.id, k.name, k.avatar_key, ` + t.more + `,
 			s.` + t.at + `, s.pinned, s.seen_at, v.playable, COALESCE(v.newest > s.seen_at, FALSE), COALESCE(f.id, 0), f.cover_key
@@ -195,7 +196,7 @@ func (s *Store) Open(ctx context.Context, t table, userID, folderID uint64, afte
 		[]any{folderID, after.Position, after.Position, after.ID, limit}, func(rows *sql.Rows, v *videoRow) error {
 			return rows.Scan(&v.ID, &v.Position, &v.Title, &v.DurationSec, &v.CoverKey, post.JSON{To: &v.Picture}, &v.ReadyAt)
 		})
-	if len(rows) > 0 && first { // none: it may have been taken down after find
+	if err == nil && first && len(rows) > 0 { // none: it may have been taken down after find
 		_, err = s.DB.ExecContext(ctx, `UPDATE `+t.name+` SET seen_at = GREATEST(seen_at, ?) WHERE user_id = ? AND post_id = ?`, seen, userID, folderID)
 	}
 	return rows, err

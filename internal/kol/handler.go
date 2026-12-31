@@ -562,7 +562,7 @@ func (h *Handler) CreateVideo(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		b.Title, err = httpx.Text(b.Title, "title", 1, 128)
 	}
-	if err == nil && (b.SizeBytes < 1) {
+	if err == nil && b.SizeBytes < 1 {
 		err = httpx.InvalidArgument("size_bytes")
 	}
 	var postID uint64

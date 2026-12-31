@@ -450,8 +450,11 @@ func TestRule_PictureFolder(t *testing.T) {
 	id := we.paidPost(k, "picture", "title")
 	upload := func(file []byte) string {
 		t.Helper()
-		picture, up := we.kolVideo(k, id, "p", int64(len(file)))
+		picture, up := we.kolVideo(k, id, "p", int64(len(file)+1)) // what the KOL's page said
 		we.mustUpload(up["token"].(string), file)
+		if size := we.text(`SELECT size_bytes FROM videos WHERE id = ?`, picture); size != fmt.Sprint(len(file)) {
+			t.Fatalf("size_bytes = %s of %d bytes", size, len(file))
+		}
 		return picture
 	}
 	var pictures []string

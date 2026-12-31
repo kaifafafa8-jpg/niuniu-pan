@@ -126,7 +126,7 @@ async function pin(b: Bought) {
 .author .name { font: 600 18px/1.4 var(--serif); overflow-wrap: break-word; }
 .author b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .author .bio { flex-basis: 100%; min-width: 0; margin-top: 8px; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: break-word; }
-.dialog .mail { display: flex; align-items: end; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.dialog .mail { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .dialog .mail span { min-width: 0; overflow-wrap: break-word; }
 .dialog .mail button { flex: none; padding: 2px 10px; font-size: 13px; }
 </style>

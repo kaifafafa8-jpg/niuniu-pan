@@ -277,6 +277,6 @@ onBeforeUnmount(() => {
 .waiting .muted { min-height: 20px; }
 .sheet > .retry { margin-top: 4px; text-align: center; }
 .retry button { padding: 12px 8px; color: var(--ink); text-decoration: underline; }
-.total { margin: 4px 20px 0; }
+.total { margin: 4px 20px 0; overflow-wrap: break-word; }
 .wrong { margin: 12px 20px 0; line-height: 1.7; }
 </style>

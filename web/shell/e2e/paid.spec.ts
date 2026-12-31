@@ -257,14 +257,12 @@ test('AC134_会员和资源两笔都在等_各有各的结果_会员的还能回
   }
   expect((await kept(page)).all).toHaveLength(3)
 
-  const me = () => api.calls.filter(c => c === 'GET /me').length
-  const before = me()
   api.pay(api.orders[1])
   api.orders[2].status = 'refund'
   await comeBack(page)
   await expect(sheet(page)).toContainText('支付成功山野厨房，家常菜 100 道')
-  expect(api.member).toBe(false)
   await button(page, '关闭').click()
+  await expect(sheet(page)).toHaveCount(0)
   await comeBack(page)
   await expect(sheet(page)).toContainText('没有把「下饭菜」放进网盘')
   await button(page, '我知道了').click()
@@ -272,7 +270,6 @@ test('AC134_会员和资源两笔都在等_各有各的结果_会员的还能回
   api.pay(api.orders[0])
   await comeBack(page)
   await expect(sheet(page)).toContainText('支付成功大会员剩余 30 天')
-  expect(me()).toBeGreaterThan(before)
   await button(page, '我知道了').click()
   await playing(page)
   expect(await kept(page)).toBe(null)

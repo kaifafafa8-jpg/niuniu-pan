@@ -2,14 +2,14 @@ import { onUnmounted, ref, type Ref } from 'vue'
 
 // dragSort lets the KOL drag rows of list (each row carries data-id) by a handle: pointer events, so
 // mouse, touch and pen behave alike. items is reordered live while dragging; drop runs once the item is
-// released somewhere new. The window scrolls when the pointer nears its top or bottom edge, so an item
+// released somewhere new, with the order from before. The window scrolls when the pointer nears its top or bottom edge, so an item
 // can travel the whole of a long folder. Only the pointer that grabbed the item moves it (a second finger
 // is ignored); if the browser cancels that pointer, the order goes back to where the drag began.
 //
 // No drag library: Vue renders the list, and a library that moves the DOM itself fights Vue's patching.
 // The move and up listeners sit on window, not on the handle, because Vue moves the dragged row's element
 // when it re-renders the list, and a moved element may lose pointer capture.
-export function dragSort<T extends { id: string }>(items: Ref<T[]>, list: Ref<HTMLElement | null>, drop: () => void) {
+export function dragSort<T extends { id: string }>(items: Ref<T[]>, list: Ref<HTMLElement | null>, drop: (before: T[]) => void) {
   const dragging = ref<string | null>(null)
   let pointer = -1
   let y = 0
@@ -61,7 +61,7 @@ export function dragSort<T extends { id: string }>(items: Ref<T[]>, list: Ref<HT
   function up(ev: PointerEvent) {
     if (ev.pointerId !== pointer) return
     stop()
-    if (items.value.map(v => v.id).join() !== before.map(v => v.id).join()) drop()
+    if (items.value.map(v => v.id).join() !== before.map(v => v.id).join()) drop(before)
   }
 
   function cancel(ev: PointerEvent) {

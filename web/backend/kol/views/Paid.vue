@@ -9,8 +9,7 @@ import Home from './Home.vue'
 
 // The order of the published paid posts in 付费精品 on the KOL's page. Everything else about them is done in 帖子.
 const posts = ref<KolPost[]>([])
-let kept: KolPost[] = [] // in the order that the server has
-const { load, error: readError } = newest(() => api<{ items: KolPost[] }>('GET', '/paid'), r => ((posts.value = kept = r.items), (read.value = true)))
+const { load, error: readError } = newest(() => api<{ items: KolPost[] }>('GET', '/paid'), r => ((posts.value = r.items), (read.value = true)))
 const read = ref(false)
 onMounted(load)
 onBack(() => saving.value || dragging.value !== null || load())
@@ -19,16 +18,15 @@ const list = ref<HTMLElement | null>(null)
 const saving = ref(false)
 const said = ref('')
 const error = ref('')
-const { dragging, grab } = dragSort(posts, list, async () => {
+const { dragging, grab } = dragSort(posts, list, async before => {
   saving.value = true
   said.value = error.value = ''
   try {
     await api('PUT', '/paid-order', { post_ids: posts.value.map(p => p.id) })
-    kept = posts.value
     said.value = '顺序已保存，用户现在看到的就是这个顺序。'
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'INVALID_STATE' ? '已发布的付费帖有变化，已刷新，请重新调整。' : errorText(e)
-    posts.value = kept
+    posts.value = before
     await load()
   }
   saving.value = false
