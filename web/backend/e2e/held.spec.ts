@@ -490,6 +490,7 @@ test('AC146_长图_点一下和看图区一样宽_能往下滚着看完', async 
 test('AC131_没有正文的普通帖_到处都点得开', async ({ page, api }) => {
   const none = { kind: 'plain', text: '', folder: '' }
   api.items[1] = { ...none, media: null }
+  await page.route('https://find.test/', route => route.fulfill({ contentType: 'text/html', body: '' }))
   await page.route('**/api/v1/review/live?*', route => route.fulfill({ json: { items: [{ ...none, id: '1', kol: 'KOL', price: null, published_at: '2026-01-01T00:00:00.123456Z', grade: 2, saves: 0 }], next_cursor: null } }))
   api.history = [{ ...none, id: '5', post_id: '1', at: '2026-01-01T00:00:00.5Z', by: '小李', kol: 'KOL', action: 1, label: 'new', video: null, grade: 0, reason: '侵权', undone: null }]
   await page.reload()
