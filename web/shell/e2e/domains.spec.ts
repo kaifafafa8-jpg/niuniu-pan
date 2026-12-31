@@ -74,7 +74,7 @@ for (const how of ['refused', 'silent', undefined] as const) {
     expect(places.find(p => p.startsWith(NEW))).toBe(`${NEW}/#rc=${code.replaceAll('-', '')}`)
     expect(await page.evaluate(() => history.length)).toBe(entries) // the back key does not lead to the old domain
     await tab(page, '网盘')
-    await expect(page.locator('.rows .name')).toHaveText(['家常菜合集'])
+    await expect(page.locator('.albums .name')).toHaveText(['家常菜合集'])
     await tab(page, '我的')
     await expect(page.locator('.who')).toContainText('大会员剩余 30 天')
     expect(api.usersCreated).toBe(1)
@@ -117,11 +117,11 @@ const retries: [string, (page: Page, api: Api) => Promise<void>][] = [
   ['文件夹里', async (page, api) => {
     await tab(page, '网盘')
     api.fail = () => [500, 'INTERNAL']
-    await page.locator('.rows .name').click()
+    await page.locator('.albums .name').click()
   }],
   ['播放页', async page => {
     await tab(page, '网盘')
-    await page.locator('.rows .name').click()
+    await page.locator('.albums .name').click()
     await page.locator('.cards .title').click()
     await broken(page)
   }],
@@ -157,7 +157,7 @@ test('AC69_新域名的网页还没打开时_不冒出别的画面', async ({ pa
   await page.addInitScript(() => new MutationObserver(() => (window as any).tell(document.body?.innerText ?? '')).observe(document, { childList: true, subtree: true }))
   await opened(page)
   await tab(page, '网盘')
-  await expect(page.locator('.rows, .blank')).toBeVisible()
+  await expect(page.locator('.albums, .blank')).toBeVisible()
   const [late, open] = gate()
   let leaving = false
   api.hold = call => (call === 'GET /' ? (leaving = true, late) : undefined)
@@ -380,9 +380,9 @@ test('AC72_重试连上之后回到原处_并重试原来的请求', async ({ pa
   api.folders = [f]
   await opened(page)
   await tab(page, '网盘')
-  await expect(page.locator('.rows li')).toHaveCount(1)
+  await expect(page.locator('.albums li')).toHaveCount(1)
   api.blocked[OLD] = 'refused'
-  await page.locator('.rows li').click()
+  await page.locator('.albums li').click()
   await again(page).click()
   await expect(lost(page)).toBeVisible()
   await expect(page.locator('.sub h1')).toBeAttached() // the page stays below it
@@ -565,7 +565,8 @@ for (const bad of ['', '7K3QM9XD2HTWB4N', '7K3QM9XD2HTWB4NPP', '7K3QM9XD2HTWB4NU
   test(`AC74_格式不对的rc当作没带_${bad || '空的'}`, async ({ page, api }) => {
     await page.goto(`${OLD}/#rc=${bad}`)
     await running(page)
-    expect(api.calls).toEqual(['POST /users'])
+    expect(api.calls[0]).toBe('POST /users')
+    expect(api.calls).not.toContain('POST /sessions')
     expect(await local(page, 'recovery_code')).toBe(api.recovery)
     expect(page.url()).toBe(`${OLD}/#/`)
   })
@@ -948,7 +949,7 @@ test('回到前台_点了重试还在等的时候_停在连接失败页的时候
   // What the user waits for has not been forgotten either.
   api.fail = () => undefined
   open()
-  await expect(page.locator('.rows .name')).toHaveText(['家常菜合集'])
+  await expect(page.locator('.albums .name')).toHaveText(['家常菜合集'])
 
   api.blocked[OLD] = 'refused'
   await tab(page, '我的')

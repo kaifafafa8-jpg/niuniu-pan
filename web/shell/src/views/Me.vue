@@ -23,7 +23,7 @@ watch([tab, returns], ([t]) => {
       <p class="who-name">{{ nameOf(me!.id) }}</p>
       <p>{{ me!.is_member ? `大会员剩余 ${me!.member_days_left} 天` : '你还不是网盘大会员' }}</p>
     </div>
-    <button class="primary go" @click="openSheet(router, { sheet: 'buy' })">{{ me!.is_member ? '续费大会员' : '开通大会员' }}</button>
+    <button class="pay go" @click="openSheet(router, { sheet: 'buy' })">{{ me!.is_member ? '续费大会员' : '开通大会员' }}</button>
     <ul class="links">
       <li v-for="(text, sheet) in { account: '查看账号信息', switch: '切换账号' }" :key="sheet">
         <button class="plain" @click="openSheet(router, { sheet })">{{ text }}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>

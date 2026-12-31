@@ -197,7 +197,6 @@ func newServer(db *sql.DB, cfg config, posts *post.Store, now func() time.Time) 
 		Now:         now,
 		URLs:        urls,
 		DiscoverKey: sign.Key(cfg.signMaster, "discover"),
-		CursorKey:   sign.Key(cfg.signMaster, "cursor"),
 		AuthFails:   authFails,
 	}
 	mux := http.NewServeMux()
@@ -227,9 +226,15 @@ func driveRoutes(mux *http.ServeMux, driveHost string, users *user.Handler, driv
 	mux.Handle("POST "+driveHost+"/api/v1/saves", authed(drives.CreateSave))
 	mux.Handle("GET "+driveHost+"/api/v1/saves", authed(drives.ListSaves))
 	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}", authed(drives.DeleteSave))
-	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.ListVideos))
-	mux.Handle("PUT "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinFolder))
-	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.UnpinFolder))
+	mux.Handle("GET "+driveHost+"/api/v1/saves/{folder_id}/videos", authed(drives.OpenSave))
+	mux.Handle("GET "+driveHost+"/api/v1/purchases", authed(drives.ListPurchases))
+	mux.Handle("GET "+driveHost+"/api/v1/purchases/{folder_id}/videos", authed(drives.OpenPurchase))
+	mux.Handle("PUT "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinSave))
+	mux.Handle("DELETE "+driveHost+"/api/v1/saves/{folder_id}/pin", authed(drives.PinSave))
+	mux.Handle("PUT "+driveHost+"/api/v1/purchases/{folder_id}/pin", authed(drives.PinPurchase))
+	mux.Handle("DELETE "+driveHost+"/api/v1/purchases/{folder_id}/pin", authed(drives.PinPurchase))
+	mux.Handle("PUT "+driveHost+"/api/v1/purchases/kols/{kol_id}/pin", authed(drives.PinKol))
+	mux.Handle("DELETE "+driveHost+"/api/v1/purchases/kols/{kol_id}/pin", authed(drives.PinKol))
 	mux.Handle("GET "+driveHost+"/api/v1/folders/{folder_id}", authed(drives.GetFolder))
 	mux.Handle("GET "+driveHost+"/api/v1/videos/{video_id}/play", httpx.NoStore(authed(drives.Play)))
 	// No Origin check on /hls/: any player may fetch it, the URL signature is the auth.
@@ -264,7 +269,8 @@ func kolRoutes(handle handleFunc, kols *kol.Handler, drives *drive.Handler) {
 	handle("POST", "/posts", kols.CreatePost)
 	handle("GET", "/posts/{id}", kols.GetPost)
 	handle("PUT", "/posts/{id}", kols.SavePost)
-	handle("PATCH", "/posts/{id}", kols.RenameFolder)
+	handle("PATCH", "/posts/{id}", kols.ChangeFolder)
+	handle("POST", "/posts/{id}/cover-upload", kols.FolderCoverUpload)
 	handle("DELETE", "/posts/{id}", kols.DeletePost)
 	handle("DELETE", "/posts/{id}/draft", kols.DropDraft)
 	handle("PUT", "/posts/{id}/sent", kols.SendPost)
@@ -273,6 +279,8 @@ func kolRoutes(handle handleFunc, kols *kol.Handler, drives *drive.Handler) {
 	handle("GET", "/posts/{id}/videos", kols.ListVideos)
 	handle("POST", "/posts/{id}/videos", kols.CreateVideo)
 	handle("PUT", "/posts/{id}/video-order", kols.SetVideoOrder)
+	handle("GET", "/paid", kols.ListPaid)
+	handle("PUT", "/paid-order", kols.SetPaidOrder)
 	handle("PATCH", "/videos/{id}", kols.RenameVideo)
 	handle("DELETE", "/videos/{id}", kols.DeleteVideo)
 	handle("POST", "/videos/{id}/cover-upload", kols.CoverUpload)

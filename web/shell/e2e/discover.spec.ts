@@ -2,7 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import { expect, folder, gate, heard, newVideo, openDiscover, openDrive, openPlayer, openSheet, say, sortBy, tab, test, video } from './shell'
 
 const go = (page: Page) => page.locator('.sheet .go')
-const names = (page: Page) => page.locator('.rows .name')
+const names = (page: Page) => page.locator('.albums .name')
 const onTab = (page: Page) => page.locator('.tabbar .on')
 const ground = (row: Locator) => row.evaluate(e => getComputedStyle(e).backgroundColor)
 // The red dot is drawn before the text, so no text shows if it is there.
@@ -10,7 +10,7 @@ const dot = (l: Locator) => l.evaluate(e => getComputedStyle(e, '::before')).the
 const RED = ['""', '7px', '7px', 'rgb(181, 51, 51)']
 const saves = (calls: string[]) => calls.filter(c => c === 'POST /saves')
 const menu = async (page: Page, name: string, item: string) => {
-  await page.locator('.rows li').filter({ hasText: name }).getByRole('button', { name: '更多' }).click()
+  await page.locator('.albums li').filter({ hasText: name }).getByRole('button', { name: '更多' }).click()
   await page.locator('.menu').getByText(item, { exact: true }).click()
 }
 
@@ -29,7 +29,7 @@ test('AC24_保存中_保存成功_立即查看_到网盘_发现页不重新加�
 
   // A page loaded anew would have heard auth once more, and nothing before it.
   await tab(page, '发现')
-  expect((await heard(page)).map(m => m.type)).toEqual(['auth', 'home'])
+  expect((await heard(page)).map(m => m.type)).toEqual(['auth', 'owned', 'home'])
 })
 
 test('AC25_只理会发现页自己发来的消息', async ({ page, api }) => {
@@ -42,10 +42,15 @@ test('AC25_只理会发现页自己发来的消息', async ({ page, api }) => {
   await page.evaluate(() => document.body.append(Object.assign(document.createElement('iframe'), { src: 'https://discover.test/', name: 'other' })))
   await expect.poll(() => page.frame('other')?.locator('h1').count()).toBe(1)
   await page.frame('other')!.evaluate(m => parent.postMessage(m, '*'), save)
-  for (const folder_id of ['', 'abc', `${f.id}/../../videos/1`, null]) await say(page, { type: 'save', folder_id })
+  const types = ['save', 'buy', 'view']
+  for (const type of types)
+    for (const folder_id of ['', 'abc', `${f.id}/../../videos/1`, null]) await say(page, { type, folder_id })
+  await expect(page.locator('.tabbar .on')).toHaveText('发现')
   // A page the user is not looking at opens nothing.
-  await tab(page, '网盘')
-  await say(page, save)
+  await tab(page, '我的')
+  await page.getByRole('button', { name: '我知道了' }).click()
+  for (const type of types) await say(page, { type, folder_id: f.id })
+  await expect(page.locator('.tabbar .on')).toHaveText('我的')
   await tab(page, '发现')
   await expect(page.locator('.sheet')).toHaveCount(0)
   expect(api.calls.filter(c => c.includes('/folders/'))).toEqual([])
@@ -183,8 +188,8 @@ test('AC52_立即查看_排序变为最近保存_高亮_不打开文件夹', asy
     await go(page).getByText('立即查看').click()
     await expect(page.getByRole('button', { name: '排序：最近保存' })).toBeVisible()
     await expect(names(page)).toHaveText(['家常菜合集', ...others])
-    await expect(page.locator('.rows .marked .name')).toHaveText('家常菜合集')
-    expect(await ground(page.locator('.rows li').first())).not.toBe(await ground(page.locator('.rows li').last()))
+    await expect(page.locator('.albums .marked .name')).toHaveText('家常菜合集')
+    expect(await ground(page.locator('.albums li').first())).not.toBe(await ground(page.locator('.albums li').last()))
     await expect(page.locator('.notice')).toHaveCount(0)
     await expect(page).toHaveURL(/#\/$/)
     await tab(page, '发现')
@@ -199,10 +204,10 @@ test('AC52_置顶的文件夹很多_刚保存的滚动到眼前', async ({ page,
   await go(page).click()
   await go(page).getByText('立即查看').click()
   await expect(names(page).last()).toHaveText('家常菜合集')
-  await expect(page.locator('.rows .marked')).toBeInViewport()
+  await expect(page.locator('.albums .marked')).toBeInViewport()
 })
 
-test('AC53_置顶在最前_有标识和底色_列表不断开_四种排序都一样', async ({ page, api }) => {
+test('AC53_置顶在最前_有标识_列表不断开_四种排序都一样', async ({ page, api }) => {
   api.folders = ['d', 'b', 'c', 'a'].map(name => folder(name))
   await openDrive(page)
   await menu(page, 'a', '置顶')
@@ -210,13 +215,11 @@ test('AC53_置顶在最前_有标识和底色_列表不断开_四种排序都一
   await menu(page, 'b', '置顶')
   await expect(names(page)).toHaveText(['b', 'a', 'd', 'c'])
 
-  const rows = page.locator('.rows li')
+  const rows = page.locator('.albums li')
   await expect(rows.filter({ hasText: '置顶' }).locator('.name')).toHaveText(['b', 'a'])
-  expect(await ground(rows.nth(0))).toBe(await ground(rows.nth(1)))
-  expect(await ground(rows.nth(1))).not.toBe(await ground(rows.nth(2)))
-  // One list: every row starts where the one above it ends.
-  const boxes = await rows.evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(r => [r.top, r.bottom]))
-  for (let i = 1; i < boxes.length; i++) expect(boxes[i][0]).toBe(boxes[i - 1][1])
+  // One list, two in a row.
+  const boxes = await rows.evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(r => [r.top, r.left]))
+  expect(boxes.map(b => [boxes.findIndex(o => o[0] === b[0]), boxes.findIndex(o => o[1] === b[1])])).toEqual([[0, 0], [0, 1], [2, 0], [2, 1]])
 
   for (const [order, expected] of [
     ['最早保存', ['a', 'b', 'c', 'd']], ['名字顺序', ['a', 'b', 'c', 'd']], ['名字倒序', ['b', 'a', 'd', 'c']], ['最近保存', ['b', 'a', 'd', 'c']],
@@ -244,7 +247,7 @@ test('Rule_置顶失败有提示_列表不变', async ({ page, api }) => {
 test('AC54_有更新的文件夹有提示_打开之后消失', async ({ page, api }) => {
   api.folders = [folder('健身入门', video('第1天.mp4'), newVideo('第2天.mp4')), folder('没有新的', video('旧.mp4'))]
   await openDrive(page)
-  const rows = page.locator('.rows .muted')
+  const rows = page.locator('.albums .muted')
   await expect(rows).toHaveText(['2 个视频有更新', '1 个视频'])
   expect(await dot(page.locator('.fresh'))).toEqual(RED)
   await names(page).first().click()
@@ -271,7 +274,7 @@ test('AC54_列表还在刷新时打开另一个_回来也不再提示', async ({
   answerFirst()
   await page.waitForTimeout(200)
   await page.goBack()
-  await expect(page.locator('.rows .muted')).toHaveText(['1 个视频', '1 个视频'])
+  await expect(page.locator('.albums .muted')).toHaveText(['1 个视频', '1 个视频'])
   answerSecond()
 })
 
@@ -301,11 +304,11 @@ test('AC55_保存时还没有视频_之后的第一个视频是新的', async ({
   await openSheet(page, f)
   await go(page).click()
   await go(page).getByText('立即查看').click()
-  await expect(page.locator('.rows .muted')).toHaveText('0 个视频')
+  await expect(page.locator('.albums .muted')).toHaveText('0 个视频')
   f.videos.push(newVideo('红烧肉.mp4'))
   await tab(page, '发现')
   await tab(page, '网盘')
-  await expect(page.locator('.rows .muted')).toHaveText('1 个视频有更新')
+  await expect(page.locator('.albums .muted')).toHaveText('1 个视频有更新')
   await names(page).click()
   await expect(page.locator('.cards .new')).toHaveText('红烧肉.mp4')
 })
@@ -317,7 +320,7 @@ test('AC55_列表还没刷新就再点进去_也没有红点', async ({ page, ap
   await expect(page.locator('.cards .new')).toHaveCount(1)
   api.fail = call => (call === 'GET /saves' ? 'offline' : undefined)
   await page.goBack()
-  await expect(page.locator('.rows .fresh')).toHaveCount(0)
+  await expect(page.locator('.albums .fresh')).toHaveCount(0)
   await names(page).click()
   await expect(page.locator('.cards li')).toHaveCount(1)
   await expect(page.locator('.cards .new')).toHaveCount(0)

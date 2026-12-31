@@ -1,8 +1,16 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { sure } from '../shared/Ask.vue'
 import { ApiError, api, errorText, remove as del } from '../shared/client'
+import { some } from '../shared/kinds'
 import { cancel as stop } from '../shared/upload'
 import type { KolPost } from './types'
+
+// Nobody tells a KOL about a verdict: it is there when he comes back to this page.
+export function onBack(load: () => unknown) {
+  const back = () => document.hidden || load()
+  onMounted(() => document.addEventListener('visibilitychange', back))
+  onUnmounted(() => document.removeEventListener('visibilitychange', back))
+}
 
 // What the KOL does with a post, in the list and on its page, and the line at the top that says what came of it. load:
 // reads the page again, also after a failure, which often means that what is on the screen is out of date. sent: once this is
@@ -33,7 +41,8 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
   const setPinned = (p: KolPost, pinned: boolean) => act(() => api('PUT', `/posts/${p.id}/pinned`, { pinned }))
   async function remove(p: KolPost, after?: () => unknown) {
     const n = Object.values(p.videos).reduce((sum, n) => sum + n)
-    if (!(await sure('删除这条帖子？', `文件夹“${p.folder_name}”${n ? `和里面的 ${n} 个视频` : ''}会一起删除，不能恢复。`, '删除', true))) return
+    const with_it = p.media ? `文件夹“${p.folder_name}”${n ? `和里面的 ${some(n, p.media)}` : ''}会一起删除，` : ''
+    if (!(await sure('删除这条帖子？', `${with_it}不能恢复。`, '删除', true))) return
     await act(() => {
       stop(`post:${p.version}:`) // first: the answer to the delete may get lost
       stop(`video:${p.id}:`)
@@ -41,9 +50,6 @@ export function actions(load: () => Promise<unknown>, sent: () => unknown) {
     }, '已删除。', '没有删除：这条帖子刚有变化。', after)
   }
 
-  // Nobody tells a KOL about a verdict: it is there when he comes back to this page.
-  const back = () => document.hidden || load()
-  onMounted(() => document.addEventListener('visibilitychange', back))
-  onUnmounted(() => document.removeEventListener('visibilitychange', back))
+  onBack(load)
   return { said, error, busy, act, submit, cancel, setHidden, setPinned, remove }
 }

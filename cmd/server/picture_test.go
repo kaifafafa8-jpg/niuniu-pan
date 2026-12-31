@@ -179,8 +179,14 @@ func (we *workerEnv) everyPicture() map[string]string {
 	video := we.addVideo(k, images, "v", post.VideoFresh)
 	we.addVideo(k, film, "v", post.VideoFresh)
 	we.mustUpload(we.coverToken(k, video), makeImage(we.t, "cover.png", 320, 180))
+	album := we.paidPost(k, "picture", "f")
+	picture, up := we.kolVideo(k, album, "p", int64(len(png)))
+	we.mustUpload(up["token"].(string), png)
+	we.mustUpload(we.frontToken(k, album), png)
+	ofPicture := media.CoverKey(testContentKey, we.parseUint(picture))
 	keys := map[string][]byte{
-		"kols/": media.AvatarKey(testContentKey, we.parseUint(k.id)), "covers/": media.CoverKey(testContentKey, we.parseUint(video)),
+		"kols/": media.AvatarKey(testContentKey, we.parseUint(k.id)), "covers/" + video + "/": media.CoverKey(testContentKey, we.parseUint(video)),
+		"covers/" + picture + "/": ofPicture, "pictures/" + picture + "/": ofPicture, "fronts/" + album + "/": media.PostKey(testContentKey, we.parseUint(album)),
 		"posts/" + images: media.PostKey(testContentKey, we.parseUint(images)), "posts/" + film: media.PostKey(testContentKey, we.parseUint(film)),
 	}
 	addresses := map[string]string{}
@@ -205,6 +211,10 @@ func (we *workerEnv) everyPicture() map[string]string {
 			}
 		}
 	}
+	we.send(k, album)
+	walk(we.item(album))
+	we.pass(k, album)
+	we.buy(u, album)
 	we.send(k, images)
 	walk(we.item(images))
 	we.pass(k, images)
@@ -213,6 +223,8 @@ func (we *workerEnv) everyPicture() map[string]string {
 	for _, c := range []call{
 		{host: findHost, path: "/api/v1/feed?kol_id=" + k.id}, {host: findHost, path: "/api/v1/kols/" + k.id},
 		{path: "/api/v1/saves", token: u.token}, {path: "/api/v1/folders/" + images, token: u.token}, {path: "/api/v1/saves/" + images + "/videos", token: u.token},
+		{path: "/api/v1/purchases", token: u.token}, {path: "/api/v1/purchases/" + album + "/videos", token: u.token},
+		{path: "/api/v1/kol/posts/" + album + "/videos", token: k.token}, {path: "/api/v1/kol/paid", token: k.token},
 		{path: "/api/v1/kol/me", token: k.token}, {path: "/api/v1/kol/posts?list=published", token: k.token},
 		{path: "/api/v1/kol/posts/" + images + "/videos", token: k.token},
 		{path: "/api/v1/review/posts/" + images, token: we.anyReviewer().token},
@@ -220,9 +232,10 @@ func (we *workerEnv) everyPicture() map[string]string {
 		c.method = "GET"
 		walk(we.must(c, http.StatusOK))
 	}
-	// Avatar, two pictures in two sizes, poster, cover: whoever gives one out, its address is the same.
-	if len(addresses) != 7 {
-		we.t.Fatalf("%d addresses, want 7: %v", len(addresses), addresses)
+	// Avatar, two pictures in two sizes, poster, cover, a picture of a folder in two sizes, that folder's cover: whoever gives
+	// one out, its address is the same.
+	if len(addresses) != 10 {
+		we.t.Fatalf("%d addresses, want 10: %v", len(addresses), addresses)
 	}
 	return addresses
 }

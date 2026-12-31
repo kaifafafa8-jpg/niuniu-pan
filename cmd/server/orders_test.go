@@ -19,6 +19,24 @@ func (e *env) order(u account, days, fen int) uint64 {
 	return uint64(e.exec(`INSERT INTO orders (user_id, days, fen, created_at) VALUES (?, ?, ?, ?)`, u.id, days, fen, e.now))
 }
 
+// ordered is an order for the folder of a paid post, at the price that it has now; pay pays it in full.
+func (e *env) ordered(u account, id string) uint64 {
+	e.t.Helper()
+	return e.exec(`INSERT INTO orders (user_id, post_id, fen, created_at) SELECT ?, id, price * 100, ? FROM posts WHERE id = ?`, u.id, e.now, id)
+}
+
+func (e *env) pay(order uint64) {
+	e.t.Helper()
+	e.mustSettle(order, int(e.parseUint(e.text(`SELECT fen FROM orders WHERE id = ?`, order))))
+}
+
+func (e *env) buy(u account, id string) {
+	e.t.Helper()
+	order := e.ordered(u, id)
+	e.pay(order)
+	e.expectOrder(order, 2)
+}
+
 func (e *env) settle(id uint64, paidFen int) error {
 	return (&user.Store{DB: testDB}).Settle(context.Background(), id, paidFen, e.now)
 }
@@ -30,7 +48,7 @@ func (e *env) mustSettle(id uint64, paidFen int) {
 	}
 }
 
-// expectOrder checks the order's status: 1 pending, 2 paid, 3 wrong amount.
+// expectOrder checks the order's status: 1 pending, 2 paid, 3 wrong amount, 4 to be refunded.
 func (e *env) expectOrder(id uint64, status int) {
 	e.t.Helper()
 	var got int
@@ -120,19 +138,27 @@ func TestAC66_NoOrdersBeforePaymentIsConnected(t *testing.T) {
 func TestRule_SettleOnce(t *testing.T) {
 	e := newEnv(t)
 	u := e.createUser()
-	id := e.order(u, 30, 10000)
+	folder, _ := e.onSale(e.newKol(), "v")
+	days, resource := e.order(u, 30, 10000), e.ordered(u, folder)
 	var wg sync.WaitGroup
-	for range 20 {
-		wg.Go(func() {
-			if err := e.settle(id, 10000); err != nil {
-				t.Error(err)
-			}
-		})
+	for id, fen := range map[uint64]int{days: 10000, resource: 5000} {
+		for range 20 {
+			wg.Go(func() {
+				if err := e.settle(id, fen); err != nil {
+					t.Error(err)
+				}
+			})
+		}
 	}
 	wg.Wait()
-	e.mustSettle(id, 10000) // and once more later
-	e.expectOrder(id, 2)
+	e.mustSettle(days, 10000) // and once more later
+	e.mustSettle(resource, 5000)
+	e.expectOrder(days, 2)
+	e.expectOrder(resource, 2)
 	e.expectUntil(u, e.now.Add(30*day))
+	if n := e.has(u, folder); n != 1 {
+		t.Fatalf("he has the folder %d times", n)
+	}
 }
 
 func TestRule_TwoOrdersBothCount(t *testing.T) {

@@ -1,8 +1,10 @@
-// Preview only: the page around the three back offices. The dark bar on top is not part of the product.
+// Preview only: the page around the phone and the three back offices. The dark bar on top is not part of the product.
 (function () {
   const W = window.__WORLD__
-  const names = { kol: 'KOL 后台', review: '审核后台', admin: '管理后台' }
+  const names = { phone: '用户手机', kol: 'KOL 后台', review: '审核后台', admin: '管理后台' }
   window.__STORES__ = Object.fromEntries(Object.entries(W.first).map(([office, person]) => [office, { [`${office}_token`]: W.enter(office, person) }]))
+
+  const holder = document.getElementById('phone')
 
   const bar = document.getElementById('bar'), frames = {}, tabs = {}
   const add = (text, className, act) => {
@@ -15,31 +17,20 @@
   function open(office) {
     now = office
     for (const o in frames) {
-      frames[o].hidden = o !== office
+      ;(o === 'phone' ? holder : frames[o]).hidden = o !== office
       tabs[o].classList.toggle('on', o === office)
       frames[o].contentDocument.dispatchEvent(new Event('visibilitychange')) // as when somebody leaves a page or comes back to it
     }
     acts.forEach(b => (b.hidden = office !== 'review'))
-    out(office)
+    if (office !== 'phone') out(office)
     frames[office].contentWindow.focus()
   }
-  // Written into an empty frame: opened from disk, a page has no address of its own to give to a frame.
-  function load(office) {
-    const frame = frames[office]
-    frame.srcdoc = '<p>'
-    frame.addEventListener('load', () => {
-      const d = frame.contentDocument
-      d.open()
-      d.write(window.__DEMO_OFFICES__[office])
-      d.close()
-      if (office === now) frame.contentWindow.focus()
-    }, { once: true })
-  }
+  const load = office => window.__DEMO_WRITE__(frames[office], window.__DEMO_OFFICES__[office], () => office === now && frames[office].contentWindow.focus())
 
   for (const office in names) {
     tabs[office] = add(names[office], 'tab', () => open(office))
-    frames[office] = Object.assign(document.createElement('iframe'), { title: names[office], hidden: true })
-    document.body.append(frames[office])
+    frames[office] = Object.assign(document.createElement('iframe'), { title: names[office], hidden: office !== 'phone' })
+    office === 'phone' ? holder.querySelector('.body').prepend(frames.phone) : document.body.append(frames[office])
   }
   bar.append(document.createElement('i'))
 
@@ -94,12 +85,16 @@
   }
   const end = add('重新开始', 'act end', () => location.reload())
 
+  const phone = window.__DEMO_PHONE__(frames.phone, document.getElementById('acts'), text => (document.getElementById('came').textContent = text))
+  holder.querySelector('.key').onclick = () => phone.history.go(-1)
+
   // A click on the bar takes the keys away from the back office: give them back.
   addEventListener('keydown', e => {
+    if (now === 'phone') return
     const w = frames[now].contentWindow
     w.focus()
     w.document.dispatchEvent(new w.KeyboardEvent('keydown', { code: e.code, key: e.key, bubbles: true, cancelable: true }))
   })
-  Object.keys(names).forEach(load)
-  open('kol')
+  Object.keys(window.__DEMO_OFFICES__).forEach(load)
+  open('phone')
 })()

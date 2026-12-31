@@ -416,7 +416,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.sees("waiting", "c", "x:fresh", "x:fresh")
 		p.is("queue", p.queue(), other+","+p.id)
 		p.wait()
-		p.judge(p.id, 3, nil)
+		p.judge(p.id, 2, nil)
 		p.is("published", p.publishedAt(p.id), sent)
 	}),
 	"2.7": each(newAndOnline, func(p start) {
@@ -475,6 +475,13 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		p.is("queue", p.queue(), p.id+","+other)
 		p.tryJudge(p.id, stamp, 3, nil, http.StatusNoContent)
 		if p.live == "" {
+			paid, _ := p.paid("v")
+			p.send(p.k, paid)
+			stamp := p.item(paid)["stamp"].(string)
+			p.reprice(paid, 60)
+			p.is("the reviewer's price", fmt.Sprint(p.item(paid)["price"]), "60")
+			p.tryJudge(paid, stamp, 2, nil, http.StatusNoContent)
+			p.is("the users' price", p.button(p.guest, paid), "paid video 1 ¥60")
 			return
 		}
 		p.editText(p.id, "c")
@@ -504,7 +511,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 			s.expect(id, step.kol, step.desk, step.users)
 			s.is("queue", s.queue(), id+","+other)
 		}
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.expect(id, "published nothing live=text b:passed d:passed", "-", "card=text folder=b,d update dot")
 	},
 	"2.10": func(s *scene) {
@@ -516,7 +523,8 @@ var casesBeforeVerdict = map[string]func(s *scene){
 			s.is(made, got[1], got[0])
 			return got[0]
 		}
-		id := twice("/posts", map[string]any{"key": newKey(), "folder_name": "f", "text": "text", "media_type": 0, "media_count": 0}, "post")
+		id := twice("/posts", map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": "f",
+			"text": "text", "media_type": 0, "media_count": 0}, "post")
 		s.is("drafts", ids(s.list(s.k.token, "/api/v1/kol/posts?list=draft"), "id"), id)
 		v := twice("/posts/"+id+"/videos", map[string]any{"key": newKey(), "title": "v", "size_bytes": 1}, "video")
 		s.expect(id, "draft uploading nothing draft=text v:uploading", "-", "no card no folder")
@@ -538,7 +546,7 @@ var casesBeforeVerdict = map[string]func(s *scene){
 		s.send(s.k, id)
 		sent = at(s.now)
 		s.wait()
-		s.judge(id, 3, nil)
+		s.judge(id, 2, nil)
 		s.is("list", s.cancel(s.k, id)["list"].(string), "published")
 		s.expect(id, "published nothing live=text v:passed", "-", "card=text no folder dot")
 		s.is("published", s.publishedAt(id), sent)

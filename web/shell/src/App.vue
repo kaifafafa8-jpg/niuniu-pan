@@ -40,7 +40,7 @@ watch(state, async s => {
 // An order is asked about until there is an answer, whether or not its sheet is still open, and the sheet
 // comes up again for the answer. Not over another sheet or a film, though (.covered: one in 发现): then not even
 // the question is asked, because an answer that is not shown yet is lost when the app is stopped.
-const free = () => route.name !== 'player' && !document.querySelector('[aria-modal], .covered')
+const free = () => !route.params.vid && !document.querySelector('[aria-modal], .covered')
 async function look() {
   if (state.value !== 'ready' || document.visibilityState !== 'visible') return
   if (!result.value && (free() || route.query.sheet === 'buy')) await ask().catch(() => {})
@@ -83,6 +83,7 @@ boot()
   --line: #e5e2d9;
   --hover: #f0eee6;
   --clay: #c6613f;
+  --pay: #4275bd;
   --danger: #b53333;
   --serif: ui-serif, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --tabbar: 56px;
@@ -107,6 +108,9 @@ button {
 button:active { background: var(--hover); }
 button.primary { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 button.primary:active { background: #000; }
+/* Whatever leads to a payment. The same colour under the posts in 发现. */
+button.pay { background: var(--pay); border-color: var(--pay); color: #fff; }
+button.pay:active { background: var(--pay); filter: brightness(.85); }
 button.plain { border: none; background: none; padding: 0; }
 button:disabled { opacity: .4; }
 

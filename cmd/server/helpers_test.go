@@ -180,11 +180,26 @@ func newKey() string {
 	return hex.EncodeToString(b)
 }
 
-// kolPost makes a post with its folder and returns it, and the upload tokens of its files.
+// kolPost makes a resource post with its folder and returns it, and the upload tokens of its files.
 func (e *env) kolPost(k kolAccount, folder, text string, mediaType, count int) (map[string]any, []string) {
 	e.t.Helper()
-	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "folder_name": folder, "text": text, "media_type": mediaType, "media_count": count}, http.StatusCreated)
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": folder,
+		"text": text, "media_type": mediaType, "media_count": count}, http.StatusCreated)
 	return out["post"].(map[string]any), tokensOf(out)
+}
+
+// plainPost makes a plain post, not sent in; paidPost one whose folder costs 50 yuan and holds "video" or "picture".
+func (e *env) plainPost(k kolAccount, text string) string {
+	e.t.Helper()
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "plain", "text": text, "media_type": 0, "media_count": 0}, http.StatusCreated)
+	return out["post"].(map[string]any)["id"].(string)
+}
+
+func (e *env) paidPost(k kolAccount, media, title string) string {
+	e.t.Helper()
+	out := e.kolDo(k, "POST", "/posts", map[string]any{"key": newKey(), "kind": "paid", "media": media, "price": 50, "folder_name": title,
+		"text": "text", "media_type": 0, "media_count": 0}, http.StatusCreated)
+	return out["post"].(map[string]any)["id"].(string)
 }
 
 // tokensOf are the upload tokens in the answer to saving a post; the entries of files that are there already are null.
@@ -272,10 +287,13 @@ func (e *env) kolVideo(k kolAccount, id, title string, size int64) (string, map[
 
 // The transcoder, as it writes the tables.
 
-// becomes gives a video another status.
+// becomes gives a video another status. A picture has its file and its small one from then on that it is fresh.
 func (e *env) becomes(video string, status int) {
 	e.t.Helper()
-	if status == post.VideoFresh {
+	picture := e.text(`SELECT p.folder_media FROM posts p JOIN videos v ON v.post_id = p.id WHERE v.id = ?`, video) == "2"
+	if status == post.VideoFresh && picture {
+		e.exec(`UPDATE videos SET picture = ?, cover_key = 'small' WHERE id = ?`, media.File{Key: "large", Width: 1080, Height: 1920}, video)
+	} else if status == post.VideoFresh {
 		sealed, err := media.SealContentKey(testContentKey, e.parseUint(video), testHLSKey)
 		if err != nil {
 			e.t.Fatal(err)
@@ -364,13 +382,13 @@ func (e *env) judge(id string, grade int, marks map[string]string) {
 	e.tryJudge(id, e.item(id)["stamp"].(string), grade, marks, http.StatusNoContent)
 }
 
-// pass sends a post in, unless its KOL has, and lets it through as NPC, the grade that does not change the order of 推荐.
+// pass sends a post in, unless its KOL has, and lets it through as 人上人: in 推荐, by its time alone.
 func (e *env) pass(k kolAccount, id string) {
 	e.t.Helper()
 	if e.post(k, id)["sent_at"] == nil {
 		e.send(k, id)
 	}
-	e.judge(id, 3, nil)
+	e.judge(id, 2, nil)
 }
 
 // published makes a post that is online, with these videos in its folder; it needs one.
@@ -445,6 +463,12 @@ func (e *env) save(u account, id string) {
 func (e *env) open(u account, id string) []map[string]any {
 	e.t.Helper()
 	return e.list(u.token, "/api/v1/saves/"+id+"/videos")
+}
+
+// openBought is a tap on a bought one.
+func (e *env) openBought(u account, id string) []map[string]any {
+	e.t.Helper()
+	return e.list(u.token, "/api/v1/purchases/"+id+"/videos?limit=50")
 }
 
 func (e *env) discoverToken(u account) string {
@@ -626,6 +650,16 @@ func mustQuery(t *testing.T, raw, key string) string {
 // transaction, commits and returns the answer to the call.
 func (e *env) race(id, lock string, c call, competitor func(tx *sql.Tx)) (int, map[string]any) {
 	e.t.Helper()
+	var w *httptest.ResponseRecorder
+	e.behind(id, lock, func() { w = e.raw(c) }, competitor)
+	var out map[string]any
+	json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+// behind does something that has to wait for the post, which somebody else holds and may change first.
+func (e *env) behind(id, lock string, do func(), competitor func(tx *sql.Tx)) {
+	e.t.Helper()
 	tx, err := testDB.Begin()
 	if err != nil {
 		e.t.Fatal(err)
@@ -635,11 +669,11 @@ func (e *env) race(id, lock string, c call, competitor func(tx *sql.Tx)) (int, m
 	if err := tx.QueryRow(`SELECT 1 FROM posts WHERE id = ? `+lock, id).Scan(&one); err != nil {
 		e.t.Fatal(err)
 	}
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- e.raw(c) }()
+	done := make(chan struct{})
+	go func() { do(); close(done) }()
 	select {
-	case w := <-done:
-		e.t.Fatalf("%s %s finished with %d while the post was locked", c.method, c.path, w.Code)
+	case <-done:
+		e.t.Fatal("it did not wait for the post")
 	case <-time.After(300 * time.Millisecond):
 	}
 	if competitor != nil {
@@ -648,10 +682,7 @@ func (e *env) race(id, lock string, c call, competitor func(tx *sql.Tx)) (int, m
 	if err := tx.Commit(); err != nil {
 		e.t.Fatal(err)
 	}
-	w := <-done
-	var out map[string]any
-	json.Unmarshal(w.Body.Bytes(), &out)
-	return w.Code, out
+	<-done
 }
 
 // waitGone waits for the deletes that run after a commit, off the request.

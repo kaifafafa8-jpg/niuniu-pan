@@ -175,7 +175,7 @@ func TestRule_ExpiryLocksOneRowAtATime(t *testing.T) {
 }
 
 // What is stored without a reason goes once it is a day old: segments but those of videos that are processed or about to be,
-// avatars and covers but the current ones. What does not say whose it is stays. For the files of posts see SweepKeepsNamedFiles.
+// avatars, covers and pictures of folders but the current ones. What does not say whose it is stays. For the files of posts see SweepKeepsNamedFiles.
 func TestRule_DailySweep(t *testing.T) {
 	we := newWorkerEnv(t)
 	k := we.newKol()
@@ -200,27 +200,36 @@ func TestRule_DailySweep(t *testing.T) {
 		seed(media.CoverObject(we.parseUint(video), "current"), true)
 		seed(media.CoverObject(we.parseUint(video), "replaced"), false)
 	}
+	picture := we.addVideo(k, we.paidPost(k, "picture", "f"), "p", post.VideoFresh)
+	we.exec(`UPDATE videos SET picture = JSON_SET(picture, '$.key', 'current') WHERE id = ?`, picture)
+	seed(media.PictureObject(we.parseUint(picture), "current"), true)
+	seed(media.PictureObject(we.parseUint(picture), "replaced"), false)
+	we.exec(`UPDATE posts SET front_key = 'current' WHERE id = ?`, id)
+	seed(media.FrontObject(we.parseUint(id), "current"), true)
+	seed(media.FrontObject(we.parseUint(id), "replaced"), false)
 	we.exec(`UPDATE kols SET avatar_key = 'current' WHERE id = ?`, k.id)
 	seed(media.AvatarObject(kol, "current"), true)
 	seed(media.AvatarObject(kol, "replaced"), false)
 	const nobody = 999_000_001
-	for _, object := range []string{media.SegmentObject(nobody, 0), media.SegmentObject(nobody, 1), media.CoverObject(nobody, "x"), media.AvatarObject(nobody, "x")} {
+	for _, object := range []string{media.SegmentObject(nobody, 0), media.SegmentObject(nobody, 1), media.CoverObject(nobody, "x"), media.AvatarObject(nobody, "x"),
+		media.PictureObject(nobody, "x"), media.FrontObject(nobody, "x")} {
 		seed(object, false)
 	}
-	for _, object := range []string{"videos/what/0.ts", "covers/what/x.bin", "kols/what/x.bin"} {
+	for _, object := range []string{"videos/what/0.ts", "covers/what/x.bin", "kols/what/x.bin", "pictures/what/x.bin", "fronts/what/x.bin"} {
 		seed(object, true)
 	}
 	we.now = we.now.Add(24 * time.Hour) // not more than a day
 	we.w.Cleanup(context.Background())
 	we.now = we.now.Add(time.Second)
-	for _, object := range []string{media.SegmentObject(nobody, 2), media.CoverObject(nobody, "young"), media.AvatarObject(nobody, "young")} {
+	for _, object := range []string{media.SegmentObject(nobody, 2), media.CoverObject(nobody, "young"), media.AvatarObject(nobody, "young"),
+		media.PictureObject(nobody, "young"), media.FrontObject(nobody, "young")} {
 		seed(object, true)
 	}
 
 	we.w.DeleteOrphans = false // the first two weeks: it only logs
 	all := append(we.videos.Keys(""), we.static.Keys("")...)
 	we.w.Cleanup(context.Background())
-	if left := append(we.videos.Keys(""), we.static.Keys("")...); len(all) != 6*3+2+4+3+3 || !slices.Equal(left, all) {
+	if left := append(we.videos.Keys(""), we.static.Keys("")...); len(all) != 6*3+2+2+2+6+5+5 || !slices.Equal(left, all) {
 		t.Fatalf("only logging, it left %d of %d objects", len(left), len(all))
 	}
 	we.w.DeleteOrphans = true

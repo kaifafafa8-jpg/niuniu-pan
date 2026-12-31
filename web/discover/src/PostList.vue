@@ -2,11 +2,12 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { followed, followsSent, loadFollowed, request, type Page, type Post } from './api'
 import PostCard from './PostCard.vue'
+import { token } from './shell'
 import { notify, returns } from './ui'
 
 // One scrolling list of posts, newest first, in the order the server gives. It loads itself.
-// fresh: it starts from the first page, at its opening, 重试 or a refresh.
-const props = defineProps<{ path: string; active: boolean; own?: boolean }>()
+// fresh: it starts from the first page, at its opening, 重试 or a refresh. own, pins: see PostCard.vue.
+const props = defineProps<{ path: string; active: boolean; own?: boolean; pins?: boolean }>()
 const emit = defineEmits<{ fresh: [] }>()
 
 const posts = shallowRef<Post[] | null>(null)
@@ -60,6 +61,13 @@ async function refresh() {
   refreshing.value = false
 }
 defineExpose({ refresh })
+// Another list in the same place. Nothing of the last one may be taken for it.
+watch(() => props.path, () => {
+  posts.value = next.value = null
+  load()
+})
+// What came before the shell said who the user is does not know what is in 网盘 already.
+watch(token, () => load())
 // Not while a page, a picture or a film lies over it: then as soon as that closes.
 watch([returns, () => props.active], () => props.active && known !== returns.value && refresh())
 
@@ -130,11 +138,11 @@ function release() {
       <i class="spin dark" :class="{ still: !refreshing }" :style="{ opacity: refreshing ? 1 : pulled / TRIGGER, transform: refreshing ? undefined : `rotate(${pulled * 4}deg)` }" />
     </div>
     <template v-if="posts">
-      <PostCard v-for="p in posts" :key="p.id" :post="p" :active="active" :own="own" />
+      <PostCard v-for="p in posts" :key="p.id" :post="p" :active="active" :own="own" :pins="pins" />
       <slot v-if="!posts.length" name="empty"><p class="tail">还没有帖子</p></slot>
     </template>
     <p v-if="failed" class="load-error">加载失败<button @click="next && posts ? more() : load()">重试</button></p>
-    <div v-else-if="!posts || next" :ref="watchEnd" class="tail"><i class="spin dark" /></div>
+    <div v-else-if="!posts || next" :ref="watchEnd" class="tail" :class="{ first: !posts }"><i class="spin dark" /></div>
     <p v-else-if="posts.length" class="tail">没有更多了</p>
   </div>
 </template>
@@ -143,5 +151,7 @@ function release() {
 .posts { height: 100%; overflow: hidden auto; overscroll-behavior-y: contain; padding-bottom: var(--under); }
 .pull { display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .pull.rest { transition: height .2s; }
+/* As high as the list, so that what stands above it stays where it is until the posts are there. */
+.tail.first { min-height: 100%; }
 .tail { display: flex; justify-content: center; padding: 28px 20px; color: var(--muted); font-size: 13px; }
 </style>

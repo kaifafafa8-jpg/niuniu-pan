@@ -1,15 +1,17 @@
-// Preview only, never in a production build: one server in memory behind the three back offices and the 发现 page, so that
-// what a KOL sends in appears at the review desk, and what passes there in 推荐. Posts and reviews follow the chapter
-// "发帖、审核、用户看到什么" of docs/contract.md word by word, as internal/post does: K1, R1, V1 and the like are its numbers.
-// Other checks are simplified. Runs in the outer page.
+// Preview only, never in a production build: one server in memory behind the user's phone (the shell with the 发现 page in
+// it) and the three back offices, so that what a KOL sends in appears at the review desk, what passes there in 推荐, and
+// what is bought there in 网盘. Posts and reviews follow the chapter "发帖、审核、用户看到什么" of docs/contract.md, K1, R1, V1
+// and the like are its numbers. Orders, which the server does not take yet, are as in its M6. Other checks are simplified.
+// Runs in the outer page.
 window.__WORLD__ = (function () {
   const HOUR = 3600e3, DAY = 24 * HOUR, now = Date.now()
   const iso = ms => new Date(ms).toISOString()
   const midnight = ms => new Date(ms).setHours(0, 0, 0, 0)
   const { photos, clips } = window.__DEMO_MEDIA__
-  const { fresh, changed, back, more } = window.__SAMPLES__
-  const films = Object.fromEntries(Object.entries(window.__DEMO_FILMS__).map(([key, [sec, data]]) =>
-    [key, { sec, url: URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'video/mp4' })) }]))
+  const { out: ready, fresh, changed, back, more } = window.__SAMPLES__
+  const blob = (data, type) => URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type }))
+  const films = Object.fromEntries(Object.entries(window.__DEMO_FILMS__).map(([key, [sec, data, still]]) =>
+    [key, { sec, url: blob(data, 'video/mp4'), still: blob(still, 'image/webp') }]))
   let next = 20000
   const id = () => String(++next)
   // The same numbers every time the page is opened.
@@ -128,7 +130,7 @@ window.__WORLD__ = (function () {
     uploading: W(p).status === 1 || count(p, 1) > 0,
     own_failed: W(p).status === 3,
     processing: W(p).status === 2 || count(p, 2) > 0,
-    nothing: p.live ? !p.draft && p.down_reason === null && !count(p, 2, 5) : !count(p, 2, 3, 5),
+    nothing: p.live ? !p.draft && p.down_reason === null && !count(p, 2, 5) : p.kind !== 'plain' && !count(p, 2, 3, 5),
   })
   function canSend(p) {
     const s = submission(p)
@@ -156,8 +158,11 @@ window.__WORLD__ = (function () {
 
   // ---- the writes of a KOL
 
-  function create(kol, folder_name, draft) { // K1
-    posts.push({ id: id(), kol, folder_name, live: null, draft, sent: null, reason: null, down_reason: null, hidden: false, grade: null, published: null, pinned: 0, saves: 0, videos: [] })
+  // kind: resource, plain (without a folder) or paid. media: what the folder holds, video or picture. shelf: the place in
+  // 付费精品, the highest first; a paid post gets one when it goes online for the first time.
+  let shelves = 0
+  function create(kol, folder_name, draft, { kind = 'resource', media = 'video', price = null } = {}) { // K1
+    posts.push({ id: id(), kol, kind, media: kind === 'plain' ? null : media, price, shelf: 0, folder_name, live: null, draft, sent: null, reason: null, down_reason: null, hidden: false, grade: null, published: null, pinned: 0, saves: 0, videos: [] })
     return posts.at(-1)
   }
   function save(p, draft) { // K2
@@ -185,13 +190,23 @@ window.__WORLD__ = (function () {
     posts.splice(posts.indexOf(p), 1)
   }
   function addVideo(p, title, covered, more) { // K10
-    demand(!p.sent)
+    demand(!p.sent && p.media)
     const { kol } = p, film = films[kol.key] ?? films.show
-    const cover = photos[kol.covers[p.videos.length % kol.covers.length]]
+    // Every folder starts with another one.
+    const cover = photos[kol.covers[(posts.filter(o => o.kol === kol).length + p.videos.length) % kol.covers.length]]
+    if (p.media === 'picture') {
+      p.videos.push({ id: id(), post: p, title, duration_sec: null, url: cover.url, size: cover.size, still: cover.url, status: 5, reason: null, ready_at: null, size_bytes: 3e6 + random(90) * 1e5, created_at: time(), ...more })
+      return p.videos.at(-1)
+    }
     // status: 1 uploading, 2 being transcoded, 3 passed, 4 failed, 5 not reviewed, 6 turned down.
-    p.videos.push({ id: id(), post: p, title, duration_sec: film.sec, url: film.url, cover_url: covered ? cover.url : null, status: 5, reason: null, ready_at: null, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: time(), ...more })
+    p.videos.push({ id: id(), post: p, title, duration_sec: film.sec, url: film.url, own: covered ? cover.url : null, still: film.still, status: 5, reason: null, ready_at: null, size_bytes: film.sec * 21e4 + random(9) * 1e6, created_at: time(), ...more })
     return p.videos.at(-1)
   }
+  // Covers. Of a video: the KOL's own, else a frame from its middle, taken when it was processed. Of a folder: the KOL's own,
+  // else that of its first file, as users see the folder; before anything has passed, the first that will. null: there is
+  // none, and the page shows the same picture everywhere.
+  const cover = v => v?.own ?? (v && [3, 5, 6].includes(v.status) ? v.still : null) ?? null
+  const front = p => p.own ?? cover(p.videos.find(v => v.status === 3) ?? p.videos.find(v => v.status === 5))
   function deleteVideo(v) { // K11
     demand(!(v.post.sent && [2, 5].includes(v.status)))
     v.post.videos.splice(v.post.videos.indexOf(v), 1)
@@ -201,17 +216,17 @@ window.__WORLD__ = (function () {
   // ---- the writes of the reviewers and of the system
 
   const GRADE = ['不通过', '顶级', '人上人', 'NPC']
-  const label = p => ` ${p.kol.name} 的《${p.folder_name}》`
+  const label = p => ` ${p.kol.name} 的《${p.folder_name || [...p.live?.text ?? W(p).text].slice(0, 12).join('')}》`
   const record = (p, by, action, more) => verdicts.push({ id: id(), at: time(), by, post: p, kol: p.kol, action, grade: null, reason: null, text: (p.live ?? p.draft).text, undone: null, ...more })
   const last = (p, standing) => verdicts.findLast(v => v.post === p && v.action === 1 && !(standing && v.undone))
 
   function judge(p, grade, by, reason = null, marks = {}) { // R1
     const seen = p.videos.filter(v => [3, 5, 6].includes(v.status)), marked = seen.filter(v => v.id in marks && v.status !== 6)
     const passing = seen.filter(v => v.status !== 6 && !marked.includes(v))
-    demand(canJudge(p) && marked.length === Object.keys(marks).length && (!grade || p.live || passing.length))
+    demand(canJudge(p) && marked.length === Object.keys(marks).length && (!grade || p.live || p.kind === 'plain' || passing.length))
     const { sent } = p, { text, type, files } = W(p)
     record(p, by, 1, { grade, reason, text, type, sent, stamp: stamp(p), media: files.map(f => f.key), videos: seen.map(v => ({ id: v.id, title: v.title, before: v.status, reason: marked.includes(v) ? marks[v.id] : null })) })
-    note(by, `审核${label(p)}：${GRADE[grade]}${grade ? '' : `（${reason}）`}${marked.length ? `，其中 ${marked.length} 个视频不通过` : ''}`)
+    note(by, `审核${label(p)}：${GRADE[grade]}${grade ? '' : `（${reason}）`}${marked.length ? `，其中 ${marked.length} ${p.media === 'picture' ? '张图片' : '个视频'}不通过` : ''}`)
     marked.forEach(v => Object.assign(v, { status: 6, reason: marks[v.id] }))
     Object.assign(p, { sent: null, reason })
     if (grade) {
@@ -219,6 +234,7 @@ window.__WORLD__ = (function () {
       if (!p.published || fresh.length) p.published = sent
       fresh.forEach(v => (v.status = 3))
       Object.assign(p, { live: W(p), draft: null, down_reason: null, grade })
+      if (p.kind === 'paid') p.shelf ||= ++shelves
     }
     settle(p)
   }
@@ -270,26 +286,38 @@ window.__WORLD__ = (function () {
 
   // ---- what users see
 
-  const HOURS = [0, 12, 6, 0]
+  const HOURS = [0, 12, 0, 0]
   const listed = p => online(p) && !p.hidden && !p.kol.hide_posts
   const newestFirst = (a, b) => b.published - a.published
   const rank = p => p.published + HOURS[p.grade] * HOUR
-  const feed = () => posts.filter(listed).sort((a, b) => rank(b) - rank(a))
+  // 推荐: NPC is only for those who follow the KOL, and for his page.
+  const feed = () => posts.filter(p => listed(p) && p.grade !== 3).sort((a, b) => rank(b) - rank(a))
   const queue = () => posts.filter(canJudge).sort((a, b) => a.sent - b.sent)
   const brief = k => ({ id: k.id, name: k.name, avatar_url: k.avatar_url })
 
   // ---- what a reviewer sees of a post
+
+  const KINDS = ['resource', 'plain', 'paid']
+  // What the KOL has posted on the day of this post, in Beijing: that of its publish time as it will be once it has passed.
+  // For each kind: posts, 不通过, 顶级, 人上人, NPC. What stands there by the time it was sent in has no verdict yet.
+  const unjudged = p => p.sent && (!p.published || count(p, 2, 5))
+  function dayOf(p) {
+    const at = q => (unjudged(q) ? q.sent : q.published ?? last(q)?.sent), day = q => at(q) && new Date(at(q) + 8 * HOUR).toISOString().slice(0, 10)
+    const date = day(p), mine = posts.filter(q => q.kol === p.kol && day(q) === date)
+    const tally = (all, list = all.filter(q => !unjudged(q))) => [all.length, list.filter(q => !online(q)).length, ...[1, 2, 3].map(g => list.filter(q => online(q) && q.grade === g).length)]
+    return date ? { date, n: Object.fromEntries(KINDS.map(kind => [kind, tally(mine.filter(q => q.kind === kind))])) } : null
+  }
 
   // v: which content. was: the verdict that it is compared to.
   function item(p, v, was) {
     const change = same => (was ? (same ? 'same' : 'new') : null)
     const [first] = v.files, film = v.type === 2
     return {
-      id: p.id, kol: brief(p.kol), folder: p.folder_name, online: online(p), grade: p.grade, published_at: p.published && iso(p.published), down_reason: p.down_reason,
-      hidden: p.hidden ? 'kol' : p.kol.hide_posts ? 'stopped' : null, saves: p.saves, waiting_since: p.sent && iso(p.sent), text: v.text,
+      id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, price: p.price, day: dayOf(p), folder: p.folder_name, cover_url: front(p), online: online(p), grade: p.grade, published_at: p.published && iso(p.published), down_reason: p.down_reason,
+      hidden: p.hidden ? 'kol' : p.kol.hide_posts ? 'stopped' : null, saves: p.kind === 'paid' ? buyers(p) : p.saves, waiting_since: p.sent && iso(p.sent), text: v.text,
       pictures: film ? [] : v.files.map(f => ({ small_url: f?.small ?? null, url: f?.url ?? null, change: change(was?.media.includes(f?.key)) })),
       film: film && first ? { url: first.url, poster_url: first.poster, change: change(was?.media.includes(first.key)) } : null,
-      videos: p.videos.filter(v => [3, 5, 6].includes(v.status)).map(v => ({ id: v.id, title: v.title, status: v.status, duration_sec: v.duration_sec, cover_url: v.cover_url, change: change(was?.videos.some(w => w.id === v.id)), reason: v.reason })),
+      videos: p.videos.filter(v => [3, 5, 6].includes(v.status)).map(v => ({ id: v.id, title: v.title, status: v.status, duration_sec: v.duration_sec, cover_url: cover(v), picture_url: p.media === 'picture' ? v.url : null, change: change(was?.videos.some(w => w.id === v.id)), reason: v.reason })),
       stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, films_gone: 0, videos_gone: [], refusal: null,
     }
   }
@@ -310,7 +338,7 @@ window.__WORLD__ = (function () {
   function row(v) {
     const before = verdicts.filter(e => e.post === v.post && e.action === 1 && e.id < v.id), there = posts.includes(v.post)
     return {
-      id: v.id, post_id: there ? v.post.id : null, at: iso(v.at), by: v.by.name, kol: v.kol.name, text: v.text, folder: there ? v.post.folder_name : null, action: v.action,
+      id: v.id, post_id: there ? v.post.id : null, kind: v.post.kind, at: iso(v.at), by: v.by.name, kol: v.kol.name, text: v.text, folder: there ? v.post.folder_name : null, action: v.action,
       label: v.action !== 1 ? null : before.some(e => e.grade) ? 'change' : before.some(e => !e.undone) ? 'again' : 'new', video: v.title ?? null, grade: v.grade, reason: v.reason, undone: v.undone,
     }
   }
@@ -372,12 +400,18 @@ window.__WORLD__ = (function () {
   const [me, other] = reviewers
   const ago = (hours, act) => on(now - hours * HOUR, act)
   // One hour before it is sent in, a post with its videos is there.
-  const write = (kol, name, content, titles, covers) => {
-    const p = create(byKey[kol], name, content())
+  const write = (kol, name, content, titles, covers, made) => {
+    const p = create(byKey[kol], name, content(), made)
     titles.forEach((title, i) => addVideo(p, title, i < covers))
     return p
   }
-  const fromSample = (s, hours) => ago(hours, () => write(s.kol, s.folder, () => words(s.text, s.images, s.clip), s.titles, s.covers))
+  // pictures: what a folder of pictures holds.
+  const addPictures = (p, keys) => keys.split(' ').forEach(key => addVideo(p, `IMG_${4100 + p.videos.length * 3}.jpg`, true, { url: photos[key].url, still: photos[key].url, size: photos[key].size }))
+  const fromSample = (s, hours) => ago(hours, () => {
+    const p = write(s.kol, s.folder ?? '', () => words(s.text, s.images, s.clip), s.titles ?? [], s.covers ?? 99, { kind: s.kind, price: s.price, media: s.pictures ? 'picture' : 'video' })
+    if (s.pictures) addPictures(p, s.pictures)
+    return p
+  })
   const GRADES = [1, 2, 3, 3, 2, 3, 3, 2, 3, 1, 3, 2, 3, 3, 2, 3, 3, 2]
   samples.filter(p => p.raw.kol !== 'demo').forEach(({ raw, json }, i) => {
     // Nobody edits a post before it is out.
@@ -389,6 +423,12 @@ window.__WORLD__ = (function () {
     Object.assign(p, { saves: 40 + random(900), old: at < midnight(now), pinned: raw.pinned ?? 0 })
   })
   const named = name => posts.find(p => p.folder_name === name)
+  for (const s of ready) {
+    const p = fromSample(s, s.hours + 1)
+    ago(s.hours, () => send(p))
+    ago(s.hours - 0.4, () => judge(p, s.grade, s.hours % 2 < 1 ? me : other, s.grade ? null : s.reason))
+    Object.assign(p, { saves: 30 + random(500), sold: s.sold ?? 0 })
+  }
   for (const s of fresh) {
     const p = fromSample(s, s.hours + 1)
     ago(s.hours, () => send(p))
@@ -416,7 +456,7 @@ window.__WORLD__ = (function () {
 
   // The KOL whose back office the demo opens: every list has something in it, and every state stands somewhere.
   const sea = byKey.sea
-  const mine = (hours, folder, titles, text, images) => fromSample({ kol: 'sea', folder, titles, covers: titles.length, text, images }, hours)
+  const mine = (hours, folder, titles, text, images) => fromSample({ kol: 'sea', folder, titles, covers: 1, text, images }, hours)
   mine(0.3, '海獭的一天', [], '海獭睡觉的时候会牵着手，怕漂散了。')
   // Sent in while its second video is still being processed: that takes until 20 seconds after the demo was opened.
   const night = mine(0.6, '夜潜', ['夜潜（上）', '夜潜（下）'], '晚上的海和白天是两个地方。', 'jelly13 jelly16')
@@ -441,7 +481,10 @@ window.__WORLD__ = (function () {
   const plankton = mine(4, '会发光的浪', ['会发光的浪'], '不是污染，是浮游生物受了惊。', 'jelly16 jelly5')
   plankton.draft.files[1] = null
   plankton.draft.status = 3
-  mine(26, '潮间带', ['退潮之后', '石头底下'], '退潮以后的四个小时，石头底下比海里还热闹。', 'reef10 turtle17')
+  ago(5.5, () => write('sea', '沉船内部 360 度', () => words('第一次有人把相机带进去。', 'jelly5'), [], 0, { kind: 'paid', price: 35, media: 'picture' }))
+  ago(0.2, () => write('sea', '', () => words('船修好了，周五出海。'), [], 0, { kind: 'plain' }))
+  // No frame could be taken out of the second one.
+  mine(26, '潮间带', ['退潮之后', '石头底下'], '退潮以后的四个小时，石头底下比海里还热闹。', 'reef10 turtle17').videos[1].still = null
   const hike = mine(31, '高原徒步全记录', ['徒步 Day1', '徒步 Day2'], '海拔 4700 米的垭口，风大到站不住。\n想一起走的，加群 88231907。', 'snow9 mountain7')
   ago(30, () => send(hike))
   ago(27, () => judge(hike, 0, me, '有广告或联系方式'))
@@ -507,8 +550,8 @@ window.__WORLD__ = (function () {
   function review(m, path, query, body, me) {
     let x
     if (path === '/queue') {
-      const today = [0, 0, 0, 0]
-      for (const v of verdicts) if (v.action === 1 && !v.undone && v.at >= midnight(Date.now())) today[v.grade]++
+      const today = Object.fromEntries(KINDS.map(kind => [kind, [0, 0, 0, 0, 0]]))
+      for (const v of verdicts) if (v.action === 1 && v.by === me && !v.undone && v.at >= midnight(Date.now())) today[v.post.kind][0]++, today[v.post.kind][1 + v.grade]++
       return { name: me.name, items: queue().map(p => ({ id: p.id, stamp: stamp(p), by: null })), today, find: find_url() }
     }
     if ((x = path.match(/^\/queue\/(\d+)$/))) {
@@ -525,7 +568,7 @@ window.__WORLD__ = (function () {
     }
     if ((x = path.match(/^\/videos\/(\d+)\/verdict$/))) return judgeVideo(videoOf(x[1]), why(body.reason), me)
     if ((x = path.match(/^\/verdicts\/(\d+)\/undo$/))) return undo(need(verdicts.find(v => v.id === x[1])), me)
-    if (path === '/live') return page(feed(), query, p => ({ id: p.id, kol: p.kol.name, text: p.live.text, folder: p.folder_name, published_at: iso(p.published), grade: p.grade, saves: p.saves }))
+    if (path === '/live') return page(feed(), query, p => ({ id: p.id, kind: p.kind, price: p.price, kol: p.kol.name, text: p.live.text, folder: p.folder_name, published_at: iso(p.published), grade: p.grade, saves: p.kind === 'paid' ? buyers(p) : p.saves }))
     if (path === '/verdicts') {
       const q = trim(query.get('q')), grade = query.get('grade')
       const rows = [...verdicts].sort((a, b) => b.at - a.at).map(row)
@@ -607,7 +650,7 @@ window.__WORLD__ = (function () {
 
   // ---- the back office of a KOL
 
-  const kolVideo = v => ({ id: v.id, title: v.title, duration_sec: [3, 5, 6].includes(v.status) ? v.duration_sec : null, cover_url: v.cover_url, status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
+  const kolVideo = v => ({ id: v.id, picture_url: v.post.media === 'picture' ? v.url : null, title: v.title, duration_sec: [3, 5, 6].includes(v.status) ? v.duration_sec : null, cover_url: cover(v), status: v.status, size_bytes: v.size_bytes, created_at: iso(v.created_at), reason: v.reason })
   const content = v => v && {
     status: v.status, text: v.text, media_type: v.type, image_urls: v.type === 1 ? v.files.map(f => f?.url ?? null) : [], image_small_urls: v.type === 1 ? v.files.map(f => f?.small ?? null) : [],
     video_url: v.type === 2 ? v.files[0]?.url ?? null : null,
@@ -615,7 +658,7 @@ window.__WORLD__ = (function () {
   function kolPost(p) {
     const time = at => (at ? iso(at) : null)
     return {
-      id: p.id, folder_name: p.folder_name, list: listOf(p), version: W(p).id, live: content(p.live), draft: content(p.draft), reason: p.reason, down_reason: p.down_reason,
+      id: p.id, kind: p.kind, media: p.media, price: p.price, grade: p.live && p.grade, folder_name: p.folder_name, cover_url: front(p), list: listOf(p), version: W(p).id, live: content(p.live), draft: content(p.draft), reason: p.reason, down_reason: p.down_reason,
       sent_at: time(p.sent), ...submission(p), hidden: p.hidden, pinned: !!p.pinned, saved_at: time(W(p).at), published_at: time(p.published),
       videos: { uploading: count(p, 1), processing: count(p, 2), failed: count(p, 4), fresh: count(p, 5), live: count(p, 3), refused: count(p, 6) },
     }
@@ -626,7 +669,10 @@ window.__WORLD__ = (function () {
     if (files.length < [0, 1, 1][media_type] || files.length > [0, 9, 1][media_type]) fail(400, 'INVALID_ARGUMENT', 'media_count')
     return version(trim(text), media_type, files)
   }
+  const demandFolder = p => (demand(p.media), p)
   const withUploads = p => ({ post: kolPost(p), uploads: W(p).files.map((file, n) => (file ? null : upload('post', { p, v: W(p), n }, (W(p).type === 2 ? 50 : 20) * MB))) })
+  const priced = yuan => (Number.isInteger(yuan) && yuan >= 1 && yuan <= 9999 ? yuan : fail(400, 'INVALID_ARGUMENT', 'price'))
+  const shelf = list => list.filter(p => p.kind === 'paid' && online(p)).sort((a, b) => b.shelf - a.shelf)
   let visited = false
   function kol(m, path, query, body, me) {
     const mine = posts.filter(p => p.kol === me)
@@ -646,8 +692,19 @@ window.__WORLD__ = (function () {
       const list = query.get('list'), at = list === 'waiting' ? p => p.sent : list === 'published' || list === 'hidden' ? p => p.published : p => W(p).at
       return page(mine.filter(p => listOf(p) === list).sort((a, b) => at(b) - at(a)), query, kolPost)
     }
+    // The published paid posts in the order of his page. A new order gives the same places out anew; those of hidden posts
+    // stay theirs.
+    if (path === '/paid') return { items: shelf(mine).filter(p => !p.hidden).map(kolPost) }
+    if (path === '/paid-order') {
+      const all = shelf(mine).filter(p => !p.hidden), places = all.map(p => p.shelf)
+      demand(body.post_ids.length === all.length && all.every(p => body.post_ids.includes(p.id)))
+      return body.post_ids.forEach((pid, i) => (all.find(p => p.id === pid).shelf = places[i]))
+    }
     // key: the answer to a request that came twice is what the first one made.
-    if (path === '/posts') return withUploads(mine.find(p => p.key === body.key) ?? Object.assign(create(me, titled(body.folder_name, 'folder_name', 64), draft(body, Array(body.media_count).fill(null))), { key: body.key }))
+    if (path === '/posts') {
+      const { kind, media, key } = body, made = mine.find(p => p.key === key)
+      return withUploads(made ?? Object.assign(create(me, kind === 'plain' ? '' : titled(body.folder_name, 'folder_name', 64), draft(body, Array(body.media_count).fill(null)), { kind, media, price: kind === 'paid' ? priced(body.price) : null }), { key }))
+    }
     if ((x = path.match(/^\/posts\/(\d+)(?:\/([\w-]+))?$/))) {
       const p = postOf(x[1], me)
       switch (x[2]) {
@@ -659,6 +716,7 @@ window.__WORLD__ = (function () {
           demand(p.live)
           p.hidden = body.hidden
           return kolPost(settle(p))
+        case 'cover-upload': return { upload: upload('front', demandFolder(p), 20 * MB) }
         case 'pinned':
           p.pinned = body.pinned ? p.pinned || Date.now() : 0
           return kolPost(settle(p))
@@ -675,7 +733,8 @@ window.__WORLD__ = (function () {
         }
       }
       if (m === 'DELETE') return remove(p)
-      if (m === 'PATCH') p.folder_name = titled(body.folder_name, 'folder_name', 64)
+      if (m === 'PATCH' && 'price' in body) demand(p.kind === 'paid'), (p.price = priced(body.price)) // at once, for new orders
+      else if (m === 'PATCH') demandFolder(p).folder_name = titled(body.folder_name, 'folder_name', 64)
       if (m === 'PUT') {
         // keep: for each file of the new version its place in the last one, or null: a new file comes there.
         const { id, type, files } = W(p)
@@ -688,7 +747,7 @@ window.__WORLD__ = (function () {
       const v = videoOf(x[1], me)
       if (m === 'DELETE') return deleteVideo(v)
       demand(v.status !== 6)
-      if (x[2]) return { upload: upload('cover', v, 20 * MB) }
+      if (x[2]) return demand(v.post.media === 'video'), { upload: upload('cover', v, 20 * MB) }
       v.title = titled(body.title, 'title', 128)
       return kolVideo(v)
     }
@@ -700,21 +759,32 @@ window.__WORLD__ = (function () {
     return s.startsWith('\xff\xd8\xff') || s.startsWith('\x89PNG') || (s.startsWith('RIFF') && s.slice(8, 12) === 'WEBP')
   }
   // A film that was uploaded, as this browser plays it. Nothing if it cannot: then one of the samples is there instead.
-  async function filmed(blob) {
+  async function filmed(blob, middle) {
     const film = Object.assign(document.createElement('video'), { src: URL.createObjectURL(blob), preload: 'auto' })
     await new Promise(done => (film.onloadeddata = film.onerror = done))
     const { src: url, videoWidth: width, videoHeight: height } = film
     if (!width) return
+    if (middle) {
+      film.currentTime = film.duration / 2
+      await new Promise(done => (film.onseeked = done))
+    }
     const canvas = Object.assign(document.createElement('canvas'), { width, height })
     canvas.getContext('2d').drawImage(film, 0, 0)
-    return { url, duration_sec: Math.ceil(film.duration), poster: canvas.toDataURL('image/jpeg'), size: [width, height] }
+    const frame = canvas.toDataURL('image/jpeg')
+    return { url, duration_sec: Math.ceil(film.duration), [middle ? 'still' : 'poster']: frame, size: [width, height] }
   }
   async function arrived(token, blob) {
     const { kind, target } = uploads[token]
     const bad = blob.name.includes('失败') // stands for a film that cannot be processed
+    if (kind === 'video' && target.post.media === 'picture') {
+      const bitmap = (await isImage(blob)) && (await createImageBitmap(blob).catch(() => null))
+      if (!bitmap || bad) return (target.status = 4), 415
+      const url = URL.createObjectURL(blob)
+      return void Object.assign(target, { url, still: url, size: [bitmap.width, bitmap.height], status: 5 })
+    }
     if (kind === 'video') {
       target.status = 2
-      filmed(blob).then(own => Object.assign(target, own))
+      filmed(blob, true).then(own => Object.assign(target, own))
       return void setTimeout(() => (target.status = bad ? 4 : 5), 8000)
     }
     const picture = kind !== 'post' || target.v.type === 1
@@ -728,7 +798,7 @@ window.__WORLD__ = (function () {
       target.k.avatar_url = url
       return void (target.by && note(target.by, `上传 KOL ${target.k.name} 的新头像`))
     }
-    if (kind === 'cover') return void (target.cover_url = url)
+    if (kind === 'cover' || kind === 'front') return void (target.own = url)
     const { p, v, n } = target
     // A newer version has taken its place, or it is gone. A broken picture does not keep the others out.
     if (![p.live, p.draft].includes(v) || !posts.includes(p) || v.files[n] || !(v.status === 1 || (v.status === 3 && picture))) return 404
@@ -745,19 +815,48 @@ window.__WORLD__ = (function () {
     }
   }
 
-  // ---- the 发现 page of one user, who follows some
+  // ---- the users
 
-  // KOL -> the newest video of theirs that the user has seen on their page, U2. The last one followed is the last. Two of them
-  // have something new when the demo is opened.
+  // Two of them: one has bought before, the other is new. saves and bought: {p, at, seen, pinned}, the latest first; seen is
+  // the newest file seen there. follows: KOL -> the newest one seen on his page, U2; the last one followed is the last.
+  const DAYS = 30 * DAY
+  const newestFile = p => Math.max(0, ...p.videos.filter(v => v.status === 3).map(v => v.ready_at))
   const newest = (k, before = Infinity) => Math.max(0, ...posts.filter(p => p.kol === k && listed(p)).flatMap(p => p.videos).filter(v => v.status === 3 && v.ready_at < before).map(v => v.ready_at))
-  const followed = new Map(['cat', 'fit', 'photo', 'excel', 'travel'].map(key => [byKey[key], newest(byKey[key], now - 6 * HOUR)]))
-  function find(m, path, query, user) {
+  const following = keys => new Map(keys.split(' ').map(key => [byKey[key], newest(byKey[key], now - 6 * HOUR)]))
+  const user = (id, code, more) => ({ id, code, token: `drive-${id}`, until: 0, saves: [], bought: [], pins: new Set(), ...more })
+  const users = [
+    user('10086', '7K3QM9XD2HTWB4NP', { until: now + 210 * DAY, follows: following('cat fit photo sea travel') }),
+    user('10311', 'H6ZV0QJ8M3SA7YEG', { follows: following('cat travel') }),
+  ]
+  const [regular, novice] = users
+  const kept = (p, days) => ({ p, at: now - days * DAY, seen: newestFile(p), pinned: false })
+  regular.saves = [['从雪山到沙漠 30 天', 0.2], ['唐朝诡事录 第一季', 1], ['30 天在家练肩背', 3], ['Excel 实战技巧', 6], ['胶片入门 10 课', 9], ['海龟的一生', 14]].map(([name, days]) => kept(named(name), days))
+  regular.saves[2].pinned = true
+  // One folder with a cover of its own, and one whose first video has none at all.
+  named('海龟的一生').own = photos.reef10.url
+  Object.assign(named('胶片入门 10 课').videos[0], { own: null, still: null })
+  novice.saves = [kept(named('馆长的猫 第一年'), 0.1)]
+  regular.bought = [['街头胶片原片', 0.1], ['水母高清壁纸', 1.2], ['深海 4K 原片 第一辑', 6], ['面馆二十年：全部配方', 9], ['潜水入门 12 课', 20], ['自驾路线图 带坐标', 31]].map(([name, days]) => kept(named(name), days))
+  const buyers = p => (p.sold ?? 0) + users.filter(u => u.bought.some(b => b.p === p)).length
+  // New videos in one that was bought before, passed three hours ago.
+  const reef = named('深海 4K 原片 第一辑')
+  ago(5, () => ['4K 原片 09 鲸落', '4K 原片 10 热泉'].forEach(title => addVideo(reef, title, true)))
+  ago(4.5, () => send(reef))
+  ago(3, () => judge(reef, 1, other))
+  ago(28, () => takeDown(named('自驾路线图 带坐标'), '侵权', me))
+
+  // ---- the 发现 page
+
+  function find(m, path, query, token) {
+    // The phone of the review desk is that of the first user.
+    const user = token && (users.find(u => `find-${u.id}` === token) ?? regular), followed = user?.follows
     const kol = path.match(/^\/kols\/(\d+)(\/follow)?$/)
     if (kol) {
       const k = need(kols.find(k => k.id === kol[1])), mine = !!user && followed.has(k)
       if (!kol[2]) {
         if (mine) followed.set(k, Math.max(followed.get(k), newest(k)))
-        return { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: mine }
+        const there = posts.filter(p => p.kol === k && listed(p))
+        return { ...brief(k), bio: k.bio, fans: k.fans_base + k.follows, followed: mine, kinds: KINDS.filter(kind => there.some(p => p.kind === kind)) }
       }
       if (m === 'PUT' && !mine) followed.set(k, Math.max(0, ...posts.filter(p => p.kol === k).flatMap(p => p.videos).map(v => v.ready_at ?? 0))), k.follows++ // U3
       if (m === 'DELETE' && mine) followed.delete(k), k.follows--
@@ -765,18 +864,110 @@ window.__WORLD__ = (function () {
     }
     if (path === '/follows') return { items: [...followed].reverse().map(([k, seen]) => ({ ...brief(k), has_new: newest(k) > seen })) }
     if (path !== '/feed') fail(401, 'UNAUTHENTICATED')
-    const of = query.get('kol_id')
-    const list = of ? feed().filter(p => p.kol.id === of).sort((a, b) => b.pinned - a.pinned || newestFirst(a, b))
-      : query.get('following') ? feed().filter(p => followed.has(p.kol)).sort(newestFirst) : feed()
+    // On the page of a KOL: all of his, or one kind. The paid ones stand in the order he gave them, and pins do nothing there.
+    const of = query.get('kol_id'), kind = query.get('kind'), all = posts.filter(listed)
+    const list = of ? all.filter(p => p.kol.id === of && (!kind || p.kind === kind)).sort(kind === 'paid' ? (a, b) => b.shelf - a.shelf : (a, b) => b.pinned - a.pinned || newestFirst(a, b))
+      : query.get('following') ? all.filter(p => followed.has(p.kol)).sort(newestFirst) : feed()
     return page(list, query, p => {
       const { type, text, files } = p.live, pictures = type === 1 ? files : [], film = type === 2 ? files[0] : null
       return {
-        id: p.id, kol: brief(p.kol), text, media_type: type, image_urls: pictures.map(f => f.url), image_small_urls: pictures.map(f => f.small), video_url: film?.url ?? null, video_poster_url: film?.poster ?? null,
+        id: p.id, kol: brief(p.kol), kind: p.kind, media: p.media, count: count(p, 3), price: p.price, owned: !!user && [...user.saves, ...user.bought].some(s => s.p === p),
+        text, media_type: type, image_urls: pictures.map(f => f.url), image_small_urls: pictures.map(f => f.small), video_url: film?.url ?? null, video_poster_url: film?.poster ?? null,
         media_sizes: files.map(({ size: [width, height] }) => ({ width, height })), folder_name: p.folder_name, pinned: !!p.pinned, published_at: iso(p.published),
-        badge: p.folder_name === '海上钢琴师 完整解说' ? 'hang' : p.grade === 1 ? 'top' : null, // nobody can give a 夯 yet: this one is here to be looked at
+        badge: p.grade === 1 ? 'top' : null,
       }
     })
   }
+
+  // ---- the drive
+
+  const orders = [] // of a membership (months) or of a resource (p). arrives: when the payment company tells the server
+  // One order for one user and one resource: whoever tries again pays the same one, so that it cannot be paid twice. The price
+  // is that of the moment it was made.
+  const openOrder = (u, p) => orders.find(o => o.u === u && o.p === p && statusOf(o) === 'pending')
+  const statusOf = o => o.done ?? (o.mismatch ? 'mismatch' : Date.now() > o.ends ? 'closed' : 'pending')
+  function settleOrders() {
+    for (const o of orders) {
+      if (o.done || o.mismatch || !o.arrives || o.arrives > Date.now()) continue
+      if (o.months) o.u.until = Math.max(Date.now(), o.u.until) + o.months * DAYS
+      // Hidden meanwhile: it is delivered all the same. Taken down, or there already: the money goes back.
+      else if (!online(o.p) || o.u.bought.some(b => b.p === o.p)) o.done = 'refund'
+      else o.u.bought.unshift({ p: o.p, at: Date.now(), seen: newestFile(o.p), pinned: false })
+      o.done ??= 'paid'
+    }
+  }
+  const phone = { offline: false } // what the bar of the demo can switch
+  function drive(m, path, query, body, token) {
+    settleOrders()
+    if (path === '/domains') return { list: '', key: '', find: 'https://discover.demo' }
+    if (path === '/users') return { recovery_code: novice.code, session_token: novice.token, me: account(novice) }
+    if (path === '/sessions') {
+      const u = users.find(u => u.code === body.recovery_code) ?? fail(401, 'UNAUTHENTICATED')
+      return { session_token: u.token, me: account(u) }
+    }
+    const u = users.find(u => u.token === token) ?? fail(401, 'UNAUTHENTICATED')
+    function account(u) {
+      const left = Math.max(0, u.until - Date.now())
+      return { id: u.id, is_member: left > 0, member_expires_at: left ? iso(u.until) : null, member_days_left: Math.ceil(left / DAY), discover_token: `find-${u.id}` }
+    }
+    const items = list => ({ items: list, next_cursor: null })
+    const video = v => ({ id: v.id, title: v.title, duration_sec: v.duration_sec, cover_url: cover(v), ready_at: iso(v.ready_at) })
+    const passed = p => p.videos.filter(v => v.status === 3)
+    const row = ({ p, at, seen, pinned }) => ({ folder_id: p.id, name: p.folder_name, cover_url: online(p) ? p.own ?? cover(passed(p)[0]) : null, pinned, has_update: online(p) && newestFile(p) > seen, seen_at: iso(seen), at: iso(at) })
+    const held = (list, pid) => need(list.find(s => s.p.id === pid))
+    let x
+    if (path === '/me') return account(u)
+    if ((x = path.match(/^\/folders\/(\d+)$/))) {
+      const p = postOf(x[1]), bought = u.bought.some(b => b.p === p)
+      if (!bought && !listed(p) || p.kind === 'plain') fail(404, 'NOT_FOUND')
+      const folder = { kol: brief(p.kol), name: p.folder_name, count: count(p, 3), bought }
+      return p.kind === 'paid' ? { ...folder, videos: [], price: openOrder(u, p)?.price ?? p.price } : { ...folder, videos: passed(p).slice(0, 20).map(video), price: null }
+    }
+    if (path === '/saves' && m === 'POST') {
+      const p = postOf(body.folder_id), old = u.saves.find(s => s.p === p)
+      // The one way of a paid folder into 网盘 is an order that was paid.
+      if (p.kind !== 'resource' || !(old ? online(p) : listed(p))) fail(404, 'NOT_FOUND')
+      u.saves = [{ pinned: false, seen: newestFile(p), ...old, p, at: Date.now() }, ...u.saves.filter(s => s !== old)]
+      if (!old) p.saves++
+      return
+    }
+    if (path === '/saves') return items(u.saves.filter(s => online(s.p)).map(s => ({ ...row(s), video_count: count(s.p, 3) })))
+    if (path === '/purchases') return items(u.bought.map(b => ({
+      ...row(b), media: b.p.media, count: online(b.p) ? count(b.p, 3) : 0, down: !online(b.p),
+      kol: { ...brief(b.p.kol), bio: b.p.kol.bio, fans: b.p.kol.fans_base + b.p.kol.follows, pinned: u.pins.has(b.p.kol) },
+    })))
+    if ((x = path.match(/^\/purchases\/kols\/(\d+)\/pin$/))) return void u.pins[m === 'PUT' ? 'add' : 'delete'](kols.find(k => k.id === x[1]))
+    if ((x = path.match(/^\/(saves|purchases)\/(\d+)\/pin$/))) return void (held(x[1] === 'saves' ? u.saves : u.bought, x[2]).pinned = m === 'PUT')
+    if ((x = path.match(/^\/saves\/(\d+)$/))) return void (u.saves = u.saves.filter(s => s.p.id !== x[1]))
+    if ((x = path.match(/^\/(saves|purchases)\/(\d+)\/videos$/))) {
+      const s = held(x[1] === 'saves' ? u.saves : u.bought, x[2])
+      demandOnline(s.p)
+      s.seen = Math.max(s.seen, newestFile(s.p))
+      return items(passed(s.p).map(v => (s.p.media === 'picture' ? { id: v.id, url: v.url, width: v.size[0], height: v.size[1] } : video(v))))
+    }
+    if ((x = path.match(/^\/videos\/(\d+)\/play$/))) {
+      const v = videoOf(x[1]), p = v.post
+      if (v.status !== 3 || !(p.kind === 'paid' ? u.bought : u.saves).some(s => s.p === p)) fail(404, 'NOT_FOUND')
+      demandOnline(p)
+      if (p.kind !== 'paid' && !account(u).is_member) fail(403, 'MEMBER_REQUIRED')
+      return { url: `https://bofang.demo/${v.id}.m3u8`, expires_at: iso(Date.now() + 6 * HOUR) }
+    }
+    if (path === '/orders') {
+      const p = body.folder_id && postOf(body.folder_id)
+      if (p && !(p.kind === 'paid' && listed(p))) fail(404, 'NOT_FOUND')
+      if (p && u.bought.some(b => b.p === p)) fail(409, 'INVALID_STATE')
+      if (p && !count(p, 3)) fail(409, 'FOLDER_EMPTY')
+      // Nobody pays a price that was not on the screen.
+      if (p && body.price !== (openOrder(u, p) ?? p).price) fail(409, 'PRICE_CHANGED')
+      const o = (p && openOrder(u, p)) || { id: id(), u, p, months: body.months, price: p ? p.price : { 1: 100, 3: 200, 6: 300 }[body.months], ends: Date.now() + 30 * 60e3 }
+      if (!orders.includes(o)) orders.push(o)
+      o.method = body.method
+      return { id: o.id, pay_url: `javascript:void __DEMO_PAY__('${o.id}')` }
+    }
+    if ((x = path.match(/^\/orders\/(\d+)$/))) return { status: statusOf(need(orders.find(o => o.id === x[1] && o.u === u))) }
+    fail(404, 'NOT_FOUND')
+  }
+  const demandOnline = p => online(p) || fail(404, 'NOT_FOUND')
 
   async function answer(office, method, path, body, token) {
     await new Promise(r => setTimeout(r, 120))
@@ -784,6 +975,7 @@ window.__WORLD__ = (function () {
     try {
       let out
       if (office === 'find') out = find(method, route, query, token)
+      else if (office === 'drive') out = drive(method, route, query, body, token)
       else if (route.startsWith('/login')) out = login(office, route, body)
       else {
         const session = sessions[token]
@@ -820,6 +1012,39 @@ window.__WORLD__ = (function () {
       return '陈默 先审完了这条，定为人上人。先提交的算数，你这边会自己换下一条。'
     },
   }
+  // To the things the user of the phone has bought. Each says what it did.
+  const theirs = u => u.bought.find(b => online(b.p) && b.p.kol !== sea)?.p ?? u.bought.find(b => online(b.p))?.p
+  let emptied = null // { p, videos }: the folder that its KOL has just emptied
+  const shop = {
+    emptied: () => !!emptied,
+    empty(u) {
+      if (emptied) {
+        const { p, videos } = emptied
+        p.videos = videos
+        emptied = null
+        return `「${p.folder_name}」又有内容了，可以买。`
+      }
+      const p = feed().find(p => p.kind === 'paid' && !u.bought.some(b => b.p === p))
+      if (!p) return '【推荐】里的付费帖都买过了。'
+      emptied = { p, videos: p.videos }
+      p.videos = []
+      return `「${p.folder_name}」空了。到【推荐】点 ${p.kol.name} 这条的【购买资源】，会说不能买；买过的人不受影响。`
+    },
+    grow(u) {
+      const p = u.bought.find(b => online(b.p) && !b.p.sent && newestFile(b.p) <= b.seen)?.p
+      if (!p) return '买过的都已经有更新了，先去点开看看。'
+      p.media === 'picture' ? addPictures(p, 'milky7 desert5') : addVideo(p, '刚上新的一集', true)
+      send(p)
+      judge(p, p.grade, me)
+      return `「${p.folder_name}」加了新内容并通过审核。【已购买】里，${p.kol.name} 和这个文件夹都写着【有更新】。`
+    },
+    down(u) {
+      const p = theirs(u)
+      if (!p) return '没有可以下架的了。'
+      takeDown(p, '侵权', me)
+      return `「${p.folder_name}」被违规下架。【已购买】→ ${p.kol.name}，封面的位置写着【已下架】。`
+    },
+  }
   const film = vid => videoOf(vid).url
-  return { answer, arrived, uploads, act, id, enter, film, first: { review: me, admin: admins[0], kol: sea } }
+  return { answer, arrived, uploads, act, shop, orders, users, phone, hide: p => (p.hidden = true), takeDown: p => takeDown(p, '侵权', me), id, enter, film, first: { review: me, admin: admins[0], kol: sea } }
 })()

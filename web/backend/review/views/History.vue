@@ -4,13 +4,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { pager } from '../../shared/client'
 import { when } from '../../shared/format'
 import { gradeName, grades } from '../../shared/grades'
+import { kinds, type Kind } from '../../shared/kinds'
 import { sent } from '../queue'
 import { labels } from '../types'
 
 // post_id and folder: null once the KOL has deleted the post. The verdict stays. label: of a verdict from the desk (action 1).
 // grade 0: a no, to the post or to the one video.
 type Row = {
-  id: string; post_id: string | null; at: string; by: string; kol: string; text: string; folder: string | null
+  id: string; post_id: string | null; kind: Kind; at: string; by: string; kol: string; text: string; folder: string | null
   action: 1 | 2 | 3 | 4 | 5; label: keyof typeof labels | null; video: string | null; grade: number | null; reason: string | null
   undone: { at: string; by: string } | null
 }
@@ -47,14 +48,15 @@ watch([q, grade], () => {
     </div>
     <p v-if="error" class="err">{{ error }}</p>
     <div v-if="rows.length" class="scroll"><table>
-      <tr><th>时间</th><th>帖子</th><th>KOL</th><th>类型</th><th>结果</th><th>审核员</th></tr>
+      <tr><th>时间</th><th>帖子</th><th>KOL</th><th>类型</th><th>提交</th><th>结果</th><th>审核员</th></tr>
       <tr v-for="r in rows" :key="r.id">
         <td>{{ when(r.at) }}</td>
         <td class="line">
-          <RouterLink v-if="r.post_id" :to="place(r)">{{ r.text || r.folder }}</RouterLink>
+          <RouterLink v-if="r.post_id" :to="place(r)">{{ r.text || r.folder || '（没有正文）' }}</RouterLink>
           <template v-else><span class="muted">（KOL 已删除）</span>{{ r.text }}</template>
         </td>
         <td class="name">{{ r.kol }}</td>
+        <td><span class="tag kind" :class="r.kind">{{ kinds[r.kind] }}</span></td>
         <td>{{ r.label ? labels[r.label] : '事后修改' }}</td>
         <td>
           <span class="result" :class="{ err: r.grade === 0 }">{{ result(r) }}</span>

@@ -1,8 +1,9 @@
-// Package drive is M2 (saved folders) and M3 playback (/play, m3u8, key).
+// Package drive is M2 (saved and bought folders) and M3 playback (/play, m3u8, key).
 package drive
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/httpx"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/sign"
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/user"
 )
@@ -39,12 +41,41 @@ type kolBrief struct {
 type savedFolder struct {
 	FolderID   string    `json:"folder_id"`
 	Name       string    `json:"name"`
+	CoverURL   *string   `json:"cover_url"`
 	Kol        kolBrief  `json:"kol"`
 	SavedAt    time.Time `json:"saved_at"`
 	VideoCount uint64    `json:"video_count"`
 	Pinned     bool      `json:"pinned"`
 	HasUpdate  bool      `json:"has_update"`
 	SeenAt     time.Time `json:"seen_at"`
+}
+
+// purchase is a folder that the user has paid for. Each comes with all that its page says of the KOL: the shell reads the
+// whole list and groups it itself.
+type purchase struct {
+	FolderID string     `json:"folder_id"`
+	Name     string     `json:"name"`
+	Media    post.Media `json:"media"`
+	CoverURL *string    `json:"cover_url"`
+	Kol      struct {
+		kolBrief
+		Bio    string `json:"bio"`
+		Fans   uint64 `json:"fans"`
+		Pinned bool   `json:"pinned"`
+	} `json:"kol"`
+	BoughtAt  time.Time `json:"bought_at"`
+	Count     uint64    `json:"count"`
+	Pinned    bool      `json:"pinned"`
+	HasUpdate bool      `json:"has_update"`
+	SeenAt    time.Time `json:"seen_at"`
+	Down      bool      `json:"down"`
+}
+
+type picture struct {
+	ID     string  `json:"id"`
+	URL    *string `json:"url"`
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
 }
 
 type video struct {
@@ -66,7 +97,7 @@ func (h *Handler) video(v videoRow) video {
 // previewVideos is how many videos the save sheet shows; of the rest it only says how many there are.
 const previewVideos = 20
 
-// GetFolder is what the save sheet shows before the user saves. It does not count as opening the folder.
+// GetFolder is what the sheets show before the user saves or buys. It does not count as opening the folder.
 func (h *Handler) GetFolder(w http.ResponseWriter, r *http.Request) {
 	folderID, ok := pathID(w, r)
 	if !ok {
@@ -81,7 +112,7 @@ func (h *Handler) GetFolder(w http.ResponseWriter, r *http.Request) {
 	for _, v := range p.Videos {
 		videos = append(videos, h.video(v))
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"kol": h.kolBrief(p.Kol), "video_count": p.VideoCount, "videos": videos})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"kol": h.kolBrief(p.Kol), "name": p.Name, "count": p.Count, "videos": videos, "price": p.Price, "bought": p.Bought})
 }
 
 func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
@@ -108,36 +139,52 @@ func (h *Handler) CreateSave(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) now() time.Time { return h.Now().UTC().Truncate(time.Second) }
 
 func (h *Handler) ListSaves(w http.ResponseWriter, r *http.Request) {
-	p, err := httpx.ParsePage(r, 2)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	var after *savedRow
-	if p.Cursor != nil {
-		after = &savedRow{}
-		after.SavedAt, after.FolderID, err = httpx.ParseTimeCursor(p.Cursor[0], p.Cursor[1])
-	}
-	var rows []savedRow
-	if err == nil {
-		rows, err = h.Store.Saves(r.Context(), user.FromContext(r.Context()).ID, after, p.Limit+1)
-	}
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(s savedRow) []string { return httpx.TimeCursor(s.SavedAt, s.FolderID) }, func(s savedRow) savedFolder {
+	listFolders(h, w, r, saved, func(f *folderRow) savedFolder {
 		return savedFolder{
-			FolderID:   strconv.FormatUint(s.FolderID, 10),
-			Name:       s.Name,
-			Kol:        h.kolBrief(s.Kol),
-			SavedAt:    s.SavedAt,
-			VideoCount: s.VideoCount,
-			Pinned:     s.Pinned,
-			HasUpdate:  s.HasUpdate,
-			SeenAt:     s.SeenAt,
+			FolderID:   strconv.FormatUint(f.ID, 10),
+			Name:       f.Name,
+			CoverURL:   h.URLs.Folder(f.ID, f.FrontKey, f.First, f.FirstCover),
+			Kol:        h.kolBrief(f.Kol),
+			SavedAt:    f.At,
+			VideoCount: f.Count,
+			Pinned:     f.Pinned,
+			HasUpdate:  f.HasUpdate,
+			SeenAt:     f.SeenAt,
 		}
-	}))
+	})
+}
+
+func (h *Handler) ListPurchases(w http.ResponseWriter, r *http.Request) {
+	listFolders(h, w, r, bought, func(f *folderRow) purchase {
+		p := purchase{
+			FolderID:  strconv.FormatUint(f.ID, 10),
+			Name:      f.Name,
+			Media:     f.Media,
+			CoverURL:  h.URLs.Folder(f.ID, f.FrontKey, f.First, f.FirstCover),
+			BoughtAt:  f.At,
+			Count:     f.Count,
+			Pinned:    f.Pinned,
+			HasUpdate: f.HasUpdate,
+			SeenAt:    f.SeenAt,
+			Down:      !f.Online,
+		}
+		p.Kol.kolBrief, p.Kol.Bio, p.Kol.Fans, p.Kol.Pinned = h.kolBrief(f.Kol), f.Kol.Bio, f.Kol.Fans, f.Kol.Pinned
+		return p
+	})
+}
+
+func listFolders[T any](h *Handler, w http.ResponseWriter, r *http.Request, t table, item func(*folderRow) T) {
+	p, err := httpx.ParsePage(r, 2)
+	var after *folderRow
+	if err == nil && p.Cursor != nil {
+		after = &folderRow{}
+		after.At, after.ID, err = httpx.ParseTimeCursor(p.Cursor[0], p.Cursor[1])
+	}
+	var rows []*folderRow
+	if err == nil {
+		rows, err = h.Store.Folders(r.Context(), t, user.FromContext(r.Context()).ID, after, p.Limit+1)
+	}
+	httpx.Respond(w, r, http.StatusOK, httpx.Cut(rows, p, func(f *folderRow) []string { return httpx.TimeCursor(f.At, f.ID) }, item), err)
 }
 
 // DeleteSave answers 204 whether or not the save existed.
@@ -153,22 +200,37 @@ func (h *Handler) DeleteSave(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) PinFolder(w http.ResponseWriter, r *http.Request)   { h.setPinned(w, r, true) }
-func (h *Handler) UnpinFolder(w http.ResponseWriter, r *http.Request) { h.setPinned(w, r, false) }
+// PinSave and PinPurchase pin a folder, PinKol a KOL among those the user has bought from. PUT pins, DELETE takes it back.
+func (h *Handler) PinSave(w http.ResponseWriter, r *http.Request) {
+	h.setPinned(w, r, "folder_id", func(ctx context.Context, userID, id uint64, pinned bool) error {
+		return h.Store.SetPinned(ctx, saved, userID, id, pinned)
+	})
+}
 
-func (h *Handler) setPinned(w http.ResponseWriter, r *http.Request, pinned bool) {
-	folderID, ok := pathID(w, r)
+func (h *Handler) PinPurchase(w http.ResponseWriter, r *http.Request) {
+	h.setPinned(w, r, "folder_id", func(ctx context.Context, userID, id uint64, pinned bool) error {
+		return h.Store.SetPinned(ctx, bought, userID, id, pinned)
+	})
+}
+
+func (h *Handler) PinKol(w http.ResponseWriter, r *http.Request) {
+	h.setPinned(w, r, "kol_id", h.Store.SetKolPinned)
+}
+
+func (h *Handler) setPinned(w http.ResponseWriter, r *http.Request, of string, set func(ctx context.Context, userID, id uint64, pinned bool) error) {
+	id, ok := parseID(w, r, r.PathValue(of))
 	if !ok {
 		return
 	}
-	if err := h.Store.SetPinned(r.Context(), user.FromContext(r.Context()).ID, folderID, pinned); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	err := set(r.Context(), user.FromContext(r.Context()).ID, id, r.Method == http.MethodPut)
+	httpx.Respond(w, r, http.StatusNoContent, nil, err)
 }
 
-func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
+// OpenSave and OpenPurchase list what is in a folder that the user has.
+func (h *Handler) OpenSave(w http.ResponseWriter, r *http.Request)     { h.open(w, r, saved) }
+func (h *Handler) OpenPurchase(w http.ResponseWriter, r *http.Request) { h.open(w, r, bought) }
+
+func (h *Handler) open(w http.ResponseWriter, r *http.Request, t table) {
 	folderID, ok := pathID(w, r)
 	if !ok {
 		return
@@ -188,14 +250,15 @@ func (h *Handler) ListVideos(w http.ResponseWriter, r *http.Request) {
 		}
 		after = &videoRow{Position: uint32(pos), ID: id}
 	}
-	rows, err := h.Store.Open(r.Context(), user.FromContext(r.Context()).ID, folderID, after, p.Limit+1)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, httpx.Cut(rows, p, func(v videoRow) []string {
+	rows, err := h.Store.Open(r.Context(), t, user.FromContext(r.Context()).ID, folderID, after, p.Limit+1)
+	httpx.Respond(w, r, http.StatusOK, httpx.Cut(rows, p, func(v *videoRow) []string {
 		return []string{strconv.FormatUint(uint64(v.Position), 10), strconv.FormatUint(v.ID, 10)}
-	}, h.video))
+	}, func(v *videoRow) any {
+		if v.Picture != nil {
+			return picture{strconv.FormatUint(v.ID, 10), h.URLs.Picture(v.ID, v.Picture), v.Picture.Width, v.Picture.Height}
+		}
+		return h.video(*v)
+	}), err)
 }
 
 // pathID reads {folder_id}; an id that does not parse names no resource, so it is NOT_FOUND.
@@ -216,9 +279,10 @@ func parseID(w http.ResponseWriter, r *http.Request, s string) (uint64, bool) {
 // /play issues it, so this is also the grace an expiring member gets for a playback already started.
 const PlayTTL = 6 * time.Hour
 
-// Play issues the signed m3u8 URL, to members only. Ban was checked by the middleware. The video must be
-// playable and in a folder this user saved, so a member cannot walk sequential ids into folders they never
-// saved. That comes before membership: nobody is asked to buy a membership for a video that is gone.
+// Play issues the signed m3u8 URL: of a free video to members only, of a bought one to its buyer. Ban was checked by the
+// middleware. The video must be playable and in a folder that this user has, so a member cannot walk sequential ids into
+// folders they never saved, or never paid for. That comes before membership: nobody is asked to buy a membership for a
+// video that is gone.
 // The URL is on the drive domain the request came to: it is the one that works for this phone.
 func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 	videoID, ok := parseID(w, r, r.PathValue("video_id"))
@@ -226,12 +290,13 @@ func (h *Handler) Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := user.FromContext(r.Context())
-	if err := h.Store.CanPlay(r.Context(), u.ID, videoID); err != nil {
+	free, err := h.Store.CanPlay(r.Context(), u.ID, videoID)
+	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	now := h.now()
-	if !u.IsMember(now) {
+	if free && !u.IsMember(now) {
 		httpx.WriteError(w, r, httpx.ErrMemberRequired)
 		return
 	}

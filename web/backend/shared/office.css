@@ -88,6 +88,9 @@ td.actions button { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
 .empty { margin-top: 20px; padding: 32px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center; }
 .tag { display: inline-block; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; line-height: 20px; color: var(--muted); }
 .pin { margin-right: 8px; border-color: var(--clay); color: var(--clay); }
+/* The kind of a post. The one that is sold stands out. */
+.tag.kind { flex: none; margin-right: 8px; }
+.tag.kind.paid { border-color: #b98a2e; background: #fbf3df; color: #7d5a12; }
 .media { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .media figure { position: relative; margin: 0; }
 .media img, .media video, .media .add { width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 6px; }
@@ -108,7 +111,8 @@ dialog::backdrop { background: rgba(31, 30, 29, .4); }
 .thumb { width: 56px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; display: block; }
 .cover { width: 96px; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: #f0eee6; color: var(--muted); }
 .cover.small { width: 64px; flex: none; }
-.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover.square { width: 64px; aspect-ratio: 1; flex: none; }
+.cover img, .cover svg, .cover video { width: 100%; height: 100%; object-fit: cover; display: block; }
 td.actions .btn { margin-left: 6px; padding: 3px 10px; font-size: 13px; }
 .sortlist { list-style: none; margin: 20px 0 0; padding: 0; border-top: 1px solid var(--line); }
 .sortlist.dragging { user-select: none; -webkit-user-select: none; cursor: grabbing; }

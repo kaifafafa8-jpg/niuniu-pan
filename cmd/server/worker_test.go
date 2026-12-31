@@ -333,12 +333,18 @@ func TestRule_TransientFailureRetriesJob(t *testing.T) {
 		failPut(we.static, "-poster.bin")
 		j.start()
 		j.expectRetried()
+		failPut(we.static, "") // the cover of the video, the film itself
+		j.start()
+		j.expectRetried()
 		we.db.setFault(failOnce(statusUpdate(j.table, j.done), false))
 		j.start()
 		we.db.setFault(nil)
 		j.expectRetried()
 		if j.start(); j.status() != j.done {
 			t.Fatalf("%s: status %d in the end", j.table, j.status())
+		}
+		if j.table == "videos" && we.rows(`SELECT 1 FROM videos WHERE id = ? AND cover_key IS NOT NULL`, j.id) != 1 {
+			t.Fatal("a video without a cover")
 		}
 	}
 }
@@ -497,9 +503,10 @@ func TestRule_NeverJudgedWhileTranscoding(t *testing.T) {
 func TestRule_TranscoderGrants(t *testing.T) {
 	we := newWorkerEnv(t)
 	for _, q := range []string{
-		"SELECT id FROM posts", "SELECT password_hash FROM kols", "SELECT totp_secret FROM kols", "SELECT token_hash FROM kols", "UPDATE kols SET name = 'x'",
+		"SELECT kol_id FROM posts", "UPDATE posts SET online = 1", "DELETE FROM posts WHERE id = 0", "SELECT password_hash FROM kols", "SELECT totp_secret FROM kols", "SELECT token_hash FROM kols", "UPDATE kols SET name = 'x'",
 		"SELECT id FROM staff", "SELECT id FROM verdicts", "SELECT id FROM logs", "SELECT id FROM users",
 		"DELETE FROM versions WHERE id = 0", "DELETE FROM videos WHERE id = 0", "INSERT INTO versions (id) VALUES (1)", "INSERT INTO videos (id) VALUES (1)",
+		"SELECT id FROM orders", "SELECT id FROM purchases",
 	} {
 		_, err := we.db.Exec(q)
 		var refused *mysql.MySQLError
@@ -515,7 +522,11 @@ func TestRule_TranscoderGrants(t *testing.T) {
 	we.kolVideo(k, we.kolFolder(k, "f"), "never uploaded", 1)
 	p, tokens := we.kolPost(k, "f", "", media.PostImages, 1)
 	we.mustUpload(tokens[0], png)
+	album := we.paidPost(k, "picture", "f")
+	picture, up := we.kolVideo(k, album, "p", int64(len(png)))
+	we.mustUpload(up["token"].(string), png)
 	for range 2 { // the second takes the place of the first
+		we.mustUpload(we.frontToken(k, album), png)
 		we.mustUpload(we.avatarToken(k), png)
 		we.mustUpload(we.coverToken(k, jobs[0].id), png)
 	}
@@ -523,7 +534,7 @@ func TestRule_TranscoderGrants(t *testing.T) {
 	we.now = we.now.Add(25 * time.Hour)
 	we.w.ExpireUploads(context.Background())
 	we.w.Cleanup(context.Background())
-	if we.text(`SELECT status FROM versions WHERE id = ?`, p["version"]) != "4" || strings.Contains(logs.String(), "level=ERROR") {
+	if we.text(`SELECT status FROM versions WHERE id = ?`, p["version"]) != "4" || we.videoStatus(picture) != post.VideoFresh || strings.Contains(logs.String(), "level=ERROR") {
 		t.Fatalf("logged %s", logs)
 	}
 }

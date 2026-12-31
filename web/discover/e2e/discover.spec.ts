@@ -429,8 +429,9 @@ test('Rule_图片离屏幕一屏以内才下载_滑远了从内存里放掉_滑�
 
   // The same list again: nothing is downloaded a second time.
   let asked = api.files.length
+  const feeds = () => api.calls.filter(c => c.startsWith('GET /feed')).length, before = feeds()
   await app.getByRole('tab', { name: '推荐' }).click()
-  await expect.poll(() => api.calls.filter(c => c.startsWith('GET /feed')).length).toBe(2)
+  await expect.poll(feeds).toBe(before + 1)
   await page.waitForTimeout(300)
   expect(api.files.length).toBe(asked)
 
@@ -573,14 +574,14 @@ test('AC50_全屏视频的封面图没加载出来_不算播放失败', async ({
   await expect(app.getByText('播放失败')).toHaveCount(0)
 })
 
-test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播', async ({ page, app, api }) => {
+test('AC56_全屏视频里获取资源_浮窗打开时暂停_关掉后接着播', async ({ page, app, api }) => {
   api.posts = [clip(kol('山野厨房'), '视频')]
   await open(page)
   await posts(app).getByRole('button', { name: '播放视频' }).click()
   const full = app.locator('.viewer video')
   await settled(page)
   await playing(full)
-  await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
+  await app.locator('.viewer').getByRole('button', { name: '获取资源' }).click()
   await expect.poll(async () => (await film(full)).paused).toBe(true)
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].id })
   await tell(page, { type: 'resume' })
@@ -588,13 +589,13 @@ test('AC56_全屏视频里获得资源_浮窗打开时暂停_关掉后接着播'
 
   // The user had stopped it before the sheet: then it stays so.
   await app.locator('.viewer').click()
-  await app.locator('.viewer').getByRole('button', { name: '获得资源' }).click()
+  await app.locator('.viewer').getByRole('button', { name: '获取资源' }).click()
   await tell(page, { type: 'resume' })
   await page.waitForTimeout(500)
   expect((await film(full)).paused).toBe(true)
 })
 
-test('AC56_主页的大图里获得资源_立即查看之后全都关掉', async ({ page, app, api }) => {
+test('AC56_主页的大图里获取资源_立即查看之后全都关掉', async ({ page, app, api }) => {
   const a = kol('山野厨房')
   api.posts = [images(a, '两张图', [1600, 900], [900, 1600]), words(kol('猫片研究所'), '橘猫')]
   await open(page)
@@ -602,7 +603,7 @@ test('AC56_主页的大图里获得资源_立即查看之后全都关掉', async
   await settled(page)
   await app.locator('.sub .strip img').first().click()
   await settled(page)
-  await app.locator('.pswp').getByRole('button', { name: '获得资源' }).click()
+  await app.locator('.pswp').getByRole('button', { name: '获取资源' }).click()
   await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'save', folder_id: api.posts[0].id })
   await expect(app.locator('.pswp')).toBeVisible()
 
@@ -654,7 +655,7 @@ test('AC127_标签_认识的才显示_主页上和置顶同时在_全屏里没�
   await open(page)
   await expect(posts(app)).toHaveCount(5)
   expect(await badges()).toEqual(['顶级', '夯爆了', undefined, undefined, undefined])
-  const [badge, get] = [await box(posts(app).first().locator('.badge')), await box(posts(app).first().getByRole('button', { name: '获得资源' }))]
+  const [badge, get] = [await box(posts(app).first().locator('.badge')), await box(posts(app).first().getByRole('button', { name: '获取资源' }))]
   expect(badge.bottom).toBeLessThanOrEqual(get.top)
 
   await posts(app).nth(1).getByRole('button', { name: '播放视频' }).click()
@@ -677,6 +678,134 @@ test('AC127_标签_认识的才显示_主页上和置顶同时在_全屏里没�
   await expect(own).toHaveCount(5)
   await expect(own.first().locator('.pinned')).toHaveText('置顶')
   await expect(own.locator('.badge')).toHaveText(['顶级', '夯爆了'])
+})
+
+const paid = { kind: 'paid', price: 50 } as const, plain = { kind: 'plain', media: null, count: 0 } as const
+
+test('AC132_AC136_按钮和它上面一行_三种帖子_还没有的和已经在网盘里的', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [
+    words(a, '资源帖'), words(a, '付费视频', paid), words(a, '付费图片', { ...paid, media: 'picture', count: 30 }),
+    words(a, '保存过', { owned: true }), words(a, '买过', { ...paid, owned: true }), words(a, '普通帖', plain),
+  ]
+  await open(page)
+  await expect(posts(app).locator('.offer')).toHaveText(['12 个视频', '12 个视频 售价 ¥50', '30 张图片 售价 ¥50', '12 个视频 已保存', '12 个视频 已购买'])
+  const button = posts(app).locator('.get')
+  await expect(button).toHaveText(['获取资源', '购买资源', '购买资源', '查看资源', '查看资源', '进入主页'])
+  const said = async () => (await heard(page)).at(-1)
+  for (const [i, message] of [
+    { type: 'save', folder_id: api.posts[0].id }, { type: 'buy', folder_id: api.posts[1].id }, { type: 'buy', folder_id: api.posts[2].id },
+    { type: 'view', folder_id: api.posts[3].id }, { type: 'view', folder_id: api.posts[4].id, kol_id: a.id },
+  ].entries()) {
+    await button.nth(i).click()
+    await expect.poll(said).toEqual(message)
+  }
+  await button.nth(5).click()
+  await expect(app.locator('.sub h1')).toHaveText('山野厨房')
+  // There a plain post leads nowhere.
+  const own = app.locator('.sub .post')
+  await expect(own).toHaveCount(6)
+  await expect(own.last()).toContainText('普通帖')
+  await expect(own.last().locator('.get')).toHaveCount(0)
+})
+
+test('AC132_大图和全屏视频里是同一个按钮_买到之后当场就变', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [{ ...images(a, '付费帖', [600, 400]), ...paid }, { ...clip(a, '资源帖') }, { ...images(a, '普通帖', [600, 400]), ...plain }]
+  await open(page)
+  await posts(app).first().locator('.strip img').click()
+  const get = app.locator('.pswp__button--get')
+  await expect(get).toHaveText('购买资源')
+  const loaded = api.calls.length
+  await tell(page, { type: 'owned', folder_id: api.posts[0].id, on: true })
+  await expect(get).toHaveText('查看资源')
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.pswp')).toHaveCount(0)
+  await expect(posts(app).first().locator('.offer')).toHaveText('12 个视频 已购买')
+
+  await tell(page, { type: 'owned', folder_id: api.posts[1].id, on: true })
+  await settled(page)
+  await posts(app).nth(1).getByRole('button', { name: '播放视频' }).click()
+  await expect(app.locator('.viewer .get-over')).toHaveText('查看资源')
+  await tell(page, { type: 'owned', folder_id: api.posts[1].id, on: false }) // deleted from 网盘
+  await expect(app.locator('.viewer .get-over')).toHaveText('获取资源')
+  expect(api.calls).toHaveLength(loaded)
+  await settled(page)
+  await back(page)
+  await expect(app.locator('.viewer')).toHaveCount(0)
+
+  await settled(page)
+  await posts(app).nth(2).locator('.strip img').click()
+  await expect(get).toHaveText('进入主页')
+  await settled(page)
+  await get.click()
+  await expect(app.locator('.sub h1')).toHaveText('山野厨房')
+  await settled(page)
+  await app.locator('.sub .post').nth(2).locator('.strip img').click()
+  await expect(app.locator('.pswp__counter, .pswp__button--close').first()).toBeAttached()
+  await expect(get).toHaveCount(0)
+})
+
+test('AC143_主页分栏_有哪种显示哪栏_付费精品照KOL排的顺序_不写置顶', async ({ page, app, api }) => {
+  const a = kol('山野厨房'), b = kol('猫片研究所'), c = kol('老周纪录片')
+  api.posts = [
+    words(a, '普通帖', plain), words(a, '付费一', paid), words(a, '付费二', { ...paid, pinned: true }), words(a, '资源一'), words(a, '资源二', { pinned: true }),
+    words(b, '只有付费', paid), words(c, '资源帖'), words(c, '老周的普通帖', plain),
+  ]
+  api.shelf = [api.posts[1], api.posts[2]]
+  await open(page)
+  await posts(app).first().locator('.name').click()
+  const sub = app.locator('.sub'), tab = (name: string) => sub.getByRole('tab', { name })
+  const shown = () => sub.locator('.post').evaluateAll(all => all.map(p => p.querySelector('.words')!.textContent!.trim() + (p.querySelector('.pinned') ? '*' : '')))
+  await expect(sub.getByRole('tab')).toHaveText(['全部', '免费资源', '付费精品'])
+  await expect(tab('全部')).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(shown).toEqual(['付费二*', '资源二*', '普通帖', '付费一', '资源一'])
+  await settled(page)
+  await tab('免费资源').click()
+  await expect.poll(shown).toEqual(['资源二*', '资源一'])
+  await tab('付费精品').click()
+  await expect.poll(shown).toEqual(['付费一', '付费二'])
+
+  for (const [k, tabs] of [[b, []], [c, ['全部', '免费资源']]] as const) {
+    await back(page)
+    await expect(sub).toHaveCount(0)
+    await settled(page)
+    await posts(app).filter({ hasText: k.name }).first().locator('.name').click()
+    await expect(sub.locator('.profile .follow')).toBeVisible()
+    await expect(sub.getByRole('tab')).toHaveText(tabs)
+  }
+})
+
+test('AC143_滑到很下面时换分栏_从第一条看起_分栏还在', async ({ page, app, api }) => {
+  const a = kol('山野厨房', { bio: '一行简介' })
+  api.shelf = Array.from({ length: 30 }, (_, i) => words(a, `付费 ${i + 1}`, paid))
+  api.posts = [...Array.from({ length: 30 }, (_, i) => words(a, `资源 ${i + 1}`)), ...api.shelf]
+  await open(page)
+  await posts(app).first().locator('.name').click()
+  const list = app.locator('.sub .posts')
+  await expect(app.locator('.sub .post')).toHaveCount(20)
+  await list.evaluate(e => e.scrollTo(0, 2000))
+  await settled(page)
+  await app.getByRole('tab', { name: '付费精品' }).click()
+  await expect(app.locator('.sub .post').first()).toContainText('付费 1')
+  await expect(app.locator('.sub .post').first()).toBeInViewport({ ratio: 1 })
+  await expect(app.getByRole('tab', { name: '付费精品' })).toBeInViewport({ ratio: 1 })
+})
+
+test('AC138_外壳请它打开一个KOL的主页_关掉时告诉外壳', async ({ page, app, api }) => {
+  const a = kol('山野厨房')
+  api.posts = [words(kol('猫片研究所'), '橘猫'), words(a, '饺子', paid)]
+  await open(page)
+  await expect(texts(app)).toHaveText(['橘猫', '饺子'])
+  await tell(page, { type: 'kol', id: a.id, name: a.name, avatar_url: null })
+  await expect(app.locator('.sub h1')).toHaveText('山野厨房')
+  await expect(app.locator('.sub .post')).toHaveCount(1)
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: true })
+  await settled(page)
+  await app.getByRole('button', { name: '返回' }).click()
+  await expect(app.locator('.sub')).toHaveCount(0)
+  await expect.poll(async () => (await heard(page)).at(-1)).toEqual({ type: 'cover', on: false })
 })
 
 test('AC57_粉丝数满一万写成万_只舍不入', async ({ page, app, api }) => {

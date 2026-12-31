@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from '@playwright/test'
+import { picture as stand, stored } from '../../e2e-picture'
 
 // What exists in the pages of the review office only: a verdict that is given and not sent yet, which item comes next, which
 // buttons there are, and how often the phone loads. Every other rule is the server's.
@@ -6,7 +7,7 @@ import { expect, test as base, type Page } from '@playwright/test'
 type Write = { what: string; token: string; body: { stamp?: string; grade?: number; reason?: string | null; videos?: Record<string, string> } }
 
 const video = (id: string, status: 3 | 5 | 6) =>
-  ({ id, title: `视频 ${id}`, status, duration_sec: 1, cover_url: null, change: null, reason: status === 6 ? '侵权' : null })
+  ({ id, title: `视频 ${id}`, status, duration_sec: 1, cover_url: null, picture_url: null as string | null, change: null, reason: status === 6 ? '侵权' : null })
 
 // The review API of docs/contract.md, as far as these pages ask for it, in memory. A test arranges the fields and reads writes.
 class Api {
@@ -17,7 +18,7 @@ class Api {
   refuse?: string // the code of the answer to a write
   offline = false
   slow?: (() => void)[] // writes that get no answer until these are called
-  today = [12, 8, 21, 45] // verdicts, by grade
+  today = { resource: [50, 10, 5, 15, 20], plain: [30, 2, 3, 5, 20], paid: [6, 0, 0, 1, 5] } // of each kind: all, 不通过, 顶级, 人上人, NPC
   out = false // the login has ended
   at: string | null = '' // what the page said last that the reviewer has in front of him
   gone = '' // no longer there to be judged, which the queue shows only once the page has asked for it twice
@@ -41,7 +42,8 @@ class Api {
         if (this.refuse) return answer(409, { error: { code: this.refuse, message: '' } })
         if (list === 'queue') {
           this.queue = this.queue.filter(q => q[0] !== id)
-          this.today[body.grade]++
+          const { kind = 'resource' } = (this.items[id] ?? {}) as { kind?: keyof Api['today'] }
+          this.today[kind][0]++, this.today[kind][1 + body.grade]++
         }
         return answer(204)
       }
@@ -57,7 +59,9 @@ class Api {
       if (list === 'hls' || (list === 'queue' && !waits) || id === this.deleted) return answer(404, { error: { code: 'NOT_FOUND', message: '' } })
       // Online, with nothing in its folder: it can get any verdict.
       const plain = {
-        id, kol: { id: '7', name: 'KOL', avatar_url: null }, folder: 'f', text: `第 ${id} 条`, pictures: [], film: null, videos: [],
+        id, kind: 'resource', media: 'video', price: null, cover_url: null,
+        day: { date: '2026-01-01', n: { resource: [3, 1, 0, 1, 1], plain: [0, 0, 0, 0, 0], paid: [1, 0, 1, 0, 0] } },
+        kol: { id: '7', name: 'KOL', avatar_url: null }, folder: 'f', text: `第 ${id} 条`, pictures: [], film: null, videos: [],
         online: true, grade: 2, published_at: '2026-01-01T00:00:00.123456Z', down_reason: null, hidden: null, saves: 0, waiting_since: null,
         stamp: null, label: null, rejected: null, text_before: null, pictures_gone: 0, films_gone: 0, videos_gone: [], refusal: null,
       }
@@ -379,32 +383,138 @@ test('3.4 新帖的视频都被单独标了_只能点不通过', async ({ page, 
 })
 
 test('Rule_HeldVerdict_留着的和路上的结论也算进今天的数字', async ({ page, api }) => {
-  const bar = page.locator('.today')
-  await expect(bar).toHaveText('今天已审 86 · 顶级 8（9%）· 人上人 21（24%）· NPC 45（52%）· 不通过 12（14%）')
+  const bar = page.locator('.today > span'), top = page.locator('.today .tally tr').nth(1).locator('td').nth(3)
+  await expect(bar).toContainText('我今天已审 86：资源帖 50 · 普通帖 30 · 付费帖 6')
+  await expect(top).toHaveText('89%')
   await judge(page, '1', '1')
-  await expect(bar).toContainText('今天已审 87 · 顶级 9（10%）')
+  await expect(bar).toContainText('我今天已审 87：资源帖 51')
+  await expect(top).toHaveText('910%')
   await page.keyboard.press('z')
-  await expect(bar).toContainText('今天已审 86 · 顶级 8（9%）')
+  await expect(bar).toContainText('我今天已审 86：资源帖 50')
+  await expect(top).toHaveText('89%')
   api.slow = []
   await judge(page, '1', '1')
   await judge(page, '2', '1')
   await expect.poll(() => api.writes.length).toBe(1)
-  await expect(bar).toContainText('今天已审 88 · 顶级 10')
+  await expect(bar).toContainText('我今天已审 88：资源帖 52')
   await page.clock.runFor(5000) // and the queue has been read again
-  await expect(bar).toContainText('今天已审 88 · 顶级 10')
+  await expect(bar).toContainText('我今天已审 88：资源帖 52')
   api.slow[0]() // the server counts it now, and the page no longer
   await expect.poll(() => api.queue.length).toBe(3)
   await page.clock.runFor(1000)
-  await expect(bar).toContainText('今天已审 88 · 顶级 10')
+  await expect(bar).toContainText('我今天已审 88：资源帖 52')
   api.refuse = 'INVALID_STATE'
   await page.clock.runFor(10000)
   await expect.poll(() => api.slow!.length).toBe(2)
   api.slow[1]()
   await expect(page.getByRole('status')).toContainText('没有生效')
-  await expect(bar).toContainText('今天已审 87 · 顶级 9')
-  api.today = [0, 0, 0, 0]
+  await expect(bar).toContainText('我今天已审 87：资源帖 51')
+  const none = [0, 0, 0, 0, 0]
+  api.today = { resource: none, plain: none, paid: none }
   await page.clock.runFor(5000)
-  await expect(bar).toHaveText('今天已审 0')
+  await expect(bar).toContainText('我今天已审 0：资源帖 0 · 普通帖 0 · 付费帖 0')
+})
+
+// The rows of a table, cell by cell: the number and under it its share.
+const table = (page: Page, under: string) => page.locator(`${under} tr`).evaluateAll(rows => rows.map(r => [...r.children].map(c => c.textContent!.trim()).join(' ')))
+
+test('AC128_我今天审的_按类型分开_每格有数字和占比', async ({ page, api: _ }) => {
+  await expect(page.locator('.today .drop')).toBeHidden()
+  await page.locator('.today').hover()
+  await expect(page.locator('.today .drop')).toBeVisible()
+  expect(await table(page, '.today')).toEqual([
+    '我今天审的 发帖 进推荐 顶级 人上人 NPC 不通过',
+    '总共 86 2934% 89% 2124% 4552% 1214%',
+    '资源帖 50 2040% 510% 1530% 2040% 1020%',
+    '普通帖 30 827% 310% 517% 2067% 27%',
+    '付费帖 6 117% 00% 117% 583% 00%',
+  ])
+})
+
+test('AC146_写明哪种帖子_付费帖带价格_有封面_和他当天发的帖', async ({ page, api }) => {
+  const kind = page.locator('.post .kind'), day = page.locator('.day')
+  await expect(kind).toHaveText('资源帖')
+  await expect(day.locator('.here td').first()).toHaveText('资源帖')
+  expect(await table(page, '.day')).toEqual([
+    '今天发的帖 发帖 进推荐 顶级 人上人 NPC 不通过',
+    '总共 4 250% 125% 125% 125% 125%',
+    '资源帖 3 133% 00% 133% 133% 133%',
+    '普通帖 0 0 0 0 0 0',
+    '付费帖 1 1100% 1100% 00% 00% 00%',
+  ])
+
+  api.items[1] = { kind: 'paid', price: 50, media: 'picture', cover_url: 'https://static.test/front#00', videos: [{ ...video('91', 5), picture_url: 'https://static.test/91#00' }] }
+  await page.reload()
+  await expect(kind).toHaveText('付费帖 ¥50')
+  await expect(page.locator('.files header')).toContainText('f1 张图片')
+  await expect(page.locator('.files header .cover img')).toHaveCount(1)
+  await expect(page.locator('.files li .cover svg')).toHaveCount(1) // the picture that stands for none
+  await expect(page.locator('.board .picture img')).toHaveCount(1) // the picture itself, and no player
+  await expect(page.locator('.board .player')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '只是这张图片不通过' })).toBeVisible()
+
+  // No folder: nothing has to be in it. And a draft that nobody has judged is on no day yet.
+  api.items[1] = { kind: 'plain', media: null, folder: '', online: false, grade: null, published_at: null, label: 'new' }
+  await page.reload()
+  await expect(kind).toHaveText('普通帖')
+  await expect(page.getByText('普通帖没有文件夹。')).toBeVisible()
+  await expect(page.getByRole('button', { name: '顶级' })).toBeEnabled()
+  api.items[1] = { ...api.items[1], day: null }
+  await page.goto('/#/posts/1')
+  await expect(kind).toHaveText('普通帖')
+  await expect(day).toHaveCount(0)
+})
+
+test('AC146_长图_点一下和看图区一样宽_能往下滚着看完', async ({ page, api }) => {
+  await page.route('https://static.test/**', route => route.fulfill(stored(new URL(route.request().url()).pathname)))
+  const long = (id: string) => ({ ...video(id, 5), picture_url: stand(id, 300, 6000) })
+  api.items[1] = { kind: 'paid', price: 50, media: 'picture', videos: [long('91'), long('92')] }
+  await page.reload()
+  const board = page.locator('.board .picture'), img = board.locator('img')
+  const looks = () => board.evaluate(b => ({ fits: b.scrollHeight <= b.clientHeight, wide: Math.round(b.querySelector('img')!.getBoundingClientRect().height / b.clientWidth) }))
+  await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.naturalHeight)).toBe(6000)
+  expect((await looks()).fits).toBe(true)
+  await img.click()
+  expect(await looks()).toEqual({ fits: false, wide: 20 })
+  await page.mouse.wheel(0, 100000)
+  await expect.poll(() => board.evaluate(b => b.scrollHeight - b.scrollTop - b.clientHeight)).toBeLessThan(2)
+  await img.click()
+  expect((await looks()).fits).toBe(true)
+  // The next one starts from the whole of it.
+  await img.click()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.locator('.board .caption')).toContainText('视频 92')
+  expect((await looks()).fits).toBe(true)
+})
+
+test('AC131_没有正文的普通帖_到处都点得开', async ({ page, api }) => {
+  const none = { kind: 'plain', text: '', folder: '' }
+  api.items[1] = { ...none, media: null }
+  await page.route('https://find.test/', route => route.fulfill({ contentType: 'text/html', body: '' }))
+  await page.route('**/api/v1/review/live?*', route => route.fulfill({ json: { items: [{ ...none, id: '1', kol: 'KOL', price: null, published_at: '2026-01-01T00:00:00.123456Z', grade: 2, saves: 0 }], next_cursor: null } }))
+  api.history = [{ ...none, id: '5', post_id: '1', at: '2026-01-01T00:00:00.5Z', by: '小李', kol: 'KOL', action: 1, label: 'new', video: null, grade: 0, reason: '侵权', undone: null }]
+  await page.reload()
+  await expect(page.locator('.words')).toHaveText('（没有正文）')
+  await page.clock.runFor(500)
+  await page.keyboard.press('1')
+  await expect(page.getByText('KOL：（没有正文）')).toBeVisible()
+  for (const list of ['history', 'live']) {
+    await page.goto(`/#/${list}`)
+    await page.getByRole('link', { name: '（没有正文）' }).click()
+    await expect(page.locator('.words')).toHaveText('（没有正文）')
+  }
+})
+
+test('AC102_下架付费帖_写着多少人要人工退款', async ({ page, api }) => {
+  await page.goto('/#/posts/1')
+  for (const [item, words] of [
+    [{ kind: 'paid', price: 50, saves: 3 }, '谁都看不到，买过的 3 人要人工退款'], [{ kind: 'paid', price: 50 }, '谁都看不到'],
+    [{ saves: 3 }, '谁都看不到，保存过的 3 人也一样'], [{ kind: 'plain', media: null }, '谁都看不到'],
+  ] as const) {
+    api.items[1] = item
+    await page.reload()
+    await expect(page.getByRole('button', { name: /^下架/ }).locator('small')).toHaveText(words)
+  }
 })
 
 test('Rule_DoubleClick_已审记录里只改一次', async ({ page, api }) => {

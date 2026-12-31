@@ -1,13 +1,21 @@
-import { ref, watch } from 'vue'
-import { token } from './shell'
+import { ref } from 'vue'
+import { receive, token } from './shell'
 import { notify } from './ui'
 
 export type Kol = { id: string; name: string; avatar_url: string | null }
-export type KolPage = Kol & { bio: string; fans: number; followed: boolean }
+export type Kind = 'resource' | 'plain' | 'paid' // a folder to save, none at all, a folder to buy
+export type KolPage = Kol & { bio: string; fans: number; followed: boolean; kinds: Kind[] } // kinds: of the posts that are there
 export type Size = { width: number; height: number }
 export type Post = {
   id: string // also that of its folder, for the shell
   kol: Kol
+  kind: Kind
+  // Of its folder: what is in it and how many, the price in yuan of a paid one, and whether this user has it in 网盘:
+  // saved, or bought.
+  media: 'video' | 'picture' | null
+  count: number
+  price: number | null
+  owned: boolean
   text: string
   media_type: 0 | 1 | 2 // text only, images, one video
   image_urls: string[] // for the whole screen
@@ -18,9 +26,13 @@ export type Post = {
   media_sizes: Size[]
   folder_name: string
   published_at: string
-  pinned: boolean // only the KOL's own page puts these first
+  pinned: boolean // only the KOL's own page puts these first, and not under 付费精品
   badge: 'top' | 'hang' | null // what the platform says of it. The server sends no 'hang' yet.
 }
+// Saved, bought or deleted from 网盘 since the lists were loaded. The shell says so.
+const changes = ref<Record<string, boolean>>({})
+receive('owned', data => (changes.value[String(data.folder_id)] = data.on === true))
+export const isOwned = (post: Post) => changes.value[post.id] ?? post.owned
 export type Page<T> = { items: T[]; next_cursor: string | null }
 
 export async function request<T>(method: string, path: string): Promise<T> {
@@ -52,7 +64,6 @@ export async function loadFollowed() {
   // Not over a change made meanwhile, each of which makes a new array: the answer may be from before it.
   if (list && before === followed.value) followed.value = list.items.sort((a, b) => Number(b.has_new) - Number(a.has_new))
 }
-watch(token, loadFollowed)
 
 // Counts the changes made here, so the 关注 feed knows it is out of date.
 export const followChanges = ref(0)

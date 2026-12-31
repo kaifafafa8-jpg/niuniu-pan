@@ -28,6 +28,17 @@ func CoverObject(videoID uint64, coverKey string) string {
 	return CoverPrefix(videoID) + coverKey + ".bin"
 }
 
+// PicturePrefix holds the picture that a video of a folder of pictures is, PictureObject is its key.
+func PicturePrefix(videoID uint64) string { return "pictures/" + strconv.FormatUint(videoID, 10) + "/" }
+func PictureObject(videoID uint64, key string) string {
+	return PicturePrefix(videoID) + key + ".bin"
+}
+
+// FrontObject is the static bucket's key of the cover that a KOL has given a folder.
+func FrontObject(postID uint64, frontKey string) string {
+	return "fronts/" + strconv.FormatUint(postID, 10) + "/" + frontKey + ".bin"
+}
+
 // Media types of a post (versions.media_type).
 const (
 	PostText   = 0
@@ -35,12 +46,17 @@ const (
 	PostVideo  = 2
 )
 
-// File is a file of a post that has arrived. Key is its random name: nothing stored under one is ever changed, so a file
-// that stays is only named again. Width and Height are those of the picture, or of the film's poster.
+// File is a file of a post, or a picture of a folder, that has arrived. Key is its random name: nothing stored under one is ever
+// changed, so a file that stays is only named again. Width and Height are those of the picture, or of the film's poster.
 type File struct {
 	Key    string `json:"key"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
+}
+
+func (f File) Value() (driver.Value, error) {
+	b, err := json.Marshal(f)
+	return string(b), err
 }
 
 // Files is versions.media: an entry for each upload slot, nil while its file has not arrived.

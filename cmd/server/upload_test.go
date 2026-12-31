@@ -126,6 +126,18 @@ func TestRule_UploadToken(t *testing.T) {
 	expectTusErr(t, we.create(token, len(mp4)), http.StatusNotFound, "NOT_FOUND")
 	expectTusErr(t, we.create(cover, 10), http.StatusNotFound, "NOT_FOUND")
 
+	front := we.frontToken(k, id)
+	we.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
+	expectTusErr(t, we.create(front, 10), http.StatusNotFound, "NOT_FOUND")
+	album := we.paidPost(k, "picture", "f")
+	picture, up := we.kolVideo(k, album, "p", int64(len(png)))
+	token = up["token"].(string)
+	expectTusErr(t, we.create(token, len(png)+1), http.StatusRequestEntityTooLarge, "MEDIA_INVALID")
+	we.mustUpload(token, png)
+	expectTusErr(t, we.create(token, len(png)), http.StatusConflict, "INVALID_STATE")
+	we.kolDo(k, "DELETE", "/videos/"+picture, nil, http.StatusNoContent)
+	expectTusErr(t, we.create(token, len(png)), http.StatusNotFound, "NOT_FOUND")
+
 	id, _, tokens := we.pictures(k, 2)
 	we.mustUpload(tokens[0], png)
 	expectTusErr(t, we.create(tokens[0], len(png)), http.StatusConflict, "INVALID_STATE")

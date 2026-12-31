@@ -114,7 +114,7 @@ func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 	k := e.newKol()
 	p, tokens := e.kolPost(k, "  f ", "  只有文字  ", 0, 0)
 	draft := map[string]any{"status": 4, "text": "只有文字", "media_type": 0, "image_urls": []any{}, "image_small_urls": []any{}, "video_url": nil}
-	want := map[string]any{"id": p["id"], "folder_name": "f", "list": "draft", "version": p["version"], "live": nil, "draft": draft, "reason": nil, "down_reason": nil,
+	want := map[string]any{"id": p["id"], "kind": "resource", "media": "video", "price": nil, "folder_name": "f", "cover_url": nil, "grade": nil, "list": "draft", "version": p["version"], "live": nil, "draft": draft, "reason": nil, "down_reason": nil,
 		"sent_at": nil, "uploading": false, "own_failed": false, "processing": false, "nothing": true, "hidden": false, "pinned": false,
 		"saved_at": at(e.now), "published_at": nil,
 		"videos": map[string]any{"uploading": 0, "processing": 0, "failed": 0, "fresh": 0, "live": 0, "refused": 0}}
@@ -141,19 +141,20 @@ func TestAC20_OnePostPerFolderWithValidMedia(t *testing.T) {
 	}{
 		{"key", nil}, {"key", ""}, {"key", strings.Repeat("a", 31)}, {"key", strings.Repeat("a", 33)},
 		{"key", strings.Repeat("A", 32)}, {"key", strings.Repeat("g", 32)},
+		{"kind", nil}, {"kind", ""}, {"kind", "free"}, {"media", nil}, {"media", "picture"}, {"media", "x"}, {"price", 50},
 		{"folder_name", nil}, {"folder_name", " "}, {"folder_name", strings.Repeat("字", 65)},
 		{"text", " "}, {"text", strings.Repeat("字", 2001)},
 		{"media_type", nil}, {"media_type", -1}, {"media_type", 3},
 		{"media_count", nil}, {"media_count", 1}, {"media_count", -1},
 	} {
-		body := map[string]any{"key": newKey(), "folder_name": "g", "text": "x", "media_type": 0, "media_count": 0}
+		body := map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": "g", "text": "x", "media_type": 0, "media_count": 0}
 		if body[c.field] = c.value; c.value == nil {
 			delete(body, c.field)
 		}
 		e.kolRefused(k, "POST", "/posts", body, c.field)
 	}
 	for _, c := range []struct{ mediaType, count int }{{1, 0}, {1, 10}, {2, 0}, {2, 2}} {
-		body := map[string]any{"key": newKey(), "folder_name": "g", "text": "x", "media_type": c.mediaType, "media_count": c.count}
+		body := map[string]any{"key": newKey(), "kind": "resource", "media": "video", "folder_name": "g", "text": "x", "media_type": c.mediaType, "media_count": c.count}
 		e.kolRefused(k, "POST", "/posts", body, "media_count")
 	}
 	e.kolRefused(k, "POST", "/posts", map[string]any{"key": 1}, "body")
@@ -191,7 +192,8 @@ func TestAC22_ImagePostWaitsForItsKolAndAReviewer(t *testing.T) {
 	}
 	got := feed[0]
 	images, small := got["image_urls"].([]any), got["image_small_urls"].([]any)
-	want := map[string]any{"id": id, "kol": map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}, "text": "两张图", "media_type": 1.0,
+	want := map[string]any{"id": id, "kol": map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}, "kind": "resource", "media": "video",
+		"count": 1, "price": nil, "owned": false, "text": "两张图", "media_type": 1.0,
 		"image_urls": images, "image_small_urls": small, "video_url": nil, "video_poster_url": nil,
 		"media_sizes": []any{map[string]any{"width": 100, "height": 10}, map[string]any{"width": 101, "height": 10}},
 		"folder_name": "图", "published_at": at(sent), "pinned": false, "badge": nil}
@@ -295,7 +297,7 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 	if err != nil || c != claims || up["max_bytes"] != float64(4<<30) {
 		t.Fatalf("upload = %v: %+v %v, want %+v", up, c, err, claims)
 	}
-	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "cover_url": nil, "status": 1.0,
+	want := map[string]any{"id": v, "title": "IMG_2033.mp4", "duration_sec": nil, "cover_url": nil, "picture_url": nil, "status": 1.0,
 		"size_bytes": float64(4 << 30), "created_at": at(e.now), "reason": nil}
 	if got := e.list(k.token, "/api/v1/kol/posts/"+id+"/videos"); fmt.Sprint(got) != fmt.Sprint([]any{want}) {
 		t.Fatalf("videos = %v, want %v", got, want)
@@ -322,7 +324,7 @@ func TestRule_KolFolderAndVideoEdits(t *testing.T) {
 	}{
 		{"PATCH", "/posts/" + id, map[string]string{"folder_name": " "}, "folder_name"},
 		{"PATCH", "/posts/" + id, map[string]string{"folder_name": strings.Repeat("x", 65)}, "folder_name"},
-		{"PATCH", "/posts/" + id, map[string]string{}, "folder_name"},
+		{"PATCH", "/posts/" + id, map[string]string{}, "body"},
 		{"PATCH", "/posts/" + id, map[string]any{"folder_name": 3}, "body"},
 		{"POST", "/posts/" + id + "/videos", video("key", "x"), "key"},
 		{"POST", "/posts/" + id + "/videos", video("title", " "), "title"},

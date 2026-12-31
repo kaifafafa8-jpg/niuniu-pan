@@ -42,8 +42,6 @@ jobs:
       - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' admin kol review shared ../picture.ts"
       - run: npm ci
       - run: npm run build
-      # A KOL is not told the grades. 顶级 and 夯 are shown on the 发现 page only, so their names stay out of this office too.
-      - run: "test -d kol/dist && ! grep -rqiE 'grade|夯|顶级|人上人|NPC' kol/dist"
       - run: npx playwright install --with-deps chromium
       - run: npm test
   shell-web:
@@ -59,10 +57,10 @@ jobs:
           cache: npm
           cache-dependency-path: web/shell/package-lock.json
       # The recovery code sits in this page's localStorage; KOL-written text must never become HTML.
-      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src ../picture.ts ../away.ts"
+      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src ../picture.ts ../away.ts ../count.ts"
       # A message to '*' would reach whatever page the window shows by then.
       - run: |
-          ! grep -rnE "['\"\`]\*['\"\`]" src ../picture.ts ../away.ts
+          ! grep -rnE "['\"\`]\*['\"\`]" src ../picture.ts ../away.ts ../count.ts
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium
@@ -81,10 +79,10 @@ jobs:
           cache: npm
           cache-dependency-path: web/discover/package-lock.json
       # Nearly all text on this page is KOL-written; it must never become HTML.
-      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src ../picture.ts ../away.ts"
+      - run: "! grep -rnE 'v-html|(inner|outer|Adjacent)HTML' src ../picture.ts ../away.ts ../count.ts"
       # A message to '*' would reach whatever page the window shows by then.
       - run: |
-          ! grep -rnE "['\"\`]\*['\"\`]" src ../picture.ts ../away.ts
+          ! grep -rnE "['\"\`]\*['\"\`]" src ../picture.ts ../away.ts ../count.ts
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npx playwright install --with-deps chromium

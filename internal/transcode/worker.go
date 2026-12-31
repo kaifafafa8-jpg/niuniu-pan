@@ -36,7 +36,7 @@ const (
 
 type Worker struct {
 	DB *sql.DB
-	// Videos holds paid HLS; Static holds avatars, video covers and post media.
+	// Videos holds the HLS of the folders; Static holds all pictures, and the films of posts.
 	Videos, Static media.Bucket
 	// ContentKey seals each video's HLS key into videos.enc_key and derives the keys of the pictures;
 	// UploadKey verifies upload tokens.
@@ -349,16 +349,45 @@ func (w *Worker) encode(ctx context.Context, j job) error {
 	if err := w.putSegments(ctx, id, root, segs); err != nil {
 		return err
 	}
-	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoFresh, `, duration_sec = ?, enc_key = ?, playlist = ?`, duration, sealed, string(pl))
+	cover, err := w.autoCover(ctx, j, float64(duration)/2)
+	if err != nil {
+		return err
+	}
+	ok, err := w.st.transition(ctx, j.table(), id, videoQueued, videoFresh,
+		`, duration_sec = ?, enc_key = ?, playlist = ?, cover_key = COALESCE(cover_key, ?)`, duration, sealed, string(pl), cover)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		// Deleted while transcoding: take back what this run stored.
-		slog.Info("video gone before commit, removing its segments", "video_id", id)
+		slog.Info("video gone before commit, removing its files", "video_id", id)
 		w.removeUnlessLive(ctx, id)
+		if cover != nil {
+			w.remove(ctx, covers, id, *cover)
+		}
 	}
 	return nil
+}
+
+// autoCover stores the picture in the middle of a video, for a cover until its KOL gives one (rule 33), and returns its name: nil
+// if he has already, or if there is no such picture, which says nothing against the video.
+func (w *Worker) autoCover(ctx context.Context, j job, middle float64) (*string, error) {
+	given, err := w.st.names(ctx, covers, []uint64{j.id})
+	if err != nil || given[j.id] != "" {
+		return nil, err
+	}
+	webps, err := w.webps(w.original(j), 1, func(dir string) error {
+		return w.box.frame(ctx, w.original(j), filepath.Join(dir, webpName(0)), middle, coverThumb)
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		slog.Info("no picture in the middle of the video, it has no cover", "video_id", j.id, "err", err.Error())
+		return nil, nil
+	}
+	key, err := w.putNew(ctx, covers, j.id, webps[0])
+	return &key, err
 }
 
 // encodePost runs ffmpeg on the film of a post, stores the faststart mp4 and its poster and writes their name into the
@@ -527,10 +556,10 @@ func (w *Worker) uncountStart(j job, starts int) {
 }
 
 // maxPlaylist and maxPicture bound what is read into memory (a playlist also goes to the database): 4h of
-// 2s segments is under 1MB, and a webp of at most 2048x2048 stays well under 16MB.
+// 2s segments is under 1MB, and a webp of at most 2048x16383, made from at most 20MB, stays well under 32MB.
 const (
 	maxPlaylist = 4 << 20
-	maxPicture  = 16 << 20
+	maxPicture  = 32 << 20
 )
 
 // readOutput and putOutput read what a sandboxed tool wrote, refusing anything but a plain file.

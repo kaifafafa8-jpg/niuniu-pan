@@ -103,8 +103,13 @@ func stamp(p *post.Post) string { return hex.EncodeToString(p.Stamp(*p.SentAt)) 
 // item is a post as a reviewer sees it. Everything from Stamp on is only of one that he is to judge, but for Refusal.
 type item struct {
 	ID           string            `json:"id"`
+	Kind         post.Kind         `json:"kind"`
+	Media        post.Media        `json:"media"`
+	Price        *int              `json:"price"`
 	Kol          discover.KolBrief `json:"kol"`
 	Folder       string            `json:"folder"`
+	CoverURL     *string           `json:"cover_url"`
+	Day          *Day              `json:"day"`
 	Online       bool              `json:"online"`
 	Grade        *int              `json:"grade"`
 	PublishedAt  *time.Time        `json:"published_at"`
@@ -156,6 +161,7 @@ type video struct {
 	Status      int     `json:"status"`
 	DurationSec *uint32 `json:"duration_sec"`
 	CoverURL    *string `json:"cover_url"`
+	PictureURL  *string `json:"picture_url"`
 	Change      *string `json:"change"`
 	Reason      *string `json:"reason"`
 }
@@ -231,7 +237,9 @@ func (h *Handler) see(w http.ResponseWriter, r *http.Request, show func(*seen) (
 
 // item is version v of the post, with what is new in it since last, which is nil when there is nothing to compare it to.
 func (h *Handler) item(s *seen, v *post.Version, last *post.Verdict) item {
-	out := item{ID: id(s.ID), Kol: discover.Brief(h.URLs, s.KolID, s.KolName, s.AvatarKey), Folder: s.FolderName, Online: s.Online(), Grade: s.Grade,
+	first := s.First()
+	out := item{ID: id(s.ID), Kind: s.Kind, Media: s.FolderMedia, Price: s.Price, Kol: discover.Brief(h.URLs, s.KolID, s.KolName, s.AvatarKey), Folder: s.FolderName,
+		CoverURL: h.URLs.Folder(s.ID, s.FrontKey, first.ID, first.CoverKey), Day: s.day, Online: s.Online(), Grade: s.Grade,
 		PublishedAt: s.PublishedAt, DownReason: s.DownReason, Saves: s.saves, WaitingSince: s.SentAt, Text: v.Text, Pictures: []picture{}, Videos: []video{}, VideosGone: []string{}}
 	switch kol, stopped := "kol", "stopped"; {
 	case s.Hidden:
@@ -260,7 +268,7 @@ func (h *Handler) item(s *seen, v *post.Version, last *post.Verdict) item {
 		out.Film = &film{*m.Video, m.Poster, file(0)}
 	}
 	for _, v := range s.videos {
-		out.Videos = append(out.Videos, video{id(v.ID), v.Title, v.Status, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), change(func(last *post.Verdict) bool {
+		out.Videos = append(out.Videos, video{id(v.ID), v.Title, v.Status, v.DurationSec, h.URLs.Cover(v.ID, v.CoverKey), h.URLs.Picture(v.ID, v.Picture), change(func(last *post.Verdict) bool {
 			return slices.ContainsFunc(last.Videos, func(was post.Seen) bool { return was.ID == v.ID })
 		}), v.Reason})
 	}
@@ -371,6 +379,8 @@ func (h *Handler) Undo(w http.ResponseWriter, r *http.Request) {
 
 type livePost struct {
 	ID          string    `json:"id"`
+	Kind        post.Kind `json:"kind"`
+	Price       *int      `json:"price"`
 	Kol         string    `json:"kol"`
 	Text        string    `json:"text"`
 	Folder      string    `json:"folder"`
@@ -389,7 +399,7 @@ func (h *Handler) Live(w http.ResponseWriter, r *http.Request) {
 	}
 	var rows []discover.FeedRow
 	if err == nil {
-		rows, err = h.Feed.Feed(r.Context(), 0, after, page.Limit+1)
+		rows, err = h.Feed.Feed(r.Context(), 0, 0, after, page.Limit+1)
 	}
 	var ids []uint64
 	for _, p := range rows {
@@ -397,18 +407,19 @@ func (h *Handler) Live(w http.ResponseWriter, r *http.Request) {
 	}
 	var saves map[uint64]int
 	if err == nil {
-		saves, err = h.Store.Saves(r.Context(), ids)
+		saves, err = Saves(r.Context(), h.Store.DB, ids)
 	}
 	httpx.Respond(w, r, http.StatusOK, httpx.Cut(rows, page,
-		func(p discover.FeedRow) []string { return httpx.TimeCursor(p.RankAt, p.ID) },
+		func(p discover.FeedRow) []string { return httpx.TimeCursor(*p.RankAt, p.ID) },
 		func(p discover.FeedRow) livePost {
-			return livePost{id(p.ID), p.KolName, p.Text, p.FolderName, p.PublishedAt, p.Grade, saves[p.ID]}
+			return livePost{id(p.ID), p.Kind, p.Price, p.KolName, p.Text, p.FolderName, p.PublishedAt, p.Grade, saves[p.ID]}
 		}), err)
 }
 
 type pastVerdict struct {
 	ID     string    `json:"id"`
 	PostID *string   `json:"post_id"`
+	Kind   post.Kind `json:"kind"`
 	At     time.Time `json:"at"`
 	By     string    `json:"by"`
 	Kol    string    `json:"kol"`
@@ -441,7 +452,7 @@ func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
 		rows, err = h.Store.History(r.Context(), strings.TrimSpace(r.URL.Query().Get("q")), grade, before, page.Limit+1)
 	}
 	httpx.Respond(w, r, http.StatusOK, httpx.Cut(rows, page, func(v *historyRow) []string { return []string{id(v.ID)} }, func(v *historyRow) pastVerdict {
-		out := pastVerdict{ID: id(v.ID), At: v.At, By: v.By, Kol: v.Kol, Text: v.Text, Folder: v.Folder, Action: v.Action, Label: v.Label, Video: v.Video, Grade: v.Grade, Reason: v.Reason}
+		out := pastVerdict{ID: id(v.ID), Kind: v.Kind, At: v.At, By: v.By, Kol: v.Kol, Text: v.Text, Folder: v.Folder, Action: v.Action, Label: v.Label, Video: v.Video, Grade: v.Grade, Reason: v.Reason}
 		if v.PostID != nil {
 			postID := id(*v.PostID)
 			out.PostID = &postID

@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Post } from './api'
+import { action } from './action'
+import { isOwned, type Post } from './api'
 import Avatar from './Avatar.vue'
 import Clamp from './Clamp.vue'
 import FeedVideo from './FeedVideo.vue'
 import FollowButton from './FollowButton.vue'
 import { openKol } from './router'
-import { getFolder } from './shell'
 import { when } from './ui'
 import { openImages, openVideo } from './viewer'
 
-// own: on the KOL's own page, which has one 关注 at its top and is where the avatar would lead. Only there
-// does a pinned post stand out of the order of time, so only there it says why.
-const props = defineProps<{ post: Post; active: boolean; own?: boolean }>()
+// own: on the KOL's own page, which has one 关注 at its top and is where the avatar would lead. pins: in a list where a
+// pinned post stands out of the order of time, so it says why.
+const props = defineProps<{ post: Post; active: boolean; own?: boolean; pins?: boolean }>()
 const strip = ref<HTMLElement>()
 
 // What the platform says of this post. Drawn here and not an emoji: that looks different on every phone, and has colours
@@ -22,6 +22,7 @@ const badges = new Map(Object.entries({
   top: { text: '顶级', icon: ['M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z'] },
 }))
 const badge = computed(() => badges.get(props.post.badge ?? '')) // one that this page does not know yet is not shown
+const button = computed(() => action(props.post, props.own))
 const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_sizes[i].height
 </script>
 
@@ -35,7 +36,7 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
           <time class="when muted">{{ when(post.published_at) }}</time>
         </div>
         <FollowButton v-if="!own" :kol="post.kol" />
-        <span v-else-if="post.pinned" class="pinned">置顶</span>
+        <span v-else-if="pins && post.pinned" class="pinned">置顶</span>
       </header>
       <Clamp v-if="post.text" :text="post.text" />
     </div>
@@ -44,13 +45,18 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
     <div v-if="post.media_type === 1" ref="strip" class="strip" :class="{ one: post.image_urls.length === 1 }">
       <img
         v-for="(url, i) in post.image_small_urls" :key="url" v-picture="url" :alt="`图片 ${i + 1}`" role="button"
-        :style="{ '--ratio': ratio(i) }" @click="openImages(post, i, strip!)"
+        :style="{ '--ratio': ratio(i) }" @click="openImages(post, i, strip!, own)"
       />
     </div>
-    <FeedVideo v-else-if="post.media_type === 2" class="film" :style="{ '--ratio': ratio(0) }" :post="post" :active="active" @open="openVideo(post, $event)" />
+    <FeedVideo v-else-if="post.media_type === 2" class="film" :style="{ '--ratio': ratio(0) }" :post="post" :active="active" @open="openVideo(post, $event, own)" />
 
     <p v-if="badge" class="badge" :class="post.badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in badge.icon" :key="d" :d="d" /></svg>{{ badge.text }}</p>
-    <button class="primary get" @click="getFolder(post.id)">获得资源</button>
+    <p v-if="post.media" class="offer">
+      {{ post.count }} {{ post.media === 'picture' ? '张图片' : '个视频' }}
+      <span v-if="isOwned(post)">{{ post.price ? '已购买' : '已保存' }}</span>
+      <span v-else-if="post.price">售价 <b>¥{{ post.price }}</b></span>
+    </p>
+    <button v-if="button" class="get" :data-look="button.look" @click="button.go">{{ button.text }}</button>
   </article>
 </template>
 
@@ -95,5 +101,15 @@ const ratio = (i: number) => props.post.media_sizes[i].width / props.post.media_
 .badge.hang { --ground: #ffe5d6; --words: #a8330f; --icon: #ee4d1a; }
 .badge.hang path + path { fill: #ffc53d; }
 .badge.top { --ground: #e6effb; --words: #1757ac; --icon: #2b74d8; }
-.get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; }
+/* What is in the folder, right above its button. */
+.offer { grid-column: 2; margin-top: 12px; padding-right: var(--side); font-size: 15px; line-height: 22px; font-variant-numeric: tabular-nums; }
+.offer span::before { content: ''; display: inline-block; width: 1px; height: 13px; margin: 0 10px 0 6px; background: #b8b5aa; vertical-align: -1px; }
+.offer b { font-size: 17px; }
+.offer + .get { margin-top: 8px; }
+/* Black gives, blue costs money, and an outline only leads to another page. The same in the viewers (App.vue). */
+.get { grid-column: 2; margin: 12px var(--side) 0 0; height: 40px; border-color: var(--ink); }
+.get[data-look='get'] { background: var(--ink); color: var(--paper); }
+.get[data-look='get']:active { background: #000; }
+.get[data-look='pay'] { background: var(--pay); border-color: var(--pay); color: #fff; }
+.get[data-look='pay']:active { filter: brightness(.85); }
 </style>

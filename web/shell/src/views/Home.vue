@@ -1,12 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { folderIcon, tab, type Tab } from '../ui'
+import { ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { folderIcon, justBought, justSaved, tab, visit, type Tab } from '../ui'
 import Discover from './Discover.vue'
 import Drive from './Drive.vue'
 import Me from './Me.vue'
 
 // 发现 is showing a page that covers the tab bar, like a folder does here.
 const covered = ref(false)
+
+// 立即查看 and 查看资源. Not before what is open in 发现 has closed: its entries in the history lie above those from here.
+const route = useRoute()
+const router = useRouter()
+watch([justSaved, justBought, covered, () => route.fullPath], () => {
+  const open = covered.value || route.name === 'save' || route.query.sheet
+  if (open || (!justSaved.value && !justBought.value) || route.path === `/bought/${justBought.value?.kid}`) return
+  // Level by level: a page may lie over the folders of a KOL, and those over the tabs.
+  if (route.path !== '/') history.state?.back ? router.back() : router.replace('/')
+  else if (justBought.value) router.push(`/bought/${justBought.value.kid}`)
+})
 
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'discover', label: '发现', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm3.5 5.5-2 5-5 2 2-5 5-2Z' },
@@ -17,7 +29,7 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
 
 <template>
   <!-- The three tabs stay mounted; a hidden one keeps its state and scroll position. -->
-  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover', covered }" />
+  <Discover v-model:covered="covered" class="layer" :class="{ away: tab !== 'discover' && !(visit && covered), covered, over: visit && covered }" />
   <Drive class="layer pane" :class="{ off: tab !== 'drive' }" />
   <Me class="layer pane" :class="{ off: tab !== 'me' }" />
 
@@ -28,9 +40,9 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
     </button>
   </nav>
 
-  <RouterView v-slot="{ Component, route }">
+  <RouterView v-slot="{ Component }">
     <Transition name="sheet"><component :is="Component" v-if="route.name === 'save'" :key="String(route.params.id)" /></Transition>
-    <component :is="Component" v-if="Component && route.name !== 'save'" :key="String(route.params.fid)" />
+    <component :is="Component" v-if="Component && route.name !== 'save'" :key="String(route.params.kid ?? route.params.fid)" />
   </RouterView>
 </template>
 
@@ -39,6 +51,8 @@ const tabs: { id: Tab; label: string; icon: string }[] = [
 .pane.off { visibility: hidden; }
 /* Off the screen, not only invisible: a video in the iframe cannot tell that it is invisible. */
 .away { visibility: hidden; transform: translateX(-200vw); }
+/* 查看主页: over the folders, under the sheets. */
+.layer.over { z-index: 30; }
 .head { padding: calc(var(--top) + 20px) 20px 12px; }
 
 .tabbar {

@@ -3,7 +3,6 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media"
+	"github.com/kaifafafa8-jpg/niuniu-pan/internal/media/mediatest"
 )
 
 // What ffmpeg 6 writes with periodic_rekey and no IV in the key info file.
@@ -257,19 +257,17 @@ func TestImageWebpsAcceptsWhitelist(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	heic, err := base64.StdEncoding.DecodeString(heicSample)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string][]byte{"heic": heic}
+	files := map[string][]byte{"heic": mediatest.HEIC()}
 	black := filepath.Join(dir, "black.v")
 	vips("black", black, "32", "32")
 	for _, ext := range []string{"jpg", "png", "webp"} {
 		p := filepath.Join(dir, "white."+ext)
 		vips("linear", black, p, "1", "255", "--uchar") // linear's float output would be saved per vips version
-		if files[ext], err = os.ReadFile(p); err != nil {
+		b, err := os.ReadFile(p)
+		if err != nil {
 			t.Fatal(err)
 		}
+		files[ext] = b
 	}
 	for ext, data := range files {
 		in, out := filepath.Join(dir, "in"), filepath.Join(dir, webpName(0))
@@ -286,17 +284,6 @@ func TestImageWebpsAcceptsWhitelist(t *testing.T) {
 		}
 	}
 }
-
-// heicSample is a 32x32 white heic (vips copy white.png white.heic[compression=hevc]).
-const heicSample = "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAaptZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAA" +
-	"AA5waXRtAAAAAAABAAAANGlsb2MAAAAAREAAAgABAAAAAAHOAAEAAAAAAAAAFwACAAAAAAHlAAEAAAAAAAAAvgAAADhpaW5mAAAA" +
-	"AAACAAAAFWluZmUCAAAAAAEAAGh2YzEAAAAAFWluZmUCAAABAAIAAEV4aWYAAAAA6WlwcnAAAADKaXBjbwAAAHZodmNDAQNwAAAA" +
-	"AAAAAAAAHvAA/P34+AAADwMgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQCEAAQAqQgEBA3AAAAMAkAAAAwAAAwAeoCCBBZbq" +
-	"5Ka5uAhoMCAAAAMAIAAAAwAhIgABAAZEAcFzwIkAAAAUaXNwZQAAAAAAAABAAAAAQAAAAChjbGFwAAAAIAAAAAEAAAAgAAAAAf//" +
-	"/+AAAAAC////4AAAAAIAAAAQcGl4aQAAAAADCAgIAAAAF2lwbWEAAAAAAAAAAQABBIECgwQAAAAaaXJlZgAAAAAAAAAOY2RzYwAC" +
-	"AAEAAQAAAN1tZGF0AAAAEygBrxOA+FDQp9Q/dMzsZilTV4AAAAAGRXhpZgAASUkqAAgAAAAGABIBAwABAAAAAQAAABoBBQABAAAA" +
-	"VgAAABsBBQABAAAAXgAAACgBAwABAAAAAgAAABMCAwABAAAAAQAAAGmHBAABAAAAZgAAAAAAAAA4YwAA6AMAADhjAADoAwAABgAA" +
-	"kAcABAAAADAyMTABkQcABAAAAAECAwAAoAcABAAAADAxMDABoAMAAQAAAP//AAACoAQAAQAAACAAAAADoAQAAQAAACAAAAAAAAAA"
 
 func TestImageMagic(t *testing.T) {
 	riff := func(kind string) string { return "RIFF\x10\x00\x00\x00" + kind }
@@ -359,7 +346,7 @@ func tinyTIFF(desc string) []byte {
 }
 
 // A cover fill enlarges the whole image before cropping, so a thin image is refused by the size it
-// would reach: 960*960*54 px fits in 50 million, 55 does not, in either orientation. Shrink-only
+// would reach: 960*960*54 px fits in 50 million, 55 does not, in either orientation. For a square that is 171 and 172. Shrink-only
 // thumbs never enlarge and take any shape.
 func TestCoverThumbRefusesThinImages(t *testing.T) {
 	for _, c := range []struct {
@@ -374,6 +361,8 @@ func TestCoverThumbRefusesThinImages(t *testing.T) {
 		{coverThumb, 100, 5500, true},
 		{coverThumb, 5500, 100, true}, // upright by EXIF it may be 100x5500
 		{coverThumb, 20000, 2, true},
+		{squareThumb, 100, 17100, false}, // 540*540*171
+		{squareThumb, 100, 17200, true},
 		{avatarThumb, 20000, 2, false},
 		{postImageThumb, 2, 20000, false},
 	} {

@@ -18,16 +18,16 @@ import (
 type scene struct {
 	*env
 	k kolAccount
-	// saver has saved the folders that the case tells him to save; fan follows the KOL from the start; guest did nothing.
+	// saver has saved or bought the folders that the case tells him to; fan follows the KOL from the start; guest did nothing.
 	saver, fan, guest account
-	before            [4]int // the figures of today when the scene began: all tests share them
+	before            map[string][5]int // see figures; none of it counts in today
 }
 
-func newScene(t *testing.T) *scene {
-	e := newEnv(t)
+func newScene(t *testing.T) *scene { return sceneIn(newEnv(t)) }
+
+func sceneIn(e *env) *scene {
 	s := &scene{env: e, k: e.newKol(), saver: e.createUser(), fan: e.createUser(), guest: e.createUser()}
 	s.follow(s.fan, s.k)
-	s.before = s.figures()
 	return s
 }
 
@@ -176,9 +176,9 @@ func (s *scene) deskSees(id string) string {
 }
 
 // usersSee is what the three users have of the post: the card in discover, with its badge ("no card": and nobody who has not
-// saved the folder can look into it); the saver's folder with its videos and "update" for 有更新 ("no folder" when it is not in
-// his 网盘); "dot" when the KOL has a red dot for the fan. E.g. "card=a top folder=v1,v2 update dot". It opens nothing, so
-// looking changes nothing.
+// got the folder can look into it); the saver's folder with its videos and "update" for 有更新 ("no folder" when it is not in
+// his 网盘), or what 已购买 says of that of a paid post, see bought; "dot" when the KOL has a red dot for the fan. E.g. "card=a
+// top folder=v1,v2 update dot". It opens nothing, so looking changes nothing.
 func (s *scene) usersSee(id string) string {
 	s.t.Helper()
 	words := []string{"no card"}
@@ -190,16 +190,23 @@ func (s *scene) usersSee(id string) string {
 			}
 		}
 	}
-	if shown := words[0] != "no card"; shown != (s.recommended(id) == id) {
-		s.t.Fatalf("post %s is on the KOL's page: %v, but not so in 推荐", id, shown)
+	shown, grade, kind := words[0] != "no card", s.text(`SELECT grade FROM posts WHERE id = ?`, id), s.kindOf(id)
+	if in := s.recommended(id) == id; in != (shown && grade != "3") {
+		s.t.Fatalf("post %s of grade %s is on the KOL's page: %v, in 推荐: %v", id, grade, shown, in)
 	} else {
 		want := http.StatusNotFound
-		if shown {
+		if shown && kind != post.Plain {
 			want = http.StatusOK
 		}
-		s.must(call{method: "GET", path: "/api/v1/folders/" + id, token: s.guest.token}, want)
+		sheet := s.preview(s.guest, id, want)
+		if kind == post.Paid && shown && (len(sheet["videos"].([]any)) != 0 || sheet["bought"] != false) {
+			s.t.Fatalf("before he has paid: %v", sheet)
+		}
 	}
 	folder := "no folder"
+	if kind == post.Paid {
+		folder = s.bought(s.saver, id)
+	}
 	for _, f := range s.list(s.saver.token, "/api/v1/saves?limit=50") {
 		if f["folder_id"] != id {
 			continue
@@ -209,8 +216,8 @@ func (s *scene) usersSee(id string) string {
 		for _, v := range preview["videos"].([]any) {
 			titles = append(titles, v.(map[string]any)["title"].(string))
 		}
-		if f["video_count"] != float64(len(titles)) || preview["video_count"] != f["video_count"] {
-			s.t.Fatalf("folder %s has %v videos in the list, %v in the preview: %v", id, f["video_count"], preview["video_count"], titles)
+		if f["video_count"] != float64(len(titles)) || preview["count"] != f["video_count"] {
+			s.t.Fatalf("folder %s has %v videos in the list, %v in the preview: %v", id, f["video_count"], preview["count"], titles)
 		}
 		folder = "folder=" + strings.Join(titles, ",")
 		if f["has_update"] == true {
@@ -222,6 +229,37 @@ func (s *scene) usersSee(id string) string {
 		words = append(words, "dot")
 	}
 	return strings.Join(words, " ")
+}
+
+// kindOf reads the table: a KOL who is stopped cannot be asked.
+func (s *scene) kindOf(id string) post.Kind {
+	s.t.Helper()
+	return post.Kind(s.parseUint(s.text(`SELECT kind FROM posts WHERE id = ?`, id)))
+}
+
+// bought is what 已购买 says of the folder of a paid post: "bought=3 update", "bought, down" or "not bought".
+func (s *scene) bought(u account, id string) string {
+	s.t.Helper()
+	for _, f := range s.list(u.token, "/api/v1/purchases?limit=50") {
+		if f["folder_id"] != id {
+			continue
+		}
+		if f["down"] == true {
+			if f["cover_url"] != nil || f["count"] != 0.0 || f["has_update"] != false {
+				s.t.Fatalf("taken down, and still tells %v", f)
+			}
+			return "bought, down"
+		}
+		if sheet := s.preview(u, id, http.StatusOK); sheet["count"] != f["count"] || sheet["bought"] != true {
+			s.t.Fatalf("the list says %v, the sheet %v", f, sheet)
+		}
+		words := fmt.Sprint("bought=", f["count"])
+		if f["has_update"] == true {
+			words += " update"
+		}
+		return words
+	}
+	return "not bought"
 }
 
 // dot is whether the KOL has a red dot for somebody who follows him.
@@ -248,22 +286,57 @@ func (s *scene) publishedAt(id string) string {
 	return kol
 }
 
-func (s *scene) figures() (n [4]int) {
+// figures are those of the scene's reviewer today, by the kind of the post.
+func (s *scene) figures() map[string][5]int {
 	s.t.Helper()
-	for grade, count := range s.desk("GET", "/queue", nil, http.StatusOK)["today"].([]any) {
-		n[grade] = int(count.(float64))
-	}
-	return n
+	return byKind(s.desk("GET", "/queue", nil, http.StatusOK)["today"])
 }
 
-// today is what the scene has added to the figures of today: refusals, 顶级, 人上人, NPC.
+// byKind reads figures: 发帖, 不通过, 顶级, 人上人, NPC of each kind.
+func byKind(figures any) map[string][5]int {
+	out := map[string][5]int{}
+	for kind, numbers := range figures.(map[string]any) {
+		var n [5]int
+		for i, x := range numbers.([]any) {
+			n[i] = int(x.(float64))
+		}
+		out[kind] = n
+	}
+	return out
+}
+
+// inKinds writes figures: refusals, 顶级, 人上人, NPC of the resource posts, then those of the other kinds, if there are any. What
+// is in 发帖 alone, because it waits, follows as +n. E.g. "0 0 1 0 +1 paid 1 0 0 0".
+func inKinds(figures map[string][5]int) string {
+	var words []string
+	for _, kind := range []string{"resource", "plain", "paid"} {
+		n := figures[kind]
+		if kind != "resource" {
+			if n == [5]int{} {
+				continue
+			}
+			words = append(words, kind)
+		}
+		words = append(words, fmt.Sprint(n[1], n[2], n[3], n[4]))
+		if waiting := n[0] - n[1] - n[2] - n[3] - n[4]; waiting != 0 {
+			words = append(words, fmt.Sprintf("+%d", waiting))
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// today is what the reviewer of the scene has judged today, see inKinds.
 func (s *scene) today() string {
 	s.t.Helper()
 	n := s.figures()
-	for i := range n {
-		n[i] -= s.before[i]
+	for kind, before := range s.before {
+		now := n[kind]
+		for i := range now {
+			now[i] -= before[i]
+		}
+		n[kind] = now
 	}
-	return fmt.Sprintf("%d %d %d %d", n[0], n[1], n[2], n[3])
+	return inKinds(n)
 }
 
 // records are the verdicts on the KOL's posts in 已审记录, the oldest first: "judge=3", "judge=0(画质差)", "down(侵权)", "back",

@@ -19,7 +19,7 @@ import type { Item, Verdict } from '../types'
 import ItemView from './ItemView.vue'
 
 const same = (e: unknown, ...codes: string[]) => e instanceof ApiError && codes.includes(e.code)
-const name = (i: Item) => `${i.kol.name}：${i.text?.trim().replace(/^(.{14}).+/s, '$1…') || i.folder}`
+const name = (i: Item) => `${i.kol.name}：${i.text?.trim().replace(/^(.{14}).+/s, '$1…') || i.folder || '（没有正文）'}`
 
 const item = shallowRef<Item>()
 const marks = shallowRef<Verdict['videos']>({}) // what this reviewer had said about its videos, when it comes back

@@ -1,10 +1,10 @@
 import PhotoSwipe from 'photoswipe'
 import 'photoswipe/style.css'
-import { shallowRef, watch } from 'vue'
+import { shallowRef, watch, watchEffect } from 'vue'
 import { decrypted } from '../../picture'
 import { router } from './router'
+import { action } from './action'
 import type { Post } from './api'
-import { getFolder } from './shell'
 
 // A picture or a video over the whole screen. Each is one history entry: the phone's back key, the
 // swipe back and ✕ all close it and leave the feed where it was.
@@ -12,15 +12,17 @@ const isOpen = () => router.currentRoute.value.query.view !== undefined
 const open = () => router.push({ query: { view: 1 } })
 export const close = () => isOpen() && router.back()
 
-export const video = shallowRef<{ post: Post; at: number } | null>(null)
-export function openVideo(post: Post, at: number) {
-  video.value = { post, at }
+// own: on the page of the KOL.
+export const video = shallowRef<{ post: Post; at: number; own?: boolean } | null>(null)
+export function openVideo(post: Post, at: number, own?: boolean) {
+  video.value = { post, at, own }
   open()
 }
 
 // PhotoSwipe does the gestures: swipe, pinch, double tap, pull down to close.
 let pictures: PhotoSwipe | null = null
-export function openImages(post: Post, index: number, strip: HTMLElement) {
+export function openImages(post: Post, index: number, strip: HTMLElement, own?: boolean) {
+  const button = () => action(post, own)
   const thumb = (i: number) => strip.children[i] as HTMLImageElement
   const p = (pictures = new PhotoSwipe({
     dataSource: post.media_sizes.map(({ width, height }) => ({ type: 'image', width, height })),
@@ -28,9 +30,9 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
     bgOpacity: 1,
     zoom: false,
     tapAction: 'close',
-    // The ground under 获得资源, kept free of the picture. Not on a phone held sideways, where it would take a quarter of
+    // The ground under the button, kept free of the picture. Not on a phone held sideways, where it would take a quarter of
     // the height.
-    paddingFn: ({ y }) => ({ top: 0, bottom: y > 480 ? 92 : 0, left: 0, right: 0 }),
+    paddingFn: ({ y }) => ({ top: 0, bottom: y > 480 && button() ? 92 : 0, left: 0, right: 0 }),
     // A long screenshot opens at the width of the screen and scrolls; whole, it would be a thin line.
     initialZoomLevel: z => (z.elementSize!.y / z.elementSize!.x > 2.6 ? z.fill : z.fit),
     closeSVG: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>',
@@ -61,8 +63,14 @@ export function openImages(post: Post, index: number, strip: HTMLElement) {
       // A small picture is better than none.
       async () => ((await small) ? content.onLoaded() : content.onError()))
   })
-  p.on('uiRegister', () => p.ui!.registerElement({
-    name: 'get', appendTo: 'root', isButton: true, html: '获得资源', onClick: () => getFolder(post.id),
+  p.on('uiRegister', () => button() && p.ui!.registerElement({
+    name: 'get', appendTo: 'root', isButton: true, onClick: () => void button()!.go(),
+    // It may be saved or bought while it is open here.
+    onInit: el => p.on('destroy', watchEffect(() => {
+      const { text, look } = button()!
+      el.textContent = text
+      el.dataset.look = look
+    })),
   }))
   p.on('initialZoomPan', ({ slide }) => {
     if (slide.bounds.center.y < 0) slide.pan.y = slide.bounds.min.y

@@ -37,6 +37,27 @@ window.__SAMPLES__ = (function () {
   const long = n => Array.from({ length: n }, (_, i) => i)
   const numbered = (name, n, unit = '集') => long(n).map(i => `${name} 第${i + 1}${unit}`)
 
+  // Online when the demo is opened. grade: what it was given. sold: how many bought it.
+  const paid = (kol, hours, grade, price, folder, more) => ({ kind: 'paid', kol, hours, grade, price, folder, ...more })
+  const plain = (kol, hours, grade, text, images) => ({ kind: 'plain', kol, hours, grade, text, images })
+  const out = [
+    paid('travel', 760, 2, 68, '自驾路线图 带坐标', { sold: 41, text: '三条走过两遍以上的路线，每一张都标了坐标和加油站。', images: 'desert17', pictures: 'desert17 back13 mountain5 desert14' }),
+    paid('sea', 500, 3, 29, '潜水入门 12 课', { sold: 63, titles: numbered('潜水入门', 12, '课'), text: '从怕水到能下十八米，十二节课。\n没有装备也能先看，看完再决定要不要买。', images: 'turtle17 reef13' }),
+    paid('cook', 240, 2, 99, '面馆二十年：全部配方', { sold: 208, titles: numbered('配方', 26, '道'), text: '二十年面馆，二十六道面，配方精确到克。\n关店之前，都写在这里了。', images: 'noodle1 noodle13 noodle4' }),
+    paid('sea', 160, 2, 50, '深海 4K 原片 第一辑', { sold: 97, titles: ['4K 原片 01 光照不到的地方', '4K 原片 02 发光的鱼', '4K 原片 03 水母群', '4K 原片 04 海沟', '4K 原片 05 夜潜', '4K 原片 06 沙丁鱼风暴', '4K 原片 07 珊瑚产卵', '4K 原片 08 蝠鲼'], text: '四十个小时的素材，挑出最好的，没有解说、没有水印。\n买过的人，后面加的也都能看。', images: 'jelly13 turtle11 reef10' }),
+    paid('photo', 52, 2, 39, '街头胶片原片', { sold: 35, text: '二十卷里挑出来的八张，扫描原片，没有裁切。', images: 'skyline7 train7', pictures: 'skyline7 train14 train7 camera1 camera8 camera15 skyline15 temple14' }),
+    paid('sea', 34, 1, 19, '水母高清壁纸', { sold: 122, text: '水母和它的邻居，一共九张，适合当手机壁纸。\n原图尺寸，没有水印。', images: 'jelly16', pictures: 'jelly13 jelly16 jelly5 jelly8 turtle7 turtle11 turtle17 reef10 reef13' }),
+    plain('sea', 29, 3, '今天的海况不好，船没有出去。\n大家问的那支片子，下周一定补上。'),
+    paid('excel', 27, 3, 128, 'Excel 全套模板课', { sold: 12, titles: numbered('模板课', 16, '课'), text: '十六套直接能用的模板，一套一节课。' }),
+    plain('sea', 13, 2, '拍到了一只刚上岸的海龟。\n它在沙滩上待了四十分钟，我们也在旁边蹲了四十分钟。', 'turtle11 turtle17 turtle7'),
+    paid('travel', 11, 1, 66, '雪山和沙漠 12 张原图', { sold: 18, text: '三十天里最好的十二个瞬间，全部是原图。\n可以打印到一米宽。', images: 'snow9 desert16 milky8', pictures: 'snow9 desert16 milky8 mountain5 mountain7 desert17 desert5 snow4 milky7 back13 back19 sunrise15' }),
+    plain('cat', 6.5, 3, '橘子今天又把杯子推下桌了。第四个。', 'cat5'),
+    plain('film', 3.4, 2, '今晚十点，更新《海上钢琴师》的最后一段。\n先放两张剧照，猜猜是哪一场戏。', 'piano1 theatre8'),
+    paid('film', 2.1, 2, 30, '《海上钢琴师》逐帧解说', { sold: 9, titles: numbered('逐帧解说', 6, '段'), text: '免费版讲故事，这一版讲镜头。\n六段，每段四十分钟，一帧一帧地讲。', clip: 'piano' }),
+    plain('sea', 1.2, 0, '想看完整版的加我微信，发红包就送。'),
+  ]
+  out.at(-1).reason = '有广告或联系方式'
+
   // hours: how long ago it was sent in. titles: the videos of the folder. covers: how many of them have one, from the first.
   const fresh = [
     { kol: 'show', hours: 9.2, folder: '长安十二时辰 逐集拆解', titles: numbered('长安十二时辰 拆解', 14), covers: 14,
@@ -60,6 +81,10 @@ window.__SAMPLES__ = (function () {
     { kol: 'anime', hours: 1.7, folder: '短片里的龙', titles: ['龙的骨架', '翅膀怎么动', '火和烟'], covers: 3, text: '《Sintel》里的那条龙，一共画了三遍。', images: 'shrine0 sakura4 snow10' },
     { kol: 'travel', hours: 1.2, folder: '一个人的无人公路', titles: numbered('无人公路', 16), covers: 16, text: '两千公里，没有一个红绿灯。', images: 'back13 desert17' },
     { kol: 'vinyl', hours: 0.8, folder: '钢琴独奏二十张', titles: numbered('钢琴独奏', 20, '期'), covers: 12, text: '夜里听，音量开小一点。', images: 'piano11 vinyl10 vinyl15 vinyl18 vinyl6' },
+    { kind: 'paid', kol: 'fit', hours: 7.1, price: 88, folder: '一对一动作纠正 20 例', titles: numbered('动作纠正', 20, '例'), covers: 20, text: '二十个真实的错误动作，一个一个拆。\n你做错的那一个，多半就在里面。', images: 'gym12 yoga15' },
+    { kind: 'plain', kol: 'travel', hours: 5.1, text: '到冰岛了。风大到站不稳，照片都是蹲着拍的。\n明天开始更新。', images: 'snow4 back19 mountain7' },
+    { kind: 'paid', kol: 'sea', hours: 2.9, price: 25, folder: '海底微距 9 张', pictures: 'reef13 reef10 jelly5 jelly8 turtle17 turtle7 turtle11 jelly13 jelly16', text: '九张微距，最小的那只只有米粒大。', images: 'reef10' },
+    { kind: 'plain', kol: 'sea', hours: 1.5, text: '问一下大家：下一辑想看珊瑚，还是想看鲸？\n留言我都会看。' },
     { kol: 'cat', hours: 0.4, folder: '六只猫的饭钱', titles: ['一个月花多少'], covers: 1, text: '有人问养六只猫一个月要多少钱。我记了一整年的账，全在这一集里。', images: 'cat10' },
   ]
 
@@ -88,5 +113,5 @@ window.__SAMPLES__ = (function () {
     { kol: 'travel', folder: '雪山脚下住一个月', titles: numbered('雪山脚下', 12), covers: 8, text: '不赶路的旅行。每天只做一件事：看山。', images: 'snow9 mountain7 back19 snow4 mountain5' },
     { kol: 'photo', folder: '拍陌生人的三个办法', titles: ['先笑', '先问', '先拍'], covers: 0, text: '街拍最难的不是技术，是开口。' },
   ]
-  return { fresh, changed, back, more }
+  return { out, fresh, changed, back, more }
 })()

@@ -9,12 +9,15 @@ import (
 	"time"
 )
 
-// Upload kinds: a video of a folder, a KOL's avatar, one file (slot) of a version of a post, or a video's cover.
+// Upload kinds: a video of a folder, a picture of a folder of pictures (which goes by the id of a video too), a KOL's avatar,
+// one file (slot) of a version of a post, a video's cover, or the cover of a folder, by the id of its post.
 const (
 	KindVideo   = "video"
+	KindPicture = "picture"
 	KindAvatar  = "avatar"
 	KindVersion = "version"
 	KindCover   = "cover"
+	KindFront   = "front"
 )
 
 // UploadClaims is what an upload token grants: one file of at most MaxBytes for one target, until Exp.

@@ -51,7 +51,7 @@ func TestAC06_SavedFolderShowsLatestKolNaming(t *testing.T) {
 	id, _ := e.published(k, "v")
 	e.save(u, id)
 	kol := map[string]any{"id": k.id, "name": "KOL " + k.account, "avatar_url": nil}
-	want := map[string]any{"folder_id": id, "name": "folder", "kol": kol, "saved_at": at(e.now), "video_count": 1.0,
+	want := map[string]any{"folder_id": id, "name": "folder", "cover_url": nil, "kol": kol, "saved_at": at(e.now), "video_count": 1.0,
 		"pinned": false, "has_update": false, "seen_at": at(e.now)}
 	if s := e.saved(u, id); fmt.Sprint(s) != fmt.Sprint(want) {
 		t.Fatalf("saved %v, want %v", s, want)
@@ -207,7 +207,7 @@ func TestAC51_FolderShownBeforeSaving(t *testing.T) {
 	notReady := e.addVideo(k, id, "in the works", post.VideoProcessing)
 	e.kolDo(k, "PUT", "/posts/"+id+"/video-order", map[string]any{"video_ids": append([]string{notReady}, order...)}, http.StatusNoContent)
 	sheet := e.preview(u, id, http.StatusOK)
-	if kol := sheet["kol"].(map[string]any); kol["id"] != k.id || kol["name"] != "KOL "+k.account || sheet["video_count"] != 21.0 {
+	if kol := sheet["kol"].(map[string]any); kol["id"] != k.id || kol["name"] != "KOL "+k.account || sheet["price"] != nil || sheet["bought"] != false || sheet["count"] != 21.0 {
 		t.Fatalf("sheet = %v", sheet)
 	}
 	var shown []string
@@ -246,12 +246,14 @@ func TestRule_FolderPreview(t *testing.T) {
 			expectErr(t, st, out, http.StatusNotFound, "NOT_FOUND")
 		}
 	}
-	never(other, draft, waiting, refused, "999999999", "0")
+	plain := e.plainPost(k, "text")
+	e.pass(k, plain)
+	never(other, draft, waiting, refused, plain, "999999999", "0")
 	e.preview(other, "abc", http.StatusNotFound)
 
 	e.hide(k, id, true)
 	never(other, id)
-	if sheet := e.preview(saver, id, http.StatusOK); sheet["video_count"] != 2.0 {
+	if sheet := e.preview(saver, id, http.StatusOK); sheet["count"] != 2.0 {
 		t.Fatalf("a saver of a hidden post sees %v", sheet)
 	}
 	if s := e.saved(saver, id); s["has_update"] != true || s["seen_at"] != at(e.now.Add(-time.Minute)) {
@@ -263,10 +265,27 @@ func TestRule_FolderPreview(t *testing.T) {
 	never(other, id)
 	never(saver, id)
 
+	// A paid one shows what is in it only by its number, and once it is hidden only to those who have bought it.
+	paid, _ := e.onSale(k, "v", "w")
+	for u, bought := range map[account]bool{other: false, saver: true} {
+		if bought {
+			e.buy(u, paid)
+		}
+		if sheet := e.preview(u, paid, http.StatusOK); sheet["count"] != 2.0 || sheet["price"] != 50.0 || sheet["bought"] != bought || len(sheet["videos"].([]any)) != 0 {
+			t.Fatalf("bought: %v, the sheet %v", bought, sheet)
+		}
+	}
+	e.hide(k, paid, true)
+	never(other, paid)
+	e.preview(saver, paid, http.StatusOK)
+	e.takeDown(paid)
+	never(other, paid)
+	never(saver, paid)
+
 	// A folder that lost its videos is still there.
 	empty, videos := e.published(k, "v")
 	e.kolDo(k, "DELETE", "/videos/"+videos[0], nil, http.StatusNoContent)
-	if sheet := e.preview(other, empty, http.StatusOK); sheet["video_count"] != 0.0 || len(sheet["videos"].([]any)) != 0 {
+	if sheet := e.preview(other, empty, http.StatusOK); sheet["count"] != 0.0 || len(sheet["videos"].([]any)) != 0 {
 		t.Fatalf("empty folder = %v", sheet)
 	}
 	e.save(other, empty)
@@ -447,16 +466,28 @@ func TestRule_Pagination(t *testing.T) {
 		}
 	}
 	e.exec(`UPDATE videos SET position = 0 WHERE post_id = ? AND title IN ('a', 'b', 'c')`, posts[0]) // as before v1.5: the id decides
+	seller := e.newKol()
+	var paid, files []string
+	for i := range 5 {
+		id, vs := e.onSale(seller, "a", "b", "c", "d", "e")
+		e.buy(u, id)
+		paid, files = append([]string{id}, paid...), vs
+		if i%2 == 1 {
+			e.now = e.now.Add(time.Second)
+		}
+	}
+	e.exec(`UPDATE posts SET shelf = 1 WHERE id IN (?, ?, ?)`, paid[2], paid[3], paid[4])
 	rows := func(from string) string {
 		return e.text(`SELECT /*+ SET_VAR(group_concat_max_len = 1000000) */ GROUP_CONCAT(id ORDER BY id DESC) FROM ` + from)
 	}
 	const tooLate, tooEarly = "253402300800000000", "-1" // 10000-01-01 and before 1970: no DATETIME holds them, and the driver would fail
-	const byID, byPlace, byTime, byPin = "id", "place and id", "time and id", "pin, time and id"
+	const byID, byPlace, byTime, byPin, byShelf = "id", "place and id", "time and id", "pin, time and id", "shelf and id"
 	wrong := map[string][]string{
 		byID:    {"x", "-1", "1 1"},
 		byPlace: {"1", "x 1", "1 x", "4294967296 1", "1 1 1"},
 		byTime:  {"1", "x 1", "1 x", tooLate + " 1", tooEarly + " 1", "1 1 1"},
 		byPin:   {"1 1", "x 1 1", "1 1 x", "-1 1 1", "0 " + tooLate + " 1", "0 " + tooEarly + " 1"},
+		byShelf: {"1", "x 1", "1 x", "-1 1", "1 1 1"},
 	}
 	for _, c := range []struct {
 		call
@@ -464,7 +495,11 @@ func TestRule_Pagination(t *testing.T) {
 	}{
 		{call{path: "/api/v1/saves", token: u.token}, "folder_id", strings.Join(posts, ","), byTime},
 		{call{path: "/api/v1/saves/" + posts[0] + "/videos", token: u.token}, "id", strings.Join(videos, ","), byPlace},
+		{call{path: "/api/v1/purchases", token: u.token}, "folder_id", strings.Join(paid, ","), byTime},
+		{call{path: "/api/v1/purchases/" + paid[0] + "/videos", token: u.token}, "id", strings.Join(files, ","), byPlace},
 		{call{path: "/api/v1/feed?kol_id=" + k.id, host: findHost}, "id", strings.Join(posts, ","), byPin},
+		{call{path: "/api/v1/feed?kind=resource&kol_id=" + k.id, host: findHost}, "id", strings.Join(posts, ","), byPin},
+		{call{path: "/api/v1/feed?kind=paid&kol_id=" + seller.id, host: findHost}, "id", strings.Join(paid, ","), byShelf},
 		{call{path: "/api/v1/feed?following=1", host: findHost, token: discover}, "id", strings.Join(posts, ","), byTime},
 		{call{path: "/api/v1/kol/posts?list=published", token: k.token}, "id", strings.Join(posts, ","), byTime},
 		{call{path: "/api/v1/kol/posts?list=draft", token: k.token}, "id", strings.Join(drafts, ","), byTime},

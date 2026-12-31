@@ -5,14 +5,15 @@ import { ApiError, call, errorText, type Video } from '../api'
 import { retry } from '../connect'
 import Cover from '../Cover.vue'
 import Sheet from '../Sheet.vue'
-import { back, justSaved, tab } from '../ui'
+import { owned, toDrive } from '../ui'
 
-// What 获得资源 opens. It belongs to the shell: only this page may save, and only by a tap of the user here.
+// What 获取资源 opens. It belongs to the shell: only this page may save, and only by a tap of the user here.
 const props = defineProps<{ id: string }>()
 const router = useRouter()
-const close = () => back(router, '/')
+// Back to the page below: 发现, or that of a KOL over the folders bought from him.
+const close = () => (history.state?.back ? router.back() : router.replace('/'))
 
-type Folder = { kol: { name: string }; video_count: number; videos: Video[] }
+type Folder = { kol: { name: string }; count: number; videos: Video[] }
 const folder = ref<Folder>()
 const error = ref('')
 const gone = ref(false)
@@ -44,13 +45,13 @@ async function save() {
     step.value = 'idle'
     return fail(e, '保存失败，请重试')
   }
+  owned.value = { fid: props.id, on: true }
   step.value = 'saved'
   await wait(STEP)
   step.value = 'view'
 }
 function view() {
-  justSaved.value = props.id
-  tab.value = 'drive'
+  toDrive({ saved: props.id })
   close()
 }
 const tap = () => (step.value === 'idle' ? save() : view())
@@ -59,11 +60,11 @@ const tap = () => (step.value === 'idle' ? save() : view())
 <template>
   <Sheet @close="close">
     <template v-if="folder">
-      <h2>{{ folder.kol.name }} 给你分享了 {{ folder.video_count }} 个视频</h2>
+      <h2>{{ folder.kol.name }} 给你分享了 {{ folder.count }} 个视频</h2>
       <p class="muted">保存后，即可观看</p>
       <ul class="shelf">
         <li v-for="v in folder.videos" :key="v.id"><Cover :video="v" still /><p class="title">{{ v.title }}</p></li>
-        <li v-if="folder.video_count > folder.videos.length" class="rest muted">还有 {{ folder.video_count - folder.videos.length }} 个</li>
+        <li v-if="folder.count > folder.videos.length" class="rest muted">还有 {{ folder.count - folder.videos.length }} 个</li>
       </ul>
     </template>
     <div v-else class="hollow">

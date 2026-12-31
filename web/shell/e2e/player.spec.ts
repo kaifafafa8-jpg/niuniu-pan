@@ -228,7 +228,7 @@ test('AC37_从地址直接打开播放页_返回仍逐级退回', async ({ page,
 
 test('AC37_后退和返回逐级退回_换过视频也一样', async ({ page, api }) => {
   api.folders = [series()]
-  const player = page.locator('.player'), files = page.locator('.sub'), folders = page.locator('.rows')
+  const player = page.locator('.player'), files = page.locator('.sub'), folders = page.locator('.albums')
   const ways = [() => page.goBack(), () => page.locator('.back').last().click()]
   await openPlayer(page, api.folders[0])
   for (const leave of ways) {

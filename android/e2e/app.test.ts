@@ -19,7 +19,7 @@ const home = async (page: Page) => {
 }
 async function player(page: Page, title: string) {
   await page.tap('.tabbar button', '网盘')
-  await page.tap('.rows *', '试用视频')
+  await page.tap('.albums *', '试用视频')
   await page.tap('.cards *', title)
   await until('播放页', () => page.run(`!!document.querySelector('.player video')`))
   await moving(page)

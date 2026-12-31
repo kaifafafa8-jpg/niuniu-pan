@@ -126,6 +126,7 @@ class Trial : Application() {
         return when ("$method $path") {
             "GET /me" -> json(me(id))
             "GET /saves" -> items(JSONObject().put("folder_id", "1").put("name", "试用视频").put("video_count", 2).put("pinned", false).put("has_update", false).put("seen_at", "2026-01-02T00:00:00Z"))
+            "GET /purchases" -> items()
             "GET /saves/1/videos" -> items(video("1", "横的视频"), video("2", "竖的视频"))
             "GET /videos/1/play", "GET /videos/2/play" -> json(
                 JSONObject().put("url", "https://localhost:$port/api/v1/hls/${path.split('/')[2]}.m3u8").put("expires_at", "2030-01-01T00:00:00Z"),

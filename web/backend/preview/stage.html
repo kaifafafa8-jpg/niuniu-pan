@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>牛牛网盘 三个后台（演示）</title>
+<title>牛牛网盘 付费帖和普通帖（演示）</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; font: 13px/1.5 -apple-system, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; }
@@ -18,10 +18,32 @@
   #said { order: 1; flex-basis: 100%; white-space: normal; color: #f2c9a8; }
   #said:empty { display: none; }
   iframe { flex: 1; min-height: 0; width: 100%; border: none; background: #faf9f5; }
-  iframe[hidden] { display: none; }
+  [hidden] { display: none !important; }
+  /* The user's phone, and beside it what can be made to happen to it. */
+  #phone { flex: 1; min-height: 0; display: flex; gap: 48px; justify-content: center; align-items: center; padding: 16px; overflow: auto; background: #e9e6dc; color: #1f1e1d; }
+  #phone .body { flex: none; display: flex; flex-direction: column; width: 391px; height: min(836px, 100%); min-height: 560px; border: 8px solid #1f1e1d; border-radius: 40px; background: #1f1e1d; }
+  #phone iframe { border-radius: 32px 32px 0 0; }
+  #phone .key { flex: none; height: 30px; border: none; background: none; color: #b8b5aa; font: inherit; cursor: pointer; }
+  #phone .key:hover { color: #fff; }
+  #phone aside { width: 400px; max-height: 100%; overflow-y: auto; }
+  #phone h2 { margin: 0 0 4px; font: 600 20px/1.4 ui-serif, 'Songti SC', 'Noto Serif CJK SC', serif; }
+  #phone p { margin: 0; color: #73726c; }
+  #phone aside button { display: block; width: 100%; margin-top: 10px; padding: 9px 14px; border: 1px solid #d5d1c4; border-radius: 8px; background: #faf9f5; color: #73726c; font: inherit; text-align: left; cursor: pointer; }
+  #phone aside button:hover { border-color: #1f1e1d; }
+  #phone aside b { display: block; color: #1f1e1d; font-size: 14px; }
+  #phone #came { min-height: 60px; margin-top: 14px; color: #a8330f; }
+  @media (max-width: 880px) {
+    #phone { flex-direction: column; justify-content: flex-start; gap: 20px; }
+    #phone .body { height: calc(100% - 12px); }
+    #phone aside { width: 100%; max-width: 480px; max-height: none; overflow: visible; }
+  }
 </style>
 </head>
 <body>
 <div id="bar"><span>演示</span><i></i></div>
+<div id="phone" hidden>
+  <div class="body"><button class="key" title="Android 手机的返回键">◁ 手机返回键</button></div>
+  <aside><h2>用户手机</h2><p>四个页面共用一份数据：KOL 后台发的帖子，审核后台通过后，这里就能看到、能买。下面几个按钮替别人做一件事。</p><div id="acts"></div><p id="came" role="status"></p></aside>
+</div>
 </body>
 </html>

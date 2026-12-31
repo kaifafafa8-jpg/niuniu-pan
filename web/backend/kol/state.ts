@@ -1,3 +1,5 @@
+import { gradeName } from '../shared/grades'
+import { some, thing } from '../shared/kinds'
 import { uploads } from '../shared/upload'
 import { latest, lists, tabs, type KolPost, type KolVideo, type Tab } from './types'
 
@@ -16,14 +18,17 @@ const own = (p: KolPost) => (latest(p).media_type === 2 ? '短片' : '图片')
 export function ofPost(p: KolPost): Line[] {
   const out: Line[] = p.list === 'rejected' ? [] : [{ text: lists[p.list], tone: p.list === 'waiting' ? 'wait' : undefined }]
   if (p.down_reason) out.push({ text: `已下架：${p.down_reason}`, tone: 'err' })
-  if (p.sent_at) return [...out, { text: underway(p) ? '处理中' : online(p) ? '修改待审核' : '排队中', tone: 'wait' }]
-  if (p.reason) out.push({ text: `${online(p) ? '修改' : ''}未通过：${p.reason}`, tone: 'err' })
-  if (p.own_failed) out.push({ text: `${own(p)}处理失败`, tone: 'err' })
-  if (online(p) && p.draft && !p.reason && !p.own_failed) out.push({ text: '有未提交的修改', tone: 'todo' })
+  if (p.sent_at) out.push({ text: underway(p) ? '处理中' : online(p) ? '修改待审核' : '排队中', tone: 'wait' })
+  else {
+    if (p.reason) out.push({ text: `${online(p) ? '修改' : ''}未通过：${p.reason}`, tone: 'err' })
+    if (p.own_failed) out.push({ text: `${own(p)}处理失败`, tone: 'err' })
+    if (online(p) && p.draft && !p.reason && !p.own_failed) out.push({ text: '有未提交的修改', tone: 'todo' })
+  }
+  if (p.grade) out.push({ text: `等级：${gradeName(p.grade)}` })
   return out
 }
 
-// The column 文件夹 speaks of the videos alone. tab: where on the page of the post they are.
+// The column 文件夹 speaks of the files alone. tab: where on the page of the post they are.
 export const tones: Record<Tab, Tone | undefined> = { live: undefined, todo: 'todo', waiting: 'wait', refused: 'err', failed: 'err' }
 export function ofVideos(p: KolPost): (Line & { tab: Tab })[] {
   const { uploading, processing, fresh, live, refused, failed } = p.videos
@@ -48,8 +53,8 @@ export function lacks(p: KolPost): string {
     const lost = own(p) === '短片' ? '短片' : `${image_small_urls.filter(url => !url).length} 张图片`
     return `${error ? `${error}。` : ''}${lost}没传${status === 1 ? '完' : '好'}，点“编辑”重新选。`
   }
-  if (p.uploading) return '有视频还没传完：传完它，或者删掉它，才能提交。'
-  return p.nothing ? '至少要有 1 个视频（红色的不算）。' : ''
+  if (p.uploading) return `有${thing(p.media)}还没传完：传完它，或者删掉它，才能提交。`
+  return p.nothing ? `至少要有 ${some(1, p.media)}（红色的不算）。` : ''
 }
 // There is something that he may send in, now or once nothing is missing. A post that was online once needs a change for it.
 export const unsent = (p: KolPost) => !p.sent_at && (!p.live || !p.nothing || p.uploading)

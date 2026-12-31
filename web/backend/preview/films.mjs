@@ -26,6 +26,18 @@ const font = '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'
 // It moves every ten seconds: every second would double the size.
 const clock = "%{eif\\:trunc(t/60)\\:d\\:2} 分 %{eif\\:trunc(mod(t\\,60)/10)*10\\:d\\:2} 秒"
 
+// What a worker takes out of the middle of it when the KOL gave no cover: as sharp there as his own would be.
+export async function still(name) {
+  const middle = films[name][0] / 2, photo = films[name][1].split(' ')[5]
+  mkdirSync(cache, { recursive: true })
+  const to = join(cache, `still-${name}-${films[name][0]}.webp`)
+  if (existsSync(to)) return to
+  const at = [middle / 60, middle % 60].map(n => String(Math.trunc(n)).padStart(2, '0'))
+  await ff(['-i', await original(photo), '-vf', `scale=960:540:force_original_aspect_ratio=increase,crop=960:540,drawtext=fontfile=${font}:text='${at[0]} 分 ${at[1]} 秒':fontcolor=white:fontsize=36:box=1:boxcolor=black@0.45:boxborderw=12:x=24:y=24`,
+    '-frames:v', '1', '-quality', '62', to])
+  return to
+}
+
 export async function film(name) {
   const seconds = films[name][0], photos = films[name][1].split(' ')
   mkdirSync(cache, { recursive: true })

@@ -13,7 +13,8 @@ import (
 const PictureType = "application/octet-stream"
 
 // Each key goes by an id that the transcoder, which seals the pictures, has at hand: AvatarKey opens every avatar of one
-// KOL, PostKey the images and posters of one post, CoverKey the covers of one video.
+// KOL, PostKey the images and posters of one post and the cover of its folder, CoverKey the covers of one video, or, in a folder
+// of pictures, one picture and its cover.
 func AvatarKey(master []byte, kolID uint64) []byte  { return pictureKey(master, "kol", kolID) }
 func PostKey(master []byte, postID uint64) []byte   { return pictureKey(master, "post", postID) }
 func CoverKey(master []byte, videoID uint64) []byte { return pictureKey(master, "video", videoID) }
@@ -70,6 +71,22 @@ func (s StaticURLs) Cover(videoID uint64, coverKey *string) *string {
 		return nil
 	}
 	return s.picture(CoverObject(videoID, *coverKey), CoverKey(s.ContentKey, videoID))
+}
+
+// Folder is the cover of a folder (rule 33): the KOL's own, else that of its first video, else nil.
+func (s StaticURLs) Folder(postID uint64, frontKey *string, first uint64, coverKey *string) *string {
+	if frontKey == nil {
+		return s.Cover(first, coverKey)
+	}
+	return s.picture(FrontObject(postID, *frontKey), PostKey(s.ContentKey, postID))
+}
+
+// Picture is one of a folder of pictures, nil while it has not arrived.
+func (s StaticURLs) Picture(videoID uint64, file *File) *string {
+	if file == nil {
+		return nil
+	}
+	return s.picture(PictureObject(videoID, file.Key), CoverKey(s.ContentKey, videoID))
 }
 
 // PostMedia are the addresses of a version's files, nil where a file has not arrived. Images and SmallImages go by the same

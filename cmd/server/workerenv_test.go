@@ -71,7 +71,7 @@ func workerAccount(t *testing.T) *mysql.Config {
 	for _, g := range grants {
 		queries = append(queries, `GRANT `+g[1]+` ON niuniu_test.`+g[2]+` TO `+workerName)
 	}
-	if len(grants) != 3 {
+	if len(grants) != 4 {
 		t.Fatalf("the README grants %v", grants)
 	}
 	for _, q := range queries {

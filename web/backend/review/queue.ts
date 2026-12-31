@@ -1,12 +1,12 @@
 import { computed, ref, shallowRef } from 'vue'
 import { api, getToken } from '../shared/client'
-import type { Item, Verdict } from './types'
+import type { Item, Tally, Verdict } from './types'
 
 // by: another reviewer has it on the screen. find: where Phone.vue finds the 发现 page.
 export type Waiting = { id: string; stamp: string; by: string | null }
-type Queue = { name: string; items: Waiting[]; today: number[]; find: string }
+type Queue = { name: string; items: Waiting[]; today: Tally; find: string }
 
-// What waits for a verdict, the longest waiting first, and how many verdicts all reviewers have given today. App.vue asks
+// What waits for a verdict, the longest waiting first, and what this reviewer has judged today. App.vue asks
 // for it every few seconds, the desk whenever something changes there.
 export const queue = shallowRef<Queue>()
 export const shown = ref<string>() // the post on the screen of the desk. The server tells it to the other reviewers.
@@ -65,10 +65,10 @@ document.addEventListener('visibilitychange', () => document.hidden && send())
 
 // Judged on this page, which the queue as it was read last does not know.
 const given = computed(() => (held.value ? [...away.value, held.value] : away.value))
-// Verdicts of today by their grade, 0 first, with those: what is gone from the queue on the screen is counted at once.
-export const today = computed(() => {
-  const n = [...(queue.value?.today ?? [0, 0, 0, 0])]
-  for (const { verdict } of given.value) n[verdict.grade]++
+// What was judged today with those: what is gone from the queue on the screen is counted at once.
+export const today = computed<Tally>(() => {
+  const n: Tally = structuredClone(queue.value?.today) ?? { resource: [0, 0, 0, 0, 0], plain: [0, 0, 0, 0, 0], paid: [0, 0, 0, 0, 0] }
+  for (const { item, verdict } of given.value) n[item.kind][0]++, n[item.kind][1 + verdict.grade]++
   return n
 })
 // What is left to judge.

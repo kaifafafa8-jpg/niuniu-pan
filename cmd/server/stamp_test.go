@@ -8,7 +8,7 @@ import (
 	"github.com/kaifafafa8-jpg/niuniu-pan/internal/post"
 )
 
-// submission is a post that is online and waits with an edit. In its folder there is a video of every kind that a reviewer
+// submission is a paid post that is online and waits with an edit. In its folder there is a video of every kind that a reviewer
 // sees, and one that failed.
 type submission struct {
 	id, passed, fresh, refused, failed string
@@ -16,7 +16,7 @@ type submission struct {
 
 func (e *env) submission(k kolAccount) submission {
 	e.t.Helper()
-	s := submission{id: e.kolFolder(k, "f")}
+	s := submission{id: e.paidPost(k, "video", "f")}
 	s.passed, s.refused = e.addVideo(k, s.id, "passed", post.VideoFresh), e.addVideo(k, s.id, "refused", post.VideoFresh)
 	e.pass(k, s.id)
 	e.judgeVideo(s.refused, "模糊", http.StatusNoContent)
@@ -65,7 +65,11 @@ func TestRule_Stamp(t *testing.T) {
 		"video renamed": func(s submission) {
 			e.kolDo(k, "PATCH", "/videos/"+s.fresh, map[string]any{"title": "x"}, http.StatusOK)
 		},
-		"another cover": func(s submission) { e.exec(`UPDATE videos SET cover_key = 'c' WHERE id = ?`, s.fresh) },
+		"another price": func(s submission) {
+			e.kolDo(k, "PATCH", "/posts/"+s.id, map[string]any{"price": 60}, http.StatusOK)
+		},
+		"another cover":        func(s submission) { e.exec(`UPDATE videos SET cover_key = 'c' WHERE id = ?`, s.fresh) },
+		"another folder cover": func(s submission) { e.exec(`UPDATE posts SET front_key = 'c' WHERE id = ?`, s.id) },
 		"another order": func(s submission) {
 			e.must(orderCall(k, s.id, s.failed, s.fresh, s.refused, s.passed), http.StatusNoContent)
 		},

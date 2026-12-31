@@ -225,19 +225,23 @@ func (w *Worker) target(ctx context.Context, c sign.UploadClaims) (id uint64, v 
 		return 0, v, errNotFound
 	}
 	switch c.Kind {
-	case sign.KindVideo, sign.KindCover:
+	case sign.KindVideo, sign.KindPicture, sign.KindCover:
 		var st int
 		st, err = w.st.videoStatus(ctx, id)
 		switch {
 		case err != nil:
 		case st == 0:
 			err = errNotFound
-		case c.Kind == sign.KindVideo && st != videoUploading, c.Kind == sign.KindCover && st == videoRefused:
+		case c.Kind != sign.KindCover && st != videoUploading, c.Kind == sign.KindCover && st == videoRefused:
 			err = errState
 		}
-	case sign.KindAvatar:
-		var exists bool
-		if exists, _, err = w.st.avatarKey(ctx, id); err == nil && !exists {
+	case sign.KindAvatar, sign.KindFront:
+		p := avatars
+		if c.Kind == sign.KindFront {
+			p = fronts
+		}
+		var row map[uint64]string
+		if row, err = w.st.names(ctx, p, []uint64{id}); err == nil && len(row) == 0 {
 			err = errNotFound
 		}
 	case sign.KindVersion:
@@ -400,9 +404,13 @@ func (w *Worker) finish(ctx context.Context, info tusd.FileInfo) error {
 		case c.Kind == sign.KindVideo:
 			err = w.finishVideo(ctx, job{id: id}, path, `, size_bytes = ?`, info.Size)
 		case c.Kind == sign.KindAvatar:
-			err = w.finishAvatar(ctx, id, path)
+			err = w.replace(ctx, avatars, avatarThumb, id, path)
 		case c.Kind == sign.KindCover:
-			err = w.finishCover(ctx, id, path)
+			err = w.replace(ctx, covers, coverThumb, id, path)
+		case c.Kind == sign.KindFront:
+			err = w.replace(ctx, fronts, squareThumb, id, path)
+		case c.Kind == sign.KindPicture:
+			err = w.finishPicture(ctx, id, path, info.Size)
 		case v.mediaType == media.PostVideo:
 			err = w.finishVideo(ctx, job{post: true, id: id}, path, "")
 		default:
@@ -462,14 +470,7 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 		return terr
 	}
 	if err != nil {
-		if !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) {
-			return err
-		}
-		slog.Info("video rejected", "job", j.name(), "err", err.Error())
-		if _, terr := w.st.transition(ctx, j.table(), id, rowUploading, j.failed(), ""); terr != nil {
-			return terr
-		}
-		return err
+		return w.reject(ctx, j.table(), id, j.failed(), err)
 	}
 	// An earlier finish of this upload may have linked it already; the row is still 1, so the queue
 	// does not own originals/ yet.
@@ -497,20 +498,26 @@ func (w *Worker) finishVideo(ctx context.Context, j job, path, set string, args 
 	return nil
 }
 
+// reject returns why a file could not be used. If that is a verdict on the file (415/422), the row that was waiting for it has
+// failed (contract): the KOL uploads another.
+func (w *Worker) reject(ctx context.Context, table string, id uint64, failed int, err error) error {
+	if !errors.Is(err, errMediaType) && !errors.Is(err, errMediaInvalid) {
+		return err
+	}
+	slog.Info("file rejected", "table", table, "id", id, "err", err.Error())
+	if _, terr := w.st.transition(ctx, table, id, rowUploading, failed, ""); terr != nil {
+		return terr
+	}
+	return err
+}
+
 // finishPostImage converts one image of a post to both its sizes synchronously, stores them under a new name and puts that
 // into its place in the version; with the last missing one the version is complete. A rejected image (415/422) fails the
 // version at once (1 -> 3). What was stored and then not named by the version is left to the daily sweep.
 func (w *Worker) finishPostImage(ctx context.Context, id uint64, v version, slot int, path string) error {
 	webps, file, err := w.convertImage(ctx, path, postImageThumb, postSmallThumb)
-	if errors.Is(err, errMediaType) || errors.Is(err, errMediaInvalid) {
-		slog.Info("post image rejected", "version_id", id, "slot", slot, "err", err.Error())
-		if _, terr := w.st.transition(ctx, "versions", id, versionUploading, versionFailed, ""); terr != nil {
-			return terr
-		}
-		return err
-	}
 	if err != nil {
-		return err
+		return w.reject(ctx, "versions", id, versionFailed, err)
 	}
 	if file.Key, err = newKey(); err != nil {
 		return err
@@ -524,104 +531,117 @@ func (w *Worker) finishPostImage(ctx context.Context, id uint64, v version, slot
 	return w.st.fill(ctx, id, slot, file)
 }
 
+// finishPicture converts a picture of a folder synchronously to the large one and its square cover, and says in one UPDATE that
+// it is done and what the two are called. If the row is gone by then, or has failed after its 24 hours, they are removed.
+func (w *Worker) finishPicture(ctx context.Context, id uint64, path string, size int64) error {
+	webps, file, err := w.convertImage(ctx, path, folderPictureThumb, squareThumb)
+	if err != nil {
+		return w.reject(ctx, "videos", id, videoFailed, err)
+	}
+	if file.Key, err = w.putNew(ctx, pictures, id, webps[0]); err != nil {
+		return err
+	}
+	cover, err := w.putNew(ctx, covers, id, webps[1]) // another name: whoever has the address of the cover must not guess that of the picture
+	if err != nil {
+		return err
+	}
+	ok, err := w.st.transition(ctx, "videos", id, videoUploading, videoFresh, `, size_bytes = ?, picture = ?, cover_key = ?`, size, file, cover)
+	if err == nil && !ok {
+		w.remove(ctx, pictures, id, file.Key)
+		w.remove(ctx, covers, id, cover)
+		err = errNotFound
+	}
+	return err
+}
+
 // convertImage checks an uploaded image and converts it to webp, once per size (see imageWebps). It returns
 // the webps in that order, and the width and height of the first.
-func (w *Worker) convertImage(ctx context.Context, path string, sizes ...thumb) ([][]byte, media.File, error) {
+func (w *Worker) convertImage(ctx context.Context, path string, sizes ...thumb) (webps [][]byte, size media.File, err error) {
+	webps, err = w.webps(path, len(sizes), func(dir string) (err error) {
+		size, err = w.box.imageWebps(ctx, path, dir, sizes...)
+		return err
+	})
+	return webps, size, err
+}
+
+// webps has the sandbox make n webps out of the file in, and returns them.
+func (w *Worker) webps(in string, n int, tool func(dir string) error) ([][]byte, error) {
 	dir, err := os.MkdirTemp(filepath.Join(w.Dir, "work"), "image-")
 	if err != nil {
-		return nil, media.File{}, err
+		return nil, err
 	}
 	defer w.box.removeTree(dir)
-	if err := w.box.giveFile(path); err != nil {
-		return nil, media.File{}, err
+	if err := w.box.giveFile(in); err != nil {
+		return nil, err
 	}
 	if err := w.box.giveDir(dir); err != nil {
-		return nil, media.File{}, err
+		return nil, err
 	}
-	size, err := w.box.imageWebps(ctx, path, dir, sizes...)
-	if terr := w.box.takeDir(dir); err == nil {
+	err = tool(dir)
+	if terr := errors.Join(w.box.takeDir(dir), w.box.takeFile(in)); err == nil {
 		err = terr
 	}
 	if err != nil {
-		return nil, media.File{}, err
+		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, media.File{}, err
+		return nil, err
 	}
 	defer root.Close()
-	webps := make([][]byte, len(sizes))
-	for i := range sizes {
-		if webps[i], err = w.readOutput(root, webpName(i), maxPicture); err != nil {
-			return nil, media.File{}, err
+	out := make([][]byte, n)
+	for i := range out {
+		if out[i], err = w.readOutput(root, webpName(i), maxPicture); err != nil {
+			return nil, err
 		}
 	}
-	return webps, size, nil
+	return out, nil
 }
 
-// finishAvatar converts synchronously; on failure the avatar stays as it was. The old file is removed
-// after the switch (data rule 4); if that fails, the orphan sweep removes it.
-func (w *Worker) finishAvatar(ctx context.Context, kolID uint64, path string) error {
-	webps, _, err := w.convertImage(ctx, path, avatarThumb)
-	if err != nil {
-		slog.Info("avatar rejected", "kol_id", kolID, "err", err.Error())
-		return err
-	}
+// putNew stores a webp, encrypted, under a name that no file has had, and returns the name.
+func (w *Worker) putNew(ctx context.Context, p place, id uint64, webp []byte) (string, error) {
 	key, err := newKey()
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err := w.putPicture(ctx, media.AvatarObject(kolID, key), media.AvatarKey(w.ContentKey, kolID), webps[0]); err != nil {
-		return err
-	}
-	_, old, err := w.st.avatarKey(ctx, kolID)
-	if err != nil {
-		return err
-	}
-	if err := w.st.setAvatarKey(ctx, kolID, key); err != nil {
-		return err
-	}
-	if old != nil {
-		if err := w.Static.Delete(ctx, []string{media.AvatarObject(kolID, *old)}); err != nil {
-			slog.Error("remove old avatar (the daily sweep retries)", "kol_id", kolID, "err", err.Error())
-		}
-	}
-	return nil
+	return key, w.putPicture(ctx, p.object(id, key), p.secret(w.ContentKey, id), webp)
 }
 
-// finishCover converts synchronously into a new file name (so the CDN never serves a cached old cover),
-// switches the video to it, then removes the old file (data rule 4; the orphan sweep retries a failed
-// removal). If the video is deleted or refused before the switch, the switch finds no row and the new file is
-// removed here (concurrency rule 1); if after, the API's delete of the video's covers removes it. On
-// failure the cover stays as it was.
-func (w *Worker) finishCover(ctx context.Context, videoID uint64, path string) error {
-	webps, _, err := w.convertImage(ctx, path, coverThumb)
+// remove deletes a file that its row does not name.
+func (w *Worker) remove(ctx context.Context, p place, id uint64, key string) {
+	if err := w.Static.Delete(ctx, []string{p.object(id, key)}); err != nil {
+		slog.Error("remove picture (the daily sweep retries)", "key", p.object(id, key), "err", err.Error())
+	}
+}
+
+// replace converts an avatar or a cover synchronously into a new file (so the CDN never serves a cached old one), puts that in its
+// place, then removes the old one (data rule 4). On failure all stays as it was. If the row is gone by then, or its video
+// refused, the new file is removed (concurrency rule 1).
+func (w *Worker) replace(ctx context.Context, p place, t thumb, id uint64, path string) error {
+	webps, _, err := w.convertImage(ctx, path, t)
 	if err != nil {
-		slog.Info("cover rejected", "video_id", videoID, "err", err.Error())
+		slog.Info("picture rejected", "place", p.prefix, "id", id, "err", err.Error())
 		return err
 	}
-	key, err := newKey()
+	key, err := w.putNew(ctx, p, id, webps[0])
 	if err != nil {
 		return err
 	}
-	obj := media.CoverObject(videoID, key)
-	if err := w.putPicture(ctx, obj, media.CoverKey(w.ContentKey, videoID), webps[0]); err != nil {
+	// Only this upload slot changes it, and it is locked. A cover taken from the video at this very moment is left to the daily sweep.
+	old, err := w.st.names(ctx, p, []uint64{id})
+	if err != nil {
 		return err
 	}
-	old, found, err := w.st.switchCover(ctx, videoID, key)
+	ok, err := w.st.name(ctx, p, id, key)
 	if err != nil {
-		return err // the new file may stay unused; the orphan sweep removes it
+		return err // the new file may stay unused; the daily sweep removes it
 	}
-	if !found {
-		if err := w.Static.Delete(ctx, []string{obj}); err != nil {
-			slog.Error("remove cover of a deleted video (the daily sweep retries)", "video_id", videoID, "err", err.Error())
-		}
+	if !ok {
+		w.remove(ctx, p, id, key)
 		return errNotFound
 	}
-	if old != nil {
-		if err := w.Static.Delete(ctx, []string{media.CoverObject(videoID, *old)}); err != nil {
-			slog.Error("remove old cover (the daily sweep retries)", "video_id", videoID, "err", err.Error())
-		}
+	if old[id] != "" {
+		w.remove(ctx, p, id, old[id])
 	}
 	return nil
 }

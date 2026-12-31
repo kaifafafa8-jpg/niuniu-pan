@@ -1,6 +1,6 @@
 import { ref, shallowRef, watch, type Ref } from 'vue'
 
-// The shell keeps seven things in localStorage on the drive domain: the recovery code, the session token, the two sort
+// The shell keeps nine things in localStorage on the drive domain: the recovery code, the session token, the four sort
 // choices, the order being paid, and the domain list with the key it is signed with (connect.ts). The recovery code is
 // the account itself, so this page must never render HTML that a KOL wrote (CI checks).
 export const RECOVERY = 'recovery_code'
@@ -96,32 +96,39 @@ export async function switchTo(code: string, given: () => boolean) {
 }
 
 // What the user is paying for and the server has not answered yet. It is kept on the device: a phone often
-// kills this app while the user pays in another. ids: 重新支付 adds one, and the money for the one before may
-// still come in. left: the user has closed the purchase sheet. to: the video that led to the purchase.
-export type Order = { ids: string[]; months: number; left?: boolean; to?: { path: string; name: string; seen: string } }
+// kills this app while the user pays in another. all: 重新支付 adds one, and the money for the one before may
+// still come in. left: the user has closed the purchase sheet.
+// One is for a membership of so many months, or for a resource. to: the video that led to the membership, with what its
+// folder page needs.
+export type Resource = { fid: string; name: string; price: number; kol: { id: string; name: string } }
+type One = { id: string; months?: number; resource?: Resource; to?: { fid: string; vid: string; name: string; seen: string } }
+export type Order = { all: One[]; left?: boolean }
 export const order = shallowRef<Order | null>(JSON.parse(localStorage.getItem(ORDER) ?? 'null'))
 watch(order, o => (o ? localStorage.setItem(ORDER, JSON.stringify(o)) : localStorage.removeItem(ORDER)), { flush: 'sync' })
 
-// The answer the user has not seen yet; the purchase sheet shows it. Money that does not match the order opens
-// nothing. An order that ran out has no answer here: it is only gone.
-export const result = shallowRef<{ paid: boolean; to: Order['to'] } | null>(null)
+// The answer the user has not seen yet; the purchase sheet shows it. mismatch: money that does not match the order opens
+// nothing. refund: nor does that for a resource that was taken down meanwhile, or was there already. An order that ran out
+// has no answer here: it is only gone.
+const answers = ['paid', 'refund', 'mismatch'] as const // one at a time, the good news first
+export const result = shallowRef<{ status: (typeof answers)[number]; order: One } | null>(null)
 
 // Asks the server, which asks the payment company if it does not know yet. Only its answer ends the waiting;
 // a failed request never does.
 export async function ask() {
   const mine = order.value
   if (!mine) return
-  const all = await Promise.all(mine.ids.map(async id =>
-    ({ id, ...(await call<{ status: 'pending' | 'paid' | 'closed' | 'mismatch' }>('GET', `/orders/${id}`)) })))
-  // One answer at a time, the good news first; the others have their turn after that.
-  const done = all.find(o => o.status === 'paid') ?? all.find(o => o.status === 'mismatch')
-  if (done?.status === 'paid') await refreshMe()
+  const all = await Promise.all(mine.all.map(async order =>
+    ({ order, ...(await call<{ status: 'pending' | 'closed' | (typeof answers)[number] }>('GET', `/orders/${order.id}`)) })))
+  // The others have their turn after that.
+  const [done] = answers.flatMap(status => all.filter(o => o.status === status)).map(o => ({ order: o.order, status: o.status as (typeof answers)[number] }))
+  const member = done?.status === 'paid' && !!done.order.months
+  if (member) await refreshMe()
   if (order.value !== mine) return // another order has joined, or another account
-  const ids = all.filter(o => o !== done && o.status !== 'closed').map(o => o.id)
-  if (ids.length === all.length) return
-  // Back to the video once: after the good news for the first order there is no more need to.
-  order.value = ids.length ? { ...mine, ids, to: done?.status === 'paid' ? undefined : mine.to } : null
-  if (done) result.value = { paid: done.status === 'paid', to: mine.to }
+  const rest = all.filter(o => o.order !== done?.order && o.status !== 'closed').map(o => o.order)
+  if (rest.length === all.length) return
+  // Back to the video once: after the good news for the first membership there is no more need to.
+  order.value = rest.length ? { ...mine, all: member ? rest.map(({ to, ...o }) => o) : rest } : null
+  if (done) result.value = done
 }
 
 // call is every request made while the app runs. A 401 or a ban leaves the app for the matching

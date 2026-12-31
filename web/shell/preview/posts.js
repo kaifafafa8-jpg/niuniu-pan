@@ -68,7 +68,7 @@ window.__DEMO_POSTS__ = (function () {
     { kol: 'vinyl', ago: 2.4 * day, folder: files('一百张必听的唱片', 40, 1500, true),
       text: '下雨天适合听这一张。', images: ['vinyl6', 'vinyl18', 'vinyl15'] },
     { kol: 'demo', ago: 2.6 * day, folder: files('（演示）刚下架的内容', 3, 300, false), hidden: true,
-      text: '（演示）这条刚被作者下架，但你的列表还没刷新。点【获得资源】，会看到“内容已下架”。', images: ['cow5'] },
+      text: '（演示）这条刚被作者下架，但你的列表还没刷新。点【获取资源】，会看到“内容已下架”。', images: ['cow5'] },
     { kol: 'demo', ago: 3.1 * day, folder: files('（演示）保存失败一次', 3, 300, false), flaky: true,
       text: '（演示）这条第一次点【立即保存】会失败，再点一次就能保存。', images: ['cow12', 'cow4'] },
     { kol: 'demo', ago: 3.6 * day, folder: files('（演示）长截图', 1, 88, false),

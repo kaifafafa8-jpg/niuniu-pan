@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 import type { Upload } from './client'
 
 // Uploads run in the background of the single-page app, so switching pages does not stop them.
-// Keyed by target: "video:<post>:<video>", "post:<version>:<slot>", "avatar", "cover:<video>".
+// Keyed by target: "video:<post>:<video>", "post:<version>:<slot>", "avatar", "cover:<video>", "front:<post>".
 export const uploads = reactive(new Map<string, { percent: number; error: string | null }>())
 // The running upload of each key and how to settle its send() promise, so a cancelled send still returns.
 const running = new Map<string, { u: tus.Upload; settle: (ok: boolean) => void }>()

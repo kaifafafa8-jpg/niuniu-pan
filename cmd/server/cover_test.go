@@ -81,7 +81,7 @@ func TestAC38_KolCoverShowsForSavers(t *testing.T) {
 	}
 }
 
-// A cover's file goes when another takes its place, and with the video or the post. One that is ready only after its video has
+// A cover's file goes when another takes its place, and with the video or the post, that of a folder too. One that is ready only after its video has
 // been deleted or refused goes too, and the video keeps what it had.
 func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 	we := newWorkerEnv(t)
@@ -105,7 +105,7 @@ func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 		late := covered()
 		before, token := covers(late), we.coverToken(k, late)
 		we.db.setFault(func(q string, _ []driver.NamedValue) (bool, error) { // the new file is stored by then
-			if strings.HasPrefix(q, "SELECT cover_key FROM videos") {
+			if strings.HasPrefix(q, "UPDATE videos SET cover_key") {
 				we.exec(change, late)
 			}
 			return true, nil
@@ -117,9 +117,16 @@ func TestRule_CoverObjectsFollowVideo(t *testing.T) {
 		}
 	}
 
+	fronts := func() []string { return we.static.Keys("fronts/" + id + "/") }
+	we.mustUpload(we.frontToken(k, id), img)
+	we.mustUpload(we.frontToken(k, id), img)
+	if got, want := fronts(), objectOf(we.post(k, id)["cover_url"]); fmt.Sprint(got) != fmt.Sprint([]string{want}) {
+		t.Fatalf("stored %v, the cover of the folder is %s", got, want)
+	}
+
 	we.kolDo(k, "DELETE", "/videos/"+video, nil, http.StatusNoContent)
 	waitGone(t, func() []string { return covers(video) })
 	video = covered()
 	we.kolDo(k, "DELETE", "/posts/"+id, nil, http.StatusNoContent)
-	waitGone(t, func() []string { return covers(video) })
+	waitGone(t, func() []string { return append(covers(video), fronts()...) })
 }

@@ -45,7 +45,7 @@ func TestRule_RequestBodyLimits(t *testing.T) {
 
 	newPost := func(escapedText string) call {
 		return call{method: "POST", path: "/api/v1/kol/posts", token: k.token, body: json.RawMessage(
-			`{"key":"` + newKey() + `","folder_name":"big","text":"` + escapedText + `","media_type":0,"media_count":0}`)}
+			`{"key":"` + newKey() + `","kind":"resource","media":"video","folder_name":"big","text":"` + escapedText + `","media_type":0,"media_count":0}`)}
 	}
 	st, out := e.do(newPost(strings.Repeat(`\ud83d\ude00`, 2000))) // 24000 bytes of text
 	if st != http.StatusCreated || out["post"].(map[string]any)["draft"].(map[string]any)["text"] != strings.Repeat("😀", 2000) {

@@ -1,0 +1,65 @@
+// Preview only: the phone of the user, for both pages that show one (stage.js, alone.js): who is logged in there, and what
+// can be made to happen to them.
+
+// Written into an empty frame: opened from disk, a page has no address of its own to give to a frame.
+window.__DEMO_WRITE__ = function (frame, html, then) {
+  frame.srcdoc = '<p>'
+  frame.addEventListener('load', () => {
+    const d = frame.contentDocument
+    d.open()
+    d.write(html)
+    d.close()
+    then?.()
+  }, { once: true })
+}
+
+// acts: where the buttons go. say: tells what one of them has done. pushed: see history.js.
+window.__DEMO_PHONE__ = function (frame, acts, say, pushed) {
+  const W = window.__WORLD__
+  const [regular, novice] = W.users
+  const loginOf = u => ({ recovery_code: u.code, session_token: u.token })
+  const phone = (window.__PHONE__ = { history: window.__DEMO_HISTORY__(pushed), store: loginOf(regular) })
+  const load = () => window.__DEMO_WRITE__(frame, window.__DEMO_SHELL_PAGE__)
+  const user = () => W.users.find(u => u.token === phone.store.session_token) ?? regular
+  // The app starts anew, as somebody else or not.
+  const restart = u => {
+    phone.store = loginOf(u)
+    load()
+  }
+  const buttons = [
+    [() => (user() === regular ? '换成从没买过的新用户' : '换回买过的老用户'), () => (user() === regular ? '【网盘】没有分栏；也不是大会员' : '买过 6 个资源，是大会员'), () => {
+      restart(user() === regular ? novice : regular)
+      return user() === regular ? '已换成买过的老用户。' : '已换成新用户。'
+    }],
+    [() => `大会员：${user().until > Date.now() ? '是' : '不是'}，点一下切换`, () => '买过的付费资源，不是大会员也能看', () => {
+      user().until = user().until > Date.now() ? 0 : Date.now() + 210 * 864e5
+      restart(user())
+      return user().until ? '现在是大会员。' : '现在不是大会员：打开【已保存】的视频要开通，【已购买】的直接能看。'
+    }],
+    [() => '给买过的一个资源加新内容', () => '看作者和文件夹上的【有更新】', () => W.shop.grow(user())],
+    [() => '违规下架买过的一个资源', () => '看封面上的【已下架】和点开后的提示', () => W.shop.down(user())],
+    [() => (W.shop.emptied() ? 'KOL 给它补了内容，审核通过' : 'KOL 删空一个没买过的付费文件夹'), () => (W.shop.emptied() ? '又可以买了' : '看点【购买资源】后的提示'), () => W.shop.empty(user())],
+    [() => `断网：${W.phone.offline ? '开' : '关'}，点一下切换`, () => '看加载失败和重试', () => ((W.phone.offline = !W.phone.offline) ? '断网了。' : '网络恢复了。')],
+  ]
+  let away = 0
+  function draw() {
+    acts.replaceChildren(...buttons.map(([title, hint, act]) => {
+      const b = document.createElement('button')
+      b.append(Object.assign(document.createElement('b'), { textContent: title() }), hint())
+      b.onclick = () => {
+        say(act())
+        draw()
+        // As when the user comes back after a long time (web/away.ts): what is on the screen loads anew.
+        const { Date, document } = frame.contentWindow, real = Date.now
+        const later = (away += 36e5)
+        Date.now = () => real() + later
+        document.dispatchEvent(new Event('visibilitychange'))
+        Date.now = real
+      }
+      return b
+    }))
+  }
+  draw()
+  load()
+  return phone
+}

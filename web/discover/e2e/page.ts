@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
-import { test as base, expect, type BrowserContext, type FrameLocator, type Page, type Route } from '@playwright/test'
+import { test as base, expect, type BrowserContext, type FrameLocator, type Page, type Request, type Route } from '@playwright/test'
 import { picture, stored } from '../../e2e-picture'
 import { film } from './film'
 
 export type Kol = { id: string; name: string; avatar_url: string | null; bio: string; fans: number }
 export type Size = { width: number; height: number }
 export type Post = {
-  id: string; kol: Kol; text: string; media_type: 0 | 1 | 2; image_urls: string[]; image_small_urls: string[]; video_url: string | null; video_poster_url: string | null
+  id: string; kol: Kol; kind: 'resource' | 'plain' | 'paid'; media: 'video' | 'picture' | null; count: number; price: number | null; owned: boolean
+  text: string; media_type: 0 | 1 | 2; image_urls: string[]; image_small_urls: string[]; video_url: string | null; video_poster_url: string | null
   media_sizes: Size[]; folder_name: string; published_at: string; pinned: boolean; badge: string | null
 }
 
@@ -17,7 +18,7 @@ export const kol = (name: string, more: Partial<Kol> = {}): Kol => ({ id: String
 export const APP = 'https://discover.test'
 const STATIC = 'https://static.test'
 const post = (author: Kol, text: string, more: Partial<Post>): Post => ({
-  id: String(++lastId), kol: author, text, media_type: 0, image_urls: [], image_small_urls: [], video_url: null, video_poster_url: null,
+  id: String(++lastId), kol: author, kind: 'resource', media: 'video', count: 12, price: null, owned: false, text, media_type: 0, image_urls: [], image_small_urls: [], video_url: null, video_poster_url: null,
   media_sizes: [], folder_name: text, published_at: '2026-01-01T00:00:00Z', pinned: false, badge: null, ...more,
 })
 export const words = post as (author: Kol, text: string, more?: Partial<Post>) => Post
@@ -37,6 +38,7 @@ export const clip = (author: Kol, text: string) => post(author, text, {
 // The discover API of docs/contract.md for one user, in memory. A test arranges the fields and reads calls.
 export class Api {
   posts: Post[] = [] // newest first, as GET /feed returns them
+  shelf: Post[] = [] // the paid ones of a KOL in the KOL's own order, as 付费精品 has them
   followed: Kol[] = [] // the latest first, as GET /follows returns them
   fresh = new Set<Kol>() // who has posted since this user was last on their page
   calls: string[] = []
@@ -90,16 +92,19 @@ export class Api {
     const known = r.request().headers().authorization === 'Bearer 1.signature'
     const [, , id, sub] = path.split('/')
     if (call === 'GET /feed') {
-      const own = url.searchParams.get('kol_id'), following = url.searchParams.has('following')
+      const own = url.searchParams.get('kol_id'), kind = url.searchParams.get('kind'), following = url.searchParams.has('following')
       if (following && !known) return answer({}, 401)
       let all = this.posts.filter(p => (own ? p.kol.id === own : !following || this.followed.includes(p.kol)))
       if (own) all = [...all.filter(p => p.pinned), ...all.filter(p => !p.pinned)]
+      if (kind && !own) return answer({}, 400)
+      if (kind) all = (kind === 'paid' ? this.shelf : all).filter(p => p.kind === kind && p.kol.id === own)
       const from = Number(url.searchParams.get('cursor') ?? 0)
-      return answer({ items: all.slice(from, from + 20), next_cursor: from + 20 < all.length ? String(from + 20) : null })
+      return answer({ items: all.slice(from, from + 20).map(p => ({ ...p, owned: known && p.owned })), next_cursor: from + 20 < all.length ? String(from + 20) : null })
     }
     const author = this.posts.map(p => p.kol).find(k => k.id === id)
     if (call === `GET /kols/${id}` && known && author) this.fresh.delete(author)
-    if (call === `GET /kols/${id}`) return author ? answer({ ...author, fans: author.fans + Number(this.followed.includes(author)), followed: known && this.followed.includes(author) }) : answer({}, 404)
+    const kinds = ['resource', 'plain', 'paid'].filter(kind => this.posts.some(p => p.kol === author && p.kind === kind))
+    if (call === `GET /kols/${id}`) return author ? answer({ ...author, kinds, fans: author.fans + Number(this.followed.includes(author)), followed: known && this.followed.includes(author) }) : answer({}, 404)
     if (!known) return answer({}, 401)
     if (call === 'GET /follows') return answer({ items: this.followed.map(k => ({ ...k, has_new: this.fresh.has(k) })) })
     if (sub === 'follow' && author) {
@@ -126,7 +131,9 @@ export const test = base.extend<{ api: Api; app: FrameLocator }>({
 })
 export { expect }
 
-export const open = (page: Page) => page.goto('https://shell.test/')
+// The list may be asked for before the shell has said who the user is, and is asked for again as soon as it has.
+export const mine = (r: Request) => r.url().includes('/feed') && !!r.headers().authorization
+export const open = (page: Page) => Promise.all([page.waitForRequest(mine), page.goto('https://shell.test/')])
 // The posts of the list in front.
 export const posts = (app: FrameLocator) => app.locator('.posts:not(.off) .post')
 export const texts = (app: FrameLocator) => posts(app).locator('.words')

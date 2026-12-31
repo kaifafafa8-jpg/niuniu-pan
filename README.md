@@ -50,6 +50,7 @@ REVOKE ALL PRIVILEGES, GRANT OPTION FROM worker;     -- 装过旧版本的，先
 GRANT SELECT, UPDATE ON niuniu.videos TO worker;
 GRANT SELECT, UPDATE ON niuniu.versions TO worker;
 GRANT SELECT (id, avatar_key), UPDATE (avatar_key) ON niuniu.kols TO worker;  -- 别的列里有密码和二步验证的密钥
+GRANT SELECT (id, front_key), UPDATE (front_key) ON niuniu.posts TO worker;   -- 只换文件夹的封面，读不到等级、价格和审核原因
 ```
 
 ### 静态桶和 static（阿里云）
@@ -473,7 +474,7 @@ npm test
 ```
 
 - 依赖：`vue-router`（页面路由和浏览器后退），`tus-js-client`（tus 断点续传，契约指定 tus 协议），`qr`（二步验证的二维码，在浏览器里画，密钥不经过别人），`hls.js`（契约指定，审核员看文件夹里的视频）。开发依赖 `@playwright/test`（端到端测试）。
-- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>` 生成一个文件，双击就能打开，三个后台和【发现】共用一份内存里的示例数据。需要 ffmpeg 和文泉驿正黑字体，还要先在 `web/shell`、`web/discover` 里 `npm ci`；照片和短片第一次构建时联网下载。
+- `preview/` 是给人验收用的演示页，不进正式构建：`node preview/build.mjs <输出.html>` 生成一个文件，双击就能打开，用户手机（整个 App，【发现】在里面）和三个后台共用一份内存里的示例数据，付款是模拟的。命令后面再加一个文件名，就多生成一个只有用户 App 的版本，铺满屏幕，在手机上看。需要 ffmpeg 和文泉驿正黑字体，还要先在 `web/shell`、`web/discover` 里 `npm ci`；照片和短片第一次构建时联网下载。
 - 列表每页 100 条，底部“加载更多”；刷新和轮询会重读屏幕上已有的全部分页。
 - 文件夹里的视频按上传先后排列，新的在最后：上传后会展开全部分页。超过 100 个视频的文件夹里，上次关页面留下的未完成上传要点“加载更多”才能看到。
 
