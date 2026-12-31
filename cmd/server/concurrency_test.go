@@ -185,8 +185,8 @@ func TestRule_ClientKeys(t *testing.T) {
 	}
 }
 
-// Every write of the table, with the transcoder's, on the last posts of one KOL, which are neighbours in every index. None may
-// be the victim of a deadlock: that would be a 500 for somebody, or a lost step of the transcoder.
+// Every write of the table, with the transcoder's, on the last post of each kind of one KOL, which are neighbours in every index.
+// None may be the victim of a deadlock: that would be a 500 for somebody, or a lost step of the transcoder.
 func TestRule_NoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	k, boss := e.newKol(), e.newStaff("admin")
@@ -198,7 +198,6 @@ func TestRule_NoDeadlock(t *testing.T) {
 	price, name := 9, "g"
 	kinds := []post.New{{Kind: post.Resource, FolderMedia: post.OfVideos, FolderName: "f"}, {Kind: post.Paid, FolderMedia: post.OfVideos, FolderName: "f", Price: &price},
 		{Kind: post.Plain}, {Kind: post.Paid, FolderMedia: post.OfPictures, FolderName: "f", Price: &price}}
-	var turn atomic.Uint32 // the kinds take turns, so that the last four posts are one of each
 	// by is a call as the user makes it; 404 is a refusal.
 	by := func(method, path string) error {
 		if w := e.raw(call{method: method, path: "/api/v1/" + path, token: buyer.token}); w.Code == http.StatusNotFound {
@@ -226,7 +225,7 @@ func TestRule_NoDeadlock(t *testing.T) {
 			if rand.IntN(12) > 0 { // or the posts would not live long enough for the rest
 				return httpx.ErrInvalidState
 			}
-			return errOf(s.Create(ctx, kol, newKey(), kinds[turn.Add(1)%4], post.Content{Text: "x"}))
+			return errOf(s.Create(ctx, kol, newKey(), kinds[rand.IntN(4)], post.Content{Text: "x"}))
 		},
 		"K2 save a text":  func(p *post.Post) error { return errOf(s.Save(ctx, kol, p.ID, p.W().ID, "x", 0, nil)) },
 		"K2 save a film":  func(p *post.Post) error { return errOf(s.Save(ctx, kol, p.ID, p.W().ID, "", 2, []*int{nil})) },
@@ -350,7 +349,7 @@ func TestRule_NoDeadlock(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for !enough() {
-				posts, err := post.Load(ctx, testDB, `p.kol_id = ? ORDER BY p.id DESC LIMIT 4`, kol)
+				posts, err := post.Load(ctx, testDB, `p.id IN (SELECT MAX(id) FROM posts WHERE kol_id = ? GROUP BY kind, folder_media)`, kol)
 				name := names[rand.IntN(len(names))]
 				if len(posts) == 0 {
 					name, posts = "K1 post", []*post.Post{nil}
